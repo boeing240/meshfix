@@ -29,7 +29,14 @@ from PySide6.QtWidgets import (
 )
 from pyvistaqt import QtInteractor
 from scipy.spatial import cKDTree
-from vtkmodules.vtkRenderingCore import vtkCellPicker
+from vtkmodules.vtkCommonCore import vtkPoints
+from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
+from vtkmodules.vtkRenderingCore import (
+    vtkActor2D,
+    vtkCellPicker,
+    vtkCoordinate,
+    vtkPolyDataMapper2D,
+)
 
 from . import core
 
@@ -38,6 +45,11 @@ MODEL_SUFFIXES = {".stl", ".obj", ".ply", ".3mf"}
 SMOOTH_PRESETS = [("Light (5)", 5), ("Medium (10)", 10), ("Strong (20)", 20)]
 MESH_COLOR = "#c8d3dc"
 SELECTION_COLOR = "#ff7043"
+RECT_COLORS = {
+    "replace": (1.0, 0.44, 0.26),
+    "add": (0.30, 0.69, 0.31),
+    "subtract": (0.90, 0.22, 0.21),
+}
 SPINNER = "◐◓◑◒"
 
 
@@ -77,6 +89,13 @@ class MainWindow(QMainWindow):
         self._normals: np.ndarray | None = None
         self._picking = False
         self._rect_start: tuple[float, float] | None = None
+        self._rect_actor = None
+        self._rect_points = None
+        self._rect_poly = None
+        self._gesture_mode = "replace"
+        self._gesture_before: np.ndarray | None = None
+        self._brush_touched = False
+        self._sel_history: list[np.ndarray] = []
         self._orbiting = False
         self._orbit_pos = (0.0, 0.0)
         self._worker: Worker | None = None
@@ -151,10 +170,10 @@ class MainWindow(QMainWindow):
         self.file_label.setWordWrap(True)
         layout.addWidget(self.file_label)
 
-        repair_group = QGroupBox("Repair whole model")
-        repair_layout = QVBoxLayout(repair_group)
-        repair_layout.setSpacing(6)
-        self.repair_btn = QPushButton("REPAIR")
+        self.repair_header, self.repair_content, repair_layout = self._collapsible(
+            "Auto Repair"
+        )
+        self.repair_btn = QPushButton("AUTO REPAIR")
         self.repair_btn.setMinimumHeight(48)
         self.repair_btn.setStyleSheet(
             "QPushButton { background: #2e7d32; color: white; font-size: 16px;"
@@ -188,7 +207,8 @@ class MainWindow(QMainWindow):
         repair_hint.setWordWrap(True)
         repair_hint.setStyleSheet("color: #888; font-size: 11px;")
         repair_layout.addWidget(repair_hint)
-        layout.addWidget(repair_group)
+        layout.addWidget(self.repair_header)
+        layout.addWidget(self.repair_content)
 
         self.busy_frame = QFrame()
         busy_layout = QVBoxLayout(self.busy_frame)
@@ -209,6 +229,9 @@ class MainWindow(QMainWindow):
         busy_layout.addWidget(self.busy_bar)
         layout.addWidget(self.busy_frame)
 
+        self.status_header, self.status_content, status_layout = self._collapsible(
+            "Model report"
+        )
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
         self.status_label.setTextFormat(Qt.RichText)
@@ -216,7 +239,9 @@ class MainWindow(QMainWindow):
         self.status_label.setStyleSheet(
             "padding: 8px; background: #f7f9fb; color: #1f2933; border-radius: 4px;"
         )
-        layout.addWidget(self.status_label)
+        status_layout.addWidget(self.status_label)
+        layout.addWidget(self.status_header)
+        layout.addWidget(self.status_content)
 
         sel_group = QGroupBox("Select faces")
         sel_layout = QVBoxLayout(sel_group)
@@ -228,9 +253,9 @@ class MainWindow(QMainWindow):
             btn.setCheckable(True)
             btn.setToolTip(
                 {
-                    "brush": "Hold the left mouse button and drag over the model; right-drag rotates",
-                    "rect": "Drag a rectangle to select faces",
-                    "hole": "Click a hole to select its faces",
+                    "brush": "Hold the left mouse button and drag over the model; right-drag rotates. Ctrl adds, Alt removes",
+                    "rect": "Drag a rectangle to select faces. Ctrl adds, Alt removes",
+                    "hole": "Click a hole to select its faces. Ctrl adds, Alt removes",
                 }[key]
             )
             btn.clicked.connect(
@@ -246,18 +271,30 @@ class MainWindow(QMainWindow):
             "Select only the side facing the camera; the far side of the model is ignored"
         )
         sel_layout.addWidget(self.front_only_check)
+        sel_hint = QLabel(
+            "Ctrl — add an area, Alt — remove an area. Undo Sel reverts the last change."
+        )
+        sel_hint.setWordWrap(True)
+        sel_hint.setStyleSheet("color: #888; font-size: 11px;")
+        sel_layout.addWidget(sel_hint)
 
-        info_row = QHBoxLayout()
         self.sel_info = QLabel("Nothing selected")
         self.sel_info.setStyleSheet("color: #aaaaaa;")
-        info_row.addWidget(self.sel_info, 1)
+        sel_layout.addWidget(self.sel_info)
+        sel_buttons = QHBoxLayout()
+        self.undo_sel_btn = QPushButton("Undo Sel")
+        self.undo_sel_btn.setToolTip(
+            "Undo the last selection change — removes the last selected area"
+        )
+        self.undo_sel_btn.clicked.connect(self.sel_undo)
+        sel_buttons.addWidget(self.undo_sel_btn)
         self.clear_sel_btn = QPushButton("Clear")
         self.clear_sel_btn.clicked.connect(self.sel_clear)
+        sel_buttons.addWidget(self.clear_sel_btn)
         self.invert_sel_btn = QPushButton("Invert")
         self.invert_sel_btn.clicked.connect(self.sel_invert)
-        info_row.addWidget(self.clear_sel_btn)
-        info_row.addWidget(self.invert_sel_btn)
-        sel_layout.addLayout(info_row)
+        sel_buttons.addWidget(self.invert_sel_btn)
+        sel_layout.addLayout(sel_buttons)
         layout.addWidget(sel_group)
 
         tabs = QTabWidget()
@@ -468,13 +505,15 @@ class MainWindow(QMainWindow):
         self.save_btn.clicked.connect(self.do_save)
         layout.addWidget(self.save_btn)
 
-        report_label = QLabel("Report:")
-        report_label.setStyleSheet("color: #aaaaaa;")
-        layout.addWidget(report_label)
+        self.log_header, self.log_content, log_layout = self._collapsible(
+            "Log", expanded=False
+        )
         self.report = QPlainTextEdit()
         self.report.setReadOnly(True)
         self.report.setMinimumHeight(140)
-        layout.addWidget(self.report, 1)
+        log_layout.addWidget(self.report)
+        layout.addWidget(self.log_header)
+        layout.addWidget(self.log_content, 1)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -487,6 +526,32 @@ class MainWindow(QMainWindow):
         root.addWidget(self.plotter, 1)
         self.setCentralWidget(central)
 
+    def _collapsible(self, title: str, expanded: bool = True):
+        header = QPushButton()
+        header.setCheckable(True)
+        header.setChecked(expanded)
+        header.setStyleSheet(
+            "QPushButton { text-align: left; font-weight: 600; color: #999;"
+            " background: transparent; border: none; padding: 2px 0; }"
+            "QPushButton:hover { color: #ccc; }"
+            "QPushButton:pressed { background: transparent; color: #fff; }"
+            "QPushButton:checked { background: transparent; color: #ccc;"
+            " border: none; }"
+            "QPushButton:checked:hover { background: transparent; color: #fff; }"
+        )
+        content = QWidget()
+        body = QVBoxLayout(content)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(6)
+
+        def apply(checked: bool):
+            content.setVisible(checked)
+            header.setText(("▾ " if checked else "▸ ") + title)
+
+        header.toggled.connect(apply)
+        apply(expanded)
+        return header, content, body
+
     def _section_label(self, text: str) -> QLabel:
         label = QLabel(text)
         label.setStyleSheet("color: #888; font-size: 11px; font-weight: 600;")
@@ -496,6 +561,31 @@ class MainWindow(QMainWindow):
         self.plotter.set_background("#eef2f5")
         self.plotter.add_axes()
         self.plotter.installEventFilter(self)
+        pts = vtkPoints()
+        pts.SetNumberOfPoints(5)
+        for i in range(5):
+            pts.SetPoint(i, 0.0, 0.0, 0.0)
+        lines = vtkCellArray()
+        lines.InsertNextCell(5)
+        for i in range(5):
+            lines.InsertCellPoint(i)
+        poly = vtkPolyData()
+        poly.SetPoints(pts)
+        poly.SetLines(lines)
+        coord = vtkCoordinate()
+        coord.SetCoordinateSystemToDisplay()
+        mapper = vtkPolyDataMapper2D()
+        mapper.SetInputData(poly)
+        mapper.SetTransformCoordinate(coord)
+        actor = vtkActor2D()
+        actor.SetMapper(mapper)
+        actor.GetProperty().SetColor(*RECT_COLORS["replace"])
+        actor.GetProperty().SetLineWidth(2)
+        actor.SetVisibility(0)
+        self.plotter.renderer.AddViewProp(actor)
+        self._rect_points = pts
+        self._rect_poly = poly
+        self._rect_actor = actor
 
     def log(self, text: str):
         self.report.appendPlainText(text)
@@ -545,6 +635,7 @@ class MainWindow(QMainWindow):
             btn.setEnabled(has_sel)
         self.undo_btn.setEnabled(idle and bool(self.undo_stack))
         self.redo_btn.setEnabled(idle and bool(self.redo_stack))
+        self.undo_sel_btn.setEnabled(idle and bool(self._sel_history))
         self.decimate_spin.setEnabled(idle)
         self.smooth_combo.setEnabled(idle)
         self.hole_size_spin.setEnabled(idle)
@@ -655,6 +746,11 @@ class MainWindow(QMainWindow):
         self._centers = None
         self._normals = None
         self.selected = np.zeros(len(m.faces), dtype=bool)
+        self._sel_history.clear()
+        self._gesture_mode = "replace"
+        self._gesture_before = None
+        self._rect_start = None
+        self._hide_rect()
         self.sel_info.setText("Nothing selected")
         self.plotter.render()
 
@@ -763,7 +859,7 @@ class MainWindow(QMainWindow):
 
         def done(result):
             fixed, report = result
-            self.log("— Repair —")
+            self.log("— Auto Repair —")
             for step in report.steps:
                 self.log("  • " + step)
             if len(report.large_components) > 1:
@@ -987,15 +1083,24 @@ class MainWindow(QMainWindow):
             "Deleting faces",
         )
 
-    def sel_clear(self):
-        if self.mesh is None:
+    def sel_undo(self):
+        if self.mesh is None or not self._sel_history:
             return
+        self.selected = self._sel_history.pop()
+        self._update_selection()
+
+    def sel_clear(self):
+        if self.mesh is None or self.selected is None:
+            return
+        if self.selected.any():
+            self._push_sel_history(self.selected)
         self.selected[:] = False
         self._update_selection()
 
     def sel_invert(self):
         if self.mesh is None or self.selected is None:
             return
+        self._push_sel_history(self.selected)
         self.selected = ~self.selected
         self._update_selection()
 
@@ -1058,8 +1163,42 @@ class MainWindow(QMainWindow):
         if tool != "brush":
             self._picking = False
         self._rect_start = None
+        self._hide_rect()
         self._orbiting = False
         self.plotter.setCursor(Qt.CrossCursor if tool != "orbit" else Qt.ArrowCursor)
+
+    @staticmethod
+    def _mode_from_modifiers(modifiers) -> str:
+        if modifiers & Qt.ControlModifier:
+            return "add"
+        if modifiers & Qt.AltModifier:
+            return "subtract"
+        return "replace"
+
+    def _push_sel_history(self, mask: np.ndarray):
+        self._sel_history.append(mask.copy())
+        if len(self._sel_history) > 30:
+            self._sel_history.pop(0)
+
+    def _commit_selection_gesture(self):
+        before, self._gesture_before = self._gesture_before, None
+        if before is None or self.selected is None:
+            return
+        if not np.array_equal(before, self.selected):
+            self._push_sel_history(before)
+            self._update_buttons()
+
+    def _apply_selection_mask(self, mask: np.ndarray):
+        if self.selected is None:
+            self.selected = np.zeros(len(self.mesh.faces), dtype=bool)
+        if self._gesture_mode == "replace":
+            self.selected = mask.copy()
+        elif self._gesture_mode == "add":
+            self.selected = self.selected | mask
+        else:
+            self.selected = self.selected & ~mask
+        self._commit_selection_gesture()
+        self._update_selection()
 
     def _ensure_tree(self):
         if self._tree is None and self.mesh is not None:
@@ -1122,7 +1261,9 @@ class MainWindow(QMainWindow):
         et = event.type()
         if et in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
             if event.button() == Qt.LeftButton:
-                return self._selection_press(*self._vtk_pos(event.position()))
+                return self._selection_press(
+                    *self._vtk_pos(event.position()), event.modifiers()
+                )
             if event.button() == Qt.RightButton and self.tool != "orbit":
                 self._orbiting = True
                 self._orbit_pos = event.position()
@@ -1139,6 +1280,11 @@ class MainWindow(QMainWindow):
             if self.tool == "brush" and self._picking:
                 self._paint_brush(*self._vtk_pos(pos))
                 return True
+            if self.tool == "rect" and self._rect_start is not None:
+                x0, y0 = self._rect_start
+                x, y = self._vtk_pos(pos)
+                self._show_rect(x0, y0, x, y, self._gesture_mode)
+                return True
             return False
         if et == QEvent.MouseButtonRelease:
             if event.button() == Qt.LeftButton:
@@ -1148,13 +1294,20 @@ class MainWindow(QMainWindow):
                 return True
         return False
 
-    def _selection_press(self, x: int, y: int) -> bool:
+    def _selection_press(self, x: int, y: int, modifiers=Qt.NoModifier) -> bool:
         if self.mesh is None or self._busy or self.tool == "orbit":
             return False
+        self._gesture_mode = self._mode_from_modifiers(modifiers)
+        self._gesture_before = (
+            self.selected.copy()
+            if self.selected is not None
+            else np.zeros(len(self.mesh.faces), dtype=bool)
+        )
         if self.tool == "rect":
             self._rect_start = (x, y)
         elif self.tool == "brush":
             self._picking = True
+            self._brush_touched = False
             self._paint_brush(x, y)
         elif self.tool == "hole":
             self._pick_hole(x, y)
@@ -1166,7 +1319,10 @@ class MainWindow(QMainWindow):
         if self.tool == "rect" and self._rect_start is not None:
             x0, y0 = self._rect_start
             self._rect_start = None
+            self._hide_rect()
             self._select_rect(min(x0, x), min(y0, y), max(x0, x), max(y0, y))
+        elif self.tool == "brush" and self._picking:
+            self._commit_selection_gesture()
         self._picking = False
         return True
 
@@ -1178,6 +1334,27 @@ class MainWindow(QMainWindow):
         cam.OrthogonalizeViewUp()
         ren.ResetCameraClippingRange()
         self.plotter.render()
+
+    def _show_rect(self, x0: float, y0: float, x1: float, y1: float, mode: str):
+        if self._rect_actor is None:
+            return
+        pts = self._rect_points
+        pts.SetPoint(0, x0, y0, 0.0)
+        pts.SetPoint(1, x1, y0, 0.0)
+        pts.SetPoint(2, x1, y1, 0.0)
+        pts.SetPoint(3, x0, y1, 0.0)
+        pts.SetPoint(4, x0, y0, 0.0)
+        pts.Modified()
+        self._rect_poly.Modified()
+        color = RECT_COLORS.get(mode, RECT_COLORS["replace"])
+        self._rect_actor.GetProperty().SetColor(*color)
+        self._rect_actor.SetVisibility(1)
+        self.plotter.render()
+
+    def _hide_rect(self):
+        if self._rect_actor is not None and self._rect_actor.GetVisibility():
+            self._rect_actor.SetVisibility(0)
+            self.plotter.render()
 
     def _paint_brush(self, x: int, y: int):
         cell, pos = self._pick(x, y)
@@ -1202,10 +1379,21 @@ class MainWindow(QMainWindow):
                 return
         if self.selected is None:
             self.selected = np.zeros(len(self.mesh.faces), dtype=bool)
-        self.selected[idx] = True
+        if self._gesture_mode == "replace":
+            if not self._brush_touched:
+                self.selected[:] = False
+                self._brush_touched = True
+            self.selected[idx] = True
+        elif self._gesture_mode == "add":
+            self.selected[idx] = True
+        else:
+            self.selected[idx] = False
         self._update_selection()
 
     def _select_rect(self, x0: float, y0: float, x1: float, y1: float):
+        if x1 - x0 < 2 and y1 - y0 < 2:
+            self._gesture_before = None
+            return
         self._ensure_tree()
         ren = self.plotter.renderer
         width, height = self.plotter.render_window.GetSize()
@@ -1222,15 +1410,16 @@ class MainWindow(QMainWindow):
         xd = (points[:, 0] / safe * 0.5 + 0.5) * width
         yd = (points[:, 1] / safe * 0.5 + 0.5) * height
         mask = (w > 0) & (xd >= x0) & (xd <= x1) & (yd >= y0) & (yd <= y1)
-        self.selected = self._front_mask(mask)
-        self._update_selection()
+        self._apply_selection_mask(self._front_mask(mask))
 
     def _pick_hole(self, x: int, y: int):
         cell, pos = self._pick(x, y)
         if cell is None:
+            self._gesture_before = None
             return
         loops = core.boundary_loops(self.mesh.faces, len(self.mesh.vertices))
         if not loops:
+            self._gesture_before = None
             self.log("No holes found")
             return
         best = min(
@@ -1240,8 +1429,7 @@ class MainWindow(QMainWindow):
             ),
         )
         mask = np.isin(self.mesh.faces, best).any(axis=1)
-        self.selected = mask
-        self._update_selection()
+        self._apply_selection_mask(mask)
 
     def _update_selection(self):
         count = int(self.selected.sum()) if self.selected is not None else 0
