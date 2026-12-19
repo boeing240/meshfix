@@ -57,11 +57,18 @@ class RepairParams:
     decimate_threshold: int = 300_000
     decimate_target: int = 300_000
     keep_components: str = "all"
+    weld: bool = True
+    remove_fragments: bool = True
+    repair_non_manifold: bool = True
+    fill_holes: bool = True
+    smooth: bool = True
+    simplify: bool = True
 
 
 @dataclass
 class RepairReport:
     steps: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
     before: Diagnostics | None = None
     after: Diagnostics | None = None
     removed_components: int = 0
@@ -449,74 +456,94 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
     params = params or RepairParams()
     report = RepairReport(before=diagnose(mesh))
     steps = report.steps
+    skipped = report.skipped
 
-    ms = _to_ms(mesh)
-    ms.meshing_merge_close_vertices(threshold=ml.PercentageValue(params.weld_percent))
-    ms.meshing_remove_duplicate_vertices()
-    ms.meshing_remove_null_faces()
-    ms.meshing_remove_duplicate_faces()
-    ms.meshing_remove_unreferenced_vertices()
-    work = _from_ms(ms, mesh.source)
-    if len(work.faces) < len(mesh.faces):
-        steps.append(f"Removed extra faces: {len(mesh.faces) - len(work.faces)}")
+    if params.weld:
+        ms = _to_ms(mesh)
+        ms.meshing_merge_close_vertices(threshold=ml.PercentageValue(params.weld_percent))
+        ms.meshing_remove_duplicate_vertices()
+        ms.meshing_remove_null_faces()
+        ms.meshing_remove_duplicate_faces()
+        ms.meshing_remove_unreferenced_vertices()
+        work = _from_ms(ms, mesh.source)
+        if len(work.faces) < len(mesh.faces):
+            steps.append(f"Removed extra faces: {len(mesh.faces) - len(work.faces)}")
+    else:
+        skipped.append("Clean up")
+        work = mesh.copy()
 
-    comp, sizes = components(work.faces, len(work.vertices))
-    if len(sizes) > 1:
-        threshold = max(1, int(sizes[0] * params.min_component_fraction))
-        keep = sizes >= threshold
-        report.large_components = [int(s) for s in sizes[keep]]
-        removed = int((~keep).sum())
-        if removed > 0:
-            report.removed_components = removed
-            mask = keep[comp]
-            faces_kept = work.faces[mask]
-            v, f = _compact(work.vertices, faces_kept)
-            work = Mesh(v, f, mesh.source)
-            steps.append(f"Removed small fragments: {removed}")
-        if len(report.large_components) > 1:
-            steps.append(f"Large shells: {len(report.large_components)}")
+    if params.remove_fragments:
+        comp, sizes = components(work.faces, len(work.vertices))
+        if len(sizes) > 1:
+            threshold = max(1, int(sizes[0] * params.min_component_fraction))
+            keep = sizes >= threshold
+            report.large_components = [int(s) for s in sizes[keep]]
+            removed = int((~keep).sum())
+            if removed > 0:
+                report.removed_components = removed
+                mask = keep[comp]
+                faces_kept = work.faces[mask]
+                v, f = _compact(work.vertices, faces_kept)
+                work = Mesh(v, f, mesh.source)
+                steps.append(f"Removed small fragments: {removed}")
+            if len(report.large_components) > 1:
+                steps.append(f"Large shells: {len(report.large_components)}")
+    else:
+        skipped.append("Remove small fragments")
 
-    ms = _to_ms(work)
-    ms.meshing_repair_non_manifold_edges()
-    ms.meshing_repair_non_manifold_vertices()
-    work = _from_ms(ms, mesh.source)
-    work = orient_outward(work)
+    if params.repair_non_manifold:
+        ms = _to_ms(work)
+        ms.meshing_repair_non_manifold_edges()
+        ms.meshing_repair_non_manifold_vertices()
+        work = _from_ms(ms, mesh.source)
+        work = orient_outward(work)
+    else:
+        skipped.append("Repair topology")
 
-    work, closed = fill_holes(work, max_diameter=params.max_hole_diameter)
-    loops_after = boundary_loops(work.faces, len(work.vertices))
-    if any(
-        loop_diameter(work.vertices, lp) <= params.max_hole_diameter
-        for lp in loops_after
-    ):
-        work, extra_closed = fill_holes(work, max_diameter=params.max_hole_diameter)
-        closed += extra_closed
+    if params.fill_holes:
+        work, closed = fill_holes(work, max_diameter=params.max_hole_diameter)
         loops_after = boundary_loops(work.faces, len(work.vertices))
-    holes_after = loops_after
-    report.holes_closed = closed
-    report.holes_left = len(holes_after)
-    if closed:
-        steps.append(
-            f"Filled holes: {closed} (up to {params.max_hole_diameter:g} mm)"
-        )
-    if report.holes_left:
-        sizes = sorted(
-            (loop_diameter(work.vertices, loop) for loop in holes_after),
-            reverse=True,
-        )
-        shown = ", ".join(f"{s:.1f}" for s in sizes[:5])
-        steps.append(
-            f"Large holes remaining: {report.holes_left} ({shown} mm) — "
-            "select a hole and fill it, or run Reconstruct"
-        )
+        if any(
+            loop_diameter(work.vertices, lp) <= params.max_hole_diameter
+            for lp in loops_after
+        ):
+            work, extra_closed = fill_holes(work, max_diameter=params.max_hole_diameter)
+            closed += extra_closed
+            loops_after = boundary_loops(work.faces, len(work.vertices))
+        holes_after = loops_after
+        report.holes_closed = closed
+        report.holes_left = len(holes_after)
+        if closed:
+            steps.append(
+                f"Filled holes: {closed} (up to {params.max_hole_diameter:g} mm)"
+            )
+        if report.holes_left:
+            sizes = sorted(
+                (loop_diameter(work.vertices, loop) for loop in holes_after),
+                reverse=True,
+            )
+            shown = ", ".join(f"{s:.1f}" for s in sizes[:5])
+            steps.append(
+                f"Large holes remaining: {report.holes_left} ({shown} mm) — "
+                "select a hole and fill it, or run Reconstruct"
+            )
+    else:
+        skipped.append("Fill holes")
+        report.holes_closed = 0
+        report.holes_left = len(boundary_loops(work.faces, len(work.vertices)))
 
-    if params.smooth_iterations > 0:
+    if params.smooth and params.smooth_iterations > 0:
         work = taubin_smooth(work, iterations=int(params.smooth_iterations))
         steps.append(f"Shape-preserving smoothing: {params.smooth_iterations} steps")
+    elif not params.smooth:
+        skipped.append("Smooth")
 
-    if len(work.faces) > params.decimate_threshold:
+    if params.simplify and len(work.faces) > params.decimate_threshold:
         before_faces = len(work.faces)
         work = decimate(work, params.decimate_target)
         steps.append(f"Simplified: {before_faces} → {len(work.faces)} triangles")
+    elif not params.simplify:
+        skipped.append("Simplify")
 
     report.after = diagnose(work)
     return work, report

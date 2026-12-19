@@ -110,6 +110,27 @@
   куб не изменился вовсе (старый Taubin сжал до 8,35×3,35×3,35); 327k сфера:
   10 шагов 1,0 с. Тесты 28 (добавлены сохранение формы/рёбер, границы,
   выделения, repair).
+- **Настройки Auto Repair + UX инструментов (2026-12-19):** в `RepairParams`
+  флаги шагов `weld`, `remove_fragments`, `repair_non_manifold`, `fill_holes`,
+  `smooth`, `simplify` (все `True` по умолчанию), `RepairReport.skipped` — что
+  выключено; `repair()` пропускает выключенные шаги. UI: в блоке Auto Repair
+  складной **Settings** с галочкой и параметрами на каждый шаг (fragments
+  < 1 %, holes ≤ 3.0 мм, smooth 10 шагов, simplify > 300k → 300k), зависимые
+  поля гаснут, строка-сводка под кнопкой, **Reset defaults**, сохранение в
+  QSettings (`HKCU\Software\meshfix\meshfix`, ключи `repair/*`); в логе
+  `Skipped (off): …`; вопрос про Poisson не задаётся, если зашивка выключена.
+  Панель разделена: **Tools** (View/Brush/Box/Hole/Part + динамическая
+  подсказка, V/B/R/H/P, Esc → View), **Selection** (счётчик, Undo Sel / Clear /
+  Invert, Front side only; Undo Sel не меняет модель), **Selected faces**
+  (действия над выделением; без выделения группа disabled + подсказка),
+  **Whole model** (Poisson, Remove Loose Parts, Smooth Model, Simplify,
+  Place on Bed, Show edges), **History** (`Undo: <операция>` /
+  `Redo: <операция>` / Reset; стек хранит `(mesh, label)`; Ctrl+Z / Ctrl+Y /
+  Ctrl+Shift+Z). Тесты 34 (6 новых на флаги); UI-сценарий проверяет дефолты,
+  зависимые поля, QSettings, repair с выключенными шагами и с настройками,
+  подписи Undo/Redo, хоткеи, Esc, приглушение Selected faces, изоляцию
+  Undo Sel; прежний сценарий выделения (Box/Ctrl/Alt/Undo Sel/рамка/Brush/
+  Hole) прошёл; скриншоты проверены.
 - Операции не блокируют окно: все тяжёлые шаги в QThread, диагностика тоже
   считается в фоне (раньше `diagnose` 0,87 с висел в главном потоке), пока идёт
   работа — спиннер + надпись («Repairing model…», «Analyzing model…») +
@@ -128,10 +149,8 @@
 
 ## В работе
 
-- Ничего не в работе; сглаживание с сохранением формы сделано, exe пересобран
-  (проверить на реальном скане и на машине без Python). Дальше — по обратной
-  связи пользователя (качество выделения Part, качество капсуляции крупных
-  отверстий, скорость Poisson).
+- Ничего не в работе; план «Настройки Auto Repair + UX инструментов» выполнен
+  (см. «Сделано»).
 
 ## План по ИИ (2026-12-19)
 
@@ -150,10 +169,9 @@
 
 ## Следующий шаг
 
-- Проверить обновлённый `meshfix.exe` (Auto Repair со сглаживанием без порчи
-  формы и рёбер, мультивыделение Ctrl/Alt + Undo Sel, рамка Box, складные
-  Model report / Log, инструмент Part) на реальном скане и на машине без Python;
-  при необходимости — иконка exe и подпись. Интерфейс пока на английском.
+- Проверить обновлённый `meshfix.exe` (настройки Auto Repair + новый UX
+  инструментов) на реальном скане и на машине без Python; при необходимости —
+  иконка exe и подпись. Интерфейс пока на английском.
 - Возможные улучшения: ускорить Poisson (depth 7?) и/или авто-упрощение после
   Poisson, качество капсуляции крупных отверстий.
 
@@ -182,6 +200,21 @@
 - В `main()` подхватывается путь из `sys.argv[1]` (для `meshfix.bat` / `meshfix.sh`).
 - Тёмная тема ОС: у `QLabel` со светлым фоном нужно явно задавать тёмный `color`,
   иначе текст белый на белом.
+- **`QLabel` с wordWrap и динамическим текстом** (`tool_hint`) не пересчитывает
+  высоту в QGroupBox внутри QScrollArea — вторая строка обрезалась; лечится
+  `setMinimumHeight(32)` (две строки 11px).
+- **QShortcut в PySide6 — из `PySide6.QtGui`** (не QtWidgets); Ctrl+Z/Ctrl+Y
+  через `QKeySequence.StandardKey.Undo/Redo`, дополнительно Ctrl+Shift+Z;
+  Esc — `QKeySequence(Qt.Key.Key_Escape)`.
+- **QSettings** (`QSettings("meshfix", "meshfix")`) пишет в реестр Windows
+  `HKCU\Software\meshfix\meshfix` (ключи `repair/*`); при UI-тестах сбрасывать
+  `remove("repair")`, чтобы не влиять на следующие запуски.
+- **Undo/Redo-стек** хранит `(mesh, label)`; подписи кнопок обновляются в
+  `_update_buttons`; все `push_undo("...")` обязаны передавать короткое имя
+  операции, иначе кнопка останется «Undo».
+- **Selected faces group**: при пустом выделении `sel_actions_group.setEnabled(False)`
+  и показывается `sel_actions_hint`; дочерние `setEnabled(idle)` в
+  `_update_buttons` не делают их активными, пока родитель disabled.
 - **`meshing_close_holes(selfintersection=True)` пропускает часть мелких дыр**
   (на скане — 20 дыр по 3–15 рёбер): их зашивает второй проход с
   `selfintersection=False` и тем же `maxholesize` (крупные >200 рёбер он не трогает).

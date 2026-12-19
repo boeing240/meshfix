@@ -202,6 +202,7 @@ class CoreTests(unittest.TestCase):
         self.assertGreater(report.removed_components, 0)
         self.assertGreater(report.holes_closed, 0)
         self.assertTrue(report.steps)
+        self.assertEqual(report.skipped, [])
 
     def test_taubin_reduces_noise(self):
         mesh = trimesh.creation.icosphere(subdivisions=4)
@@ -528,6 +529,114 @@ class CoreTests(unittest.TestCase):
         )
         self.assertEqual(report.holes_closed, 1)
         self.assertTrue(report.after.watertight, report.after)
+
+    def test_repair_flag_fill_holes_off(self):
+        mesh = defective_sphere()
+        fixed, report = core.repair(
+            mesh, core.RepairParams(fill_holes=False, smooth=False)
+        )
+        self.assertEqual(report.holes_closed, 0)
+        self.assertGreater(report.holes_left, 0)
+        self.assertFalse(report.after.watertight)
+        self.assertIn("Fill holes", report.skipped)
+
+    def test_repair_flags_off_keeps_input(self):
+        box = trimesh.creation.box(extents=[10.0, 10.0, 10.0])
+        verts = np.vstack([box.vertices, box.vertices[:2]])
+        faces = np.vstack([box.faces, box.faces[:1]])
+        raw = core.Mesh(verts.astype(float), faces.astype(np.int32))
+        fixed, report = core.repair(
+            raw,
+            core.RepairParams(
+                weld=False,
+                remove_fragments=False,
+                repair_non_manifold=False,
+                fill_holes=False,
+                smooth=False,
+                simplify=False,
+            ),
+        )
+        self.assertEqual(len(fixed.faces), len(raw.faces))
+        self.assertEqual(len(fixed.vertices), len(raw.vertices))
+        self.assertEqual(
+            report.skipped,
+            [
+                "Clean up",
+                "Remove small fragments",
+                "Repair topology",
+                "Fill holes",
+                "Smooth",
+                "Simplify",
+            ],
+        )
+        fixed2, _ = core.repair(raw, core.RepairParams(smooth=False))
+        self.assertLess(len(fixed2.faces), len(raw.faces))
+
+    def test_repair_flag_remove_fragments_off(self):
+        mesh = defective_sphere()
+        _, report = core.repair(
+            mesh,
+            core.RepairParams(remove_fragments=False, fill_holes=False, smooth=False),
+        )
+        self.assertEqual(report.removed_components, 0)
+        self.assertIn("Remove small fragments", report.skipped)
+        self.assertGreaterEqual(report.after.components, 2)
+
+    def test_repair_flag_non_manifold_off(self):
+        box = trimesh.creation.box(extents=[10.0, 10.0, 10.0])
+        v = np.vstack([box.vertices, [[0.0, 0.0, 8.0]]])
+        fin = np.array([[box.faces[0][0], box.faces[0][1], 8]], dtype=np.int32)
+        raw = core.Mesh(v.astype(float), np.vstack([box.faces, fin]).astype(np.int32))
+        self.assertGreater(core.diagnose(raw).non_manifold_edges, 0)
+        fixed, report = core.repair(
+            raw,
+            core.RepairParams(
+                repair_non_manifold=False, fill_holes=False, smooth=False
+            ),
+        )
+        self.assertIn("Repair topology", report.skipped)
+        self.assertGreater(core.diagnose(fixed).non_manifold_edges, 0)
+        fixed2, _ = core.repair(raw, core.RepairParams(fill_holes=False, smooth=False))
+        self.assertEqual(core.diagnose(fixed2).non_manifold_edges, 0)
+
+    def test_repair_flag_smooth_off(self):
+        src = subdivided_box()
+        rng = np.random.default_rng(5)
+        noisy = core.Mesh(
+            src.vertices + rng.normal(0, 0.02, src.vertices.shape), src.faces.copy()
+        )
+        base = dict(
+            weld=False,
+            remove_fragments=False,
+            repair_non_manifold=False,
+            fill_holes=False,
+            simplify=False,
+        )
+        fixed, report = core.repair(noisy, core.RepairParams(smooth=False, **base))
+        self.assertIn("Smooth", report.skipped)
+        self.assertTrue(np.array_equal(fixed.vertices, noisy.vertices))
+        smoothed, report2 = core.repair(noisy, core.RepairParams(smooth=True, **base))
+        self.assertFalse(np.array_equal(smoothed.vertices, noisy.vertices))
+        self.assertIn("Shape-preserving smoothing: 10 steps", report2.steps)
+
+    def test_repair_flag_simplify_off(self):
+        sphere = trimesh.creation.icosphere(subdivisions=4)
+        src = core.weld_exact(sphere.vertices, sphere.faces)
+        base = dict(
+            weld=False,
+            remove_fragments=False,
+            repair_non_manifold=False,
+            fill_holes=False,
+            smooth=False,
+            decimate_threshold=1000,
+            decimate_target=1000,
+        )
+        fixed, report = core.repair(src, core.RepairParams(simplify=False, **base))
+        self.assertEqual(len(fixed.faces), len(src.faces))
+        self.assertIn("Simplify", report.skipped)
+        reduced, _ = core.repair(src, core.RepairParams(simplify=True, **base))
+        self.assertLessEqual(len(reduced.faces), 1000)
+        self.assertGreater(len(reduced.faces), 900)
 
     def test_smooth_boundary_and_fill(self):
         mesh, lp = plate_with_ragged_hole()

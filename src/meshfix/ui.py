@@ -5,7 +5,8 @@ from pathlib import Path
 
 import numpy as np
 import pyvista as pv
-from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -23,7 +24,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -51,6 +51,28 @@ RECT_COLORS = {
     "subtract": (0.90, 0.22, 0.21),
 }
 SPINNER = "◐◓◑◒"
+SETTINGS_ORG = "meshfix"
+SETTINGS_APP = "meshfix"
+REPAIR_DEFAULTS = {
+    "weld": True,
+    "fragments": True,
+    "fragment_fraction": 1.0,
+    "topology": True,
+    "fill": True,
+    "hole_size": 3.0,
+    "smooth": True,
+    "smooth_steps": 10,
+    "simplify": True,
+    "decimate_threshold": 300_000,
+    "decimate_target": 300_000,
+}
+TOOL_HINTS = {
+    "orbit": "View: drag to rotate, wheel to zoom",
+    "brush": "Brush: drag over the model · Ctrl adds · Alt removes · right-drag rotates",
+    "rect": "Box: drag a rectangle · Ctrl adds · Alt removes · right-drag rotates",
+    "hole": "Hole: click a hole · Ctrl adds · Alt removes · right-drag rotates",
+    "part": "Part: click a face to select its smooth piece · Ctrl adds · Alt removes",
+}
 
 
 class Worker(QThread):
@@ -79,8 +101,8 @@ class MainWindow(QMainWindow):
 
         self.mesh: core.Mesh | None = None
         self.original: core.Mesh | None = None
-        self.undo_stack: list[core.Mesh] = []
-        self.redo_stack: list[core.Mesh] = []
+        self.undo_stack: list[tuple[core.Mesh, str]] = []
+        self.redo_stack: list[tuple[core.Mesh, str]] = []
         self.selected: np.ndarray | None = None
         self.tool = "orbit"
         self.brush_px = 28
@@ -109,6 +131,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._build_plotter()
+        self._build_shortcuts()
         self._spin_timer = QTimer(self)
         self._spin_timer.setInterval(120)
         self._spin_timer.timeout.connect(self._spin_tick)
@@ -186,28 +209,141 @@ class MainWindow(QMainWindow):
         self.repair_btn.clicked.connect(self.do_repair)
         repair_layout.addWidget(self.repair_btn)
 
+        self.repair_summary = QLabel("")
+        self.repair_summary.setWordWrap(True)
+        self.repair_summary.setStyleSheet("color: #9aa4ad; font-size: 11px;")
+        repair_layout.addWidget(self.repair_summary)
+
+        (
+            self.repair_settings_header,
+            self.repair_settings_content,
+            repair_settings_layout,
+        ) = self._collapsible("Settings", expanded=False)
+
+        self.weld_check = QCheckBox("Clean up mesh (weld duplicates, bad faces)")
+        self.weld_check.setToolTip(
+            "Merge duplicate vertices, drop duplicate and empty faces"
+        )
+        repair_settings_layout.addWidget(self.weld_check)
+
+        self.fragments_check = QCheckBox("Remove small fragments")
+        self.fragments_check.setToolTip(
+            "Delete tiny detached shells (scan debris)"
+        )
+        repair_settings_layout.addWidget(self.fragments_check)
+        fragment_row = QHBoxLayout()
+        fragment_row.addWidget(QLabel("Smaller than:"))
+        self.fragment_spin = QDoubleSpinBox()
+        self.fragment_spin.setRange(0.1, 50.0)
+        self.fragment_spin.setDecimals(1)
+        self.fragment_spin.setSingleStep(0.1)
+        self.fragment_spin.setValue(REPAIR_DEFAULTS["fragment_fraction"])
+        self.fragment_spin.setSuffix(" %")
+        self.fragment_spin.setToolTip(
+            "Shells smaller than this percent of the largest shell are removed"
+        )
+        fragment_row.addWidget(self.fragment_spin, 1)
+        fragment_row.addWidget(QLabel("of largest"))
+        repair_settings_layout.addLayout(fragment_row)
+
+        self.topology_check = QCheckBox("Repair topology (non-manifold, normals)")
+        self.topology_check.setToolTip(
+            "Fix non-manifold edges and vertices and point normals outward"
+        )
+        repair_settings_layout.addWidget(self.topology_check)
+
+        self.fill_check = QCheckBox("Fill holes up to")
+        self.fill_check.setToolTip(
+            "Fill holes smaller than the limit; larger holes stay open"
+        )
+        repair_settings_layout.addWidget(self.fill_check)
         hole_row = QHBoxLayout()
-        hole_row.addWidget(QLabel("Fill holes up to:"))
+        hole_row.addWidget(QLabel("Limit:"))
         self.hole_size_spin = QDoubleSpinBox()
         self.hole_size_spin.setRange(0.1, 1000.0)
         self.hole_size_spin.setDecimals(1)
         self.hole_size_spin.setSingleStep(0.5)
-        self.hole_size_spin.setValue(3.0)
+        self.hole_size_spin.setValue(REPAIR_DEFAULTS["hole_size"])
         self.hole_size_spin.setSuffix(" mm")
         self.hole_size_spin.setToolTip(
             "Holes larger than this diameter are treated as real openings "
-            "and left open by REPAIR"
+            "and left open by Auto Repair"
         )
         hole_row.addWidget(self.hole_size_spin, 1)
-        repair_layout.addLayout(hole_row)
+        repair_settings_layout.addLayout(hole_row)
+
+        self.smooth_check = QCheckBox("Smooth surface")
+        self.smooth_check.setToolTip(
+            "Shape-preserving smoothing: keeps sharp edges, size and shape"
+        )
+        repair_settings_layout.addWidget(self.smooth_check)
+        smooth_steps_row = QHBoxLayout()
+        smooth_steps_row.addWidget(QLabel("Steps:"))
+        self.smooth_steps_spin = QSpinBox()
+        self.smooth_steps_spin.setRange(1, 100)
+        self.smooth_steps_spin.setValue(REPAIR_DEFAULTS["smooth_steps"])
+        self.smooth_steps_spin.setToolTip(
+            "Number of smoothing steps (10 ≈ medium, 20 ≈ strong)"
+        )
+        smooth_steps_row.addWidget(self.smooth_steps_spin, 1)
+        repair_settings_layout.addLayout(smooth_steps_row)
+
+        self.simplify_check = QCheckBox("Simplify large meshes")
+        self.simplify_check.setToolTip(
+            "Reduce triangle count only when the model is above the threshold"
+        )
+        repair_settings_layout.addWidget(self.simplify_check)
+        simplify_row = QHBoxLayout()
+        simplify_row.addWidget(QLabel("Over:"))
+        self.decimate_thresh_spin = QSpinBox()
+        self.decimate_thresh_spin.setRange(1000, 5_000_000)
+        self.decimate_thresh_spin.setSingleStep(10_000)
+        self.decimate_thresh_spin.setValue(REPAIR_DEFAULTS["decimate_threshold"])
+        self.decimate_thresh_spin.setSuffix(" tris")
+        simplify_row.addWidget(self.decimate_thresh_spin, 1)
+        simplify_row.addWidget(QLabel("to"))
+        self.decimate_target_spin = QSpinBox()
+        self.decimate_target_spin.setRange(1000, 5_000_000)
+        self.decimate_target_spin.setSingleStep(10_000)
+        self.decimate_target_spin.setValue(REPAIR_DEFAULTS["decimate_target"])
+        self.decimate_target_spin.setSuffix(" tris")
+        simplify_row.addWidget(self.decimate_target_spin, 1)
+        repair_settings_layout.addLayout(simplify_row)
+
+        self.repair_reset_btn = QPushButton("Reset defaults")
+        self.repair_reset_btn.setToolTip("Restore the recommended Auto Repair settings")
+        self.repair_reset_btn.clicked.connect(self._reset_repair_settings)
+        repair_settings_layout.addWidget(self.repair_reset_btn)
+
+        repair_layout.addWidget(self.repair_settings_header)
+        repair_layout.addWidget(self.repair_settings_content)
 
         repair_hint = QLabel(
-            "Removes debris, fills holes up to this size, smooths and simplifies. "
-            "Larger holes stay open."
+            "Cleans debris, fills small holes, smooths and simplifies. "
+            "Turn steps on or off under Settings."
         )
         repair_hint.setWordWrap(True)
         repair_hint.setStyleSheet("color: #888; font-size: 11px;")
         repair_layout.addWidget(repair_hint)
+
+        for check in (
+            self.weld_check,
+            self.fragments_check,
+            self.topology_check,
+            self.fill_check,
+            self.smooth_check,
+            self.simplify_check,
+        ):
+            check.toggled.connect(self._on_repair_setting_changed)
+        for spin in (
+            self.fragment_spin,
+            self.hole_size_spin,
+            self.smooth_steps_spin,
+            self.decimate_thresh_spin,
+            self.decimate_target_spin,
+        ):
+            spin.valueChanged.connect(self._on_repair_setting_changed)
+        self._load_repair_settings()
         layout.addWidget(self.repair_header)
         layout.addWidget(self.repair_content)
 
@@ -244,12 +380,13 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.status_header)
         layout.addWidget(self.status_content)
 
-        sel_group = QGroupBox("Select faces")
-        sel_layout = QVBoxLayout(sel_group)
-        sel_layout.setSpacing(6)
+        tools_group = QGroupBox("Tools")
+        tools_layout = QVBoxLayout(tools_group)
+        tools_layout.setSpacing(6)
         tools_row = QHBoxLayout()
         self.tool_buttons: dict[str, QPushButton] = {}
         for key, text in (
+            ("orbit", "View"),
             ("brush", "Brush"),
             ("rect", "Box"),
             ("hole", "Hole"),
@@ -259,10 +396,11 @@ class MainWindow(QMainWindow):
             btn.setCheckable(True)
             btn.setToolTip(
                 {
-                    "brush": "Hold the left mouse button and drag over the model; right-drag rotates. Ctrl adds, Alt removes",
-                    "rect": "Drag a rectangle to select faces. Ctrl adds, Alt removes",
-                    "hole": "Click a hole to select its faces. Ctrl adds, Alt removes",
-                    "part": "Click a face to select its whole smooth piece up to sharp edges. Ctrl adds, Alt removes",
+                    "orbit": "View mode (V): drag to rotate, wheel to zoom",
+                    "brush": "Brush (B): hold the left mouse button and drag over the model; right-drag rotates. Ctrl adds, Alt removes",
+                    "rect": "Box (R): drag a rectangle to select faces. Ctrl adds, Alt removes",
+                    "hole": "Hole (H): click a hole to select its faces. Ctrl adds, Alt removes",
+                    "part": "Part (P): click a face to select its whole smooth piece up to sharp edges. Ctrl adds, Alt removes",
                 }[key]
             )
             btn.clicked.connect(
@@ -270,29 +408,25 @@ class MainWindow(QMainWindow):
             )
             tools_row.addWidget(btn)
             self.tool_buttons[key] = btn
-        sel_layout.addLayout(tools_row)
+        self.tool_buttons["orbit"].setChecked(True)
+        tools_layout.addLayout(tools_row)
+        self.tool_hint = QLabel(TOOL_HINTS["orbit"])
+        self.tool_hint.setWordWrap(True)
+        self.tool_hint.setMinimumHeight(32)
+        self.tool_hint.setStyleSheet("color: #888; font-size: 11px;")
+        tools_layout.addWidget(self.tool_hint)
+        layout.addWidget(tools_group)
 
-        self.front_only_check = QCheckBox("Front side only")
-        self.front_only_check.setChecked(True)
-        self.front_only_check.setToolTip(
-            "Select only the side facing the camera; the far side of the model is ignored"
-        )
-        sel_layout.addWidget(self.front_only_check)
-        sel_hint = QLabel(
-            "Part selects the whole smooth piece up to sharp edges. "
-            "Ctrl adds an area, Alt removes one; Undo Sel reverts the last change."
-        )
-        sel_hint.setWordWrap(True)
-        sel_hint.setStyleSheet("color: #888; font-size: 11px;")
-        sel_layout.addWidget(sel_hint)
-
+        sel_group = QGroupBox("Selection")
+        sel_layout = QVBoxLayout(sel_group)
+        sel_layout.setSpacing(6)
         self.sel_info = QLabel("Nothing selected")
         self.sel_info.setStyleSheet("color: #aaaaaa;")
         sel_layout.addWidget(self.sel_info)
         sel_buttons = QHBoxLayout()
         self.undo_sel_btn = QPushButton("Undo Sel")
         self.undo_sel_btn.setToolTip(
-            "Undo the last selection change — removes the last selected area"
+            "Undo the last selection change only — does not change the model"
         )
         self.undo_sel_btn.clicked.connect(self.sel_undo)
         sel_buttons.addWidget(self.undo_sel_btn)
@@ -303,22 +437,37 @@ class MainWindow(QMainWindow):
         self.invert_sel_btn.clicked.connect(self.sel_invert)
         sel_buttons.addWidget(self.invert_sel_btn)
         sel_layout.addLayout(sel_buttons)
+        self.front_only_check = QCheckBox("Front side only")
+        self.front_only_check.setChecked(True)
+        self.front_only_check.setToolTip(
+            "Select only the side facing the camera; the far side of the model is ignored"
+        )
+        sel_layout.addWidget(self.front_only_check)
+        sel_hint = QLabel(
+            "Ctrl adds an area, Alt removes one. Undo Sel reverts only the "
+            "selection, not the model."
+        )
+        sel_hint.setWordWrap(True)
+        sel_hint.setStyleSheet("color: #888; font-size: 11px;")
+        sel_layout.addWidget(sel_hint)
         layout.addWidget(sel_group)
 
-        tabs = QTabWidget()
-        tabs.setDocumentMode(True)
-        self.tools_tabs = tabs
+        self.sel_actions_group = QGroupBox("Selected faces")
+        sel_actions_layout = QVBoxLayout(self.sel_actions_group)
+        sel_actions_layout.setSpacing(6)
+        self.sel_actions_hint = QLabel(
+            "Select faces on the model to enable these actions."
+        )
+        self.sel_actions_hint.setWordWrap(True)
+        self.sel_actions_hint.setStyleSheet("color: #888; font-size: 11px;")
+        sel_actions_layout.addWidget(self.sel_actions_hint)
 
-        holes_tab = QWidget()
-        holes_layout = QVBoxLayout(holes_tab)
-        holes_layout.setContentsMargins(8, 8, 8, 8)
-        holes_layout.setSpacing(6)
-        holes_layout.addWidget(self._section_label("Fill the selected hole"))
+        sel_actions_layout.addWidget(self._section_label("Fill the selected hole"))
         self.smooth_edge_check = QCheckBox("Smooth edge")
         self.smooth_edge_check.setToolTip(
             "Even out a ragged edge before filling or closing it"
         )
-        holes_layout.addWidget(self.smooth_edge_check)
+        sel_actions_layout.addWidget(self.smooth_edge_check)
         trim_row = QHBoxLayout()
         trim_row.addWidget(QLabel("Trim rim:"))
         self.trim_spin = QDoubleSpinBox()
@@ -332,15 +481,17 @@ class MainWindow(QMainWindow):
             "removes ragged vertices at different heights"
         )
         trim_row.addWidget(self.trim_spin, 1)
-        holes_layout.addLayout(trim_row)
+        sel_actions_layout.addLayout(trim_row)
         self.fill_btn = QPushButton("Fill Hole")
         self.fill_btn.setToolTip(
             "Fill the hole touched by the selection flush with the surface"
         )
         self.fill_btn.clicked.connect(self.sel_fill)
-        holes_layout.addWidget(self.fill_btn)
+        sel_actions_layout.addWidget(self.fill_btn)
 
-        holes_layout.addWidget(self._section_label("Extend and close an open end"))
+        sel_actions_layout.addWidget(
+            self._section_label("Extend and close an open end")
+        )
         end_row = QHBoxLayout()
         end_row.addWidget(QLabel("End length:"))
         self.close_end_spin = QDoubleSpinBox()
@@ -361,23 +512,11 @@ class MainWindow(QMainWindow):
         )
         self.close_end_btn.clicked.connect(self.sel_close_end)
         end_row.addWidget(self.close_end_btn)
-        holes_layout.addLayout(end_row)
+        sel_actions_layout.addLayout(end_row)
 
-        holes_layout.addWidget(self._section_label("Large holes / rebuild surface"))
-        self.poisson_btn = QPushButton("Reconstruct Surface (Poisson)")
-        self.poisson_btn.setToolTip(
-            "Rebuild the surface from the mesh — closes large holes and bad scans"
+        sel_actions_layout.addWidget(
+            self._section_label("Wall from the selected faces")
         )
-        self.poisson_btn.clicked.connect(self.do_poisson)
-        holes_layout.addWidget(self.poisson_btn)
-        holes_layout.addStretch(1)
-        tabs.addTab(holes_tab, "Holes")
-
-        wall_tab = QWidget()
-        wall_layout = QVBoxLayout(wall_tab)
-        wall_layout.setContentsMargins(8, 8, 8, 8)
-        wall_layout.setSpacing(6)
-        wall_layout.addWidget(self._section_label("Wall from the selected faces"))
         wall_row = QHBoxLayout()
         wall_row.addWidget(QLabel("Thickness:"))
         self.wall_spin = QDoubleSpinBox()
@@ -396,52 +535,59 @@ class MainWindow(QMainWindow):
             "Direction the wall grows from the selected faces"
         )
         wall_row.addWidget(self.wall_dir_combo, 1)
-        wall_layout.addLayout(wall_row)
+        sel_actions_layout.addLayout(wall_row)
         self.wall_btn = QPushButton("Make Wall")
         self.wall_btn.setToolTip(
             "Turn the selected faces into a closed wall of the chosen thickness"
         )
         self.wall_btn.clicked.connect(self.sel_make_wall)
-        wall_layout.addWidget(self.wall_btn)
+        sel_actions_layout.addWidget(self.wall_btn)
         wall_hint = QLabel(
             "Outward, Inward or Both sets which way the wall grows from the selected faces."
         )
         wall_hint.setWordWrap(True)
         wall_hint.setStyleSheet("color: #888; font-size: 11px;")
-        wall_layout.addWidget(wall_hint)
-        wall_layout.addStretch(1)
-        tabs.addTab(wall_tab, "Wall")
+        sel_actions_layout.addWidget(wall_hint)
 
-        clean_tab = QWidget()
-        clean_layout = QVBoxLayout(clean_tab)
-        clean_layout.setContentsMargins(8, 8, 8, 8)
-        clean_layout.setSpacing(6)
-        clean_layout.addWidget(self._section_label("Selected faces"))
+        sel_actions_layout.addWidget(self._section_label("Smooth or delete"))
+        sel_edit_row = QHBoxLayout()
+        self.sel_smooth_btn = QPushButton("Smooth Selected")
+        self.sel_smooth_btn.setToolTip(
+            "Smooth only the selected faces; keeps sharp edges, size and shape"
+        )
+        self.sel_smooth_btn.clicked.connect(self.sel_smooth)
+        sel_edit_row.addWidget(self.sel_smooth_btn)
         self.delete_btn = QPushButton("Delete Selected Faces")
         self.delete_btn.setToolTip("Delete the selected faces")
         self.delete_btn.clicked.connect(self.sel_delete)
-        clean_layout.addWidget(self.delete_btn)
-        clean_layout.addWidget(self._section_label("Detached parts"))
+        sel_edit_row.addWidget(self.delete_btn)
+        sel_actions_layout.addLayout(sel_edit_row)
+        layout.addWidget(self.sel_actions_group)
+
+        model_group = QGroupBox("Whole model")
+        model_layout = QVBoxLayout(model_group)
+        model_layout.setSpacing(6)
+        model_layout.addWidget(self._section_label("Rebuild and clean"))
+        self.poisson_btn = QPushButton("Reconstruct Surface (Poisson)")
+        self.poisson_btn.setToolTip(
+            "Rebuild the surface from the mesh — closes large holes and bad scans"
+        )
+        self.poisson_btn.clicked.connect(self.do_poisson)
+        model_layout.addWidget(self.poisson_btn)
         self.remove_loose_btn = QPushButton("Remove Loose Parts")
         self.remove_loose_btn.setToolTip(
             "Keep only the largest connected shell and remove every detached fragment"
         )
         self.remove_loose_btn.clicked.connect(self.do_remove_loose_parts)
-        clean_layout.addWidget(self.remove_loose_btn)
+        model_layout.addWidget(self.remove_loose_btn)
         loose_hint = QLabel(
             "Removes all floating shells except the largest one. Undo restores them."
         )
         loose_hint.setWordWrap(True)
         loose_hint.setStyleSheet("color: #888; font-size: 11px;")
-        clean_layout.addWidget(loose_hint)
-        clean_layout.addStretch(1)
-        tabs.addTab(clean_tab, "Clean")
+        model_layout.addWidget(loose_hint)
 
-        opt_tab = QWidget()
-        opt_layout = QVBoxLayout(opt_tab)
-        opt_layout.setContentsMargins(8, 8, 8, 8)
-        opt_layout.setSpacing(6)
-        opt_layout.addWidget(self._section_label("Smooth"))
+        model_layout.addWidget(self._section_label("Smooth"))
         smooth_row = QHBoxLayout()
         smooth_row.addWidget(QLabel("Strength:"))
         self.smooth_combo = QComboBox()
@@ -455,15 +601,9 @@ class MainWindow(QMainWindow):
         )
         self.smooth_btn.clicked.connect(self.do_smooth)
         smooth_row.addWidget(self.smooth_btn)
-        opt_layout.addLayout(smooth_row)
-        self.sel_smooth_btn = QPushButton("Smooth Selected")
-        self.sel_smooth_btn.setToolTip(
-            "Smooth only the selected faces; keeps sharp edges, size and shape"
-        )
-        self.sel_smooth_btn.clicked.connect(self.sel_smooth)
-        opt_layout.addWidget(self.sel_smooth_btn)
+        model_layout.addLayout(smooth_row)
 
-        opt_layout.addWidget(self._section_label("Simplify"))
+        model_layout.addWidget(self._section_label("Simplify"))
         dec_row = QHBoxLayout()
         dec_row.addWidget(QLabel("Simplify to:"))
         self.decimate_spin = QSpinBox()
@@ -476,34 +616,38 @@ class MainWindow(QMainWindow):
         self.decimate_btn = QPushButton("Simplify")
         self.decimate_btn.clicked.connect(self.do_decimate)
         dec_row.addWidget(self.decimate_btn)
-        opt_layout.addLayout(dec_row)
+        model_layout.addLayout(dec_row)
         self.decimate_preview = QLabel("")
         self.decimate_preview.setStyleSheet("color: #aaaaaa; font-size: 11px;")
-        opt_layout.addWidget(self.decimate_preview)
+        model_layout.addWidget(self.decimate_preview)
 
-        opt_layout.addWidget(self._section_label("Placement & view"))
+        model_layout.addWidget(self._section_label("Placement & view"))
         self.place_btn = QPushButton("Place on Bed (center XY, bottom Z = 0)")
         self.place_btn.clicked.connect(self.do_place)
-        opt_layout.addWidget(self.place_btn)
+        model_layout.addWidget(self.place_btn)
         self.edges_check = QCheckBox("Show edges")
         self.edges_check.toggled.connect(lambda _: self.render_mesh(False))
-        opt_layout.addWidget(self.edges_check)
-        opt_layout.addStretch(1)
-        tabs.addTab(opt_tab, "Optimize")
-        layout.addWidget(tabs)
+        model_layout.addWidget(self.edges_check)
+        layout.addWidget(model_group)
 
+        history_group = QGroupBox("History")
+        history_layout = QVBoxLayout(history_group)
+        history_layout.setSpacing(6)
         history_row = QHBoxLayout()
         self.undo_btn = QPushButton("Undo")
+        self.undo_btn.setToolTip("Undo the last model change (Ctrl+Z)")
         self.undo_btn.clicked.connect(self.undo)
         self.redo_btn = QPushButton("Redo")
+        self.redo_btn.setToolTip("Redo the last undone model change (Ctrl+Y)")
         self.redo_btn.clicked.connect(self.redo)
+        history_row.addWidget(self.undo_btn)
+        history_row.addWidget(self.redo_btn)
+        history_layout.addLayout(history_row)
         self.reset_btn = QPushButton("Reset")
         self.reset_btn.setToolTip("Revert to the original model")
         self.reset_btn.clicked.connect(self.reset)
-        history_row.addWidget(self.undo_btn)
-        history_row.addWidget(self.redo_btn)
-        history_row.addWidget(self.reset_btn)
-        layout.addLayout(history_row)
+        history_layout.addWidget(self.reset_btn)
+        layout.addWidget(history_group)
 
         self.save_btn = QPushButton("Save STL…")
         self.save_btn.setMinimumHeight(38)
@@ -568,6 +712,128 @@ class MainWindow(QMainWindow):
         label = QLabel(text)
         label.setStyleSheet("color: #888; font-size: 11px; font-weight: 600;")
         return label
+
+    def _build_shortcuts(self):
+        def shortcut(seq, handler):
+            sc = QShortcut(QKeySequence(seq), self)
+            sc.activated.connect(handler)
+            return sc
+
+        self._shortcuts = [
+            shortcut(QKeySequence.StandardKey.Undo, self.undo),
+            shortcut(QKeySequence.StandardKey.Redo, self.redo),
+            shortcut("Ctrl+Shift+Z", self.redo),
+            shortcut(QKeySequence(Qt.Key.Key_Escape), self._escape),
+            shortcut("V", lambda: self.set_tool("orbit")),
+            shortcut("B", lambda: self.set_tool("brush")),
+            shortcut("R", lambda: self.set_tool("rect")),
+            shortcut("H", lambda: self.set_tool("hole")),
+            shortcut("P", lambda: self.set_tool("part")),
+        ]
+
+    def _repair_controls(self) -> dict[str, QWidget]:
+        return {
+            "weld": self.weld_check,
+            "fragments": self.fragments_check,
+            "fragment_fraction": self.fragment_spin,
+            "topology": self.topology_check,
+            "fill": self.fill_check,
+            "hole_size": self.hole_size_spin,
+            "smooth": self.smooth_check,
+            "smooth_steps": self.smooth_steps_spin,
+            "simplify": self.simplify_check,
+            "decimate_threshold": self.decimate_thresh_spin,
+            "decimate_target": self.decimate_target_spin,
+        }
+
+    def _repair_settings(self) -> dict:
+        return {
+            "weld": self.weld_check.isChecked(),
+            "fragments": self.fragments_check.isChecked(),
+            "fragment_fraction": float(self.fragment_spin.value()),
+            "topology": self.topology_check.isChecked(),
+            "fill": self.fill_check.isChecked(),
+            "hole_size": float(self.hole_size_spin.value()),
+            "smooth": self.smooth_check.isChecked(),
+            "smooth_steps": int(self.smooth_steps_spin.value()),
+            "simplify": self.simplify_check.isChecked(),
+            "decimate_threshold": int(self.decimate_thresh_spin.value()),
+            "decimate_target": int(self.decimate_target_spin.value()),
+        }
+
+    def _apply_repair_settings(self, values: dict):
+        controls = self._repair_controls()
+        for key, value in values.items():
+            widget = controls[key]
+            if isinstance(widget, QCheckBox):
+                widget.setChecked(bool(value))
+            else:
+                widget.setValue(value)
+        self._on_repair_setting_changed()
+
+    def _load_repair_settings(self):
+        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        values = {}
+        for key, default in REPAIR_DEFAULTS.items():
+            if isinstance(default, bool):
+                values[key] = settings.value(f"repair/{key}", default, type=bool)
+            elif isinstance(default, int):
+                values[key] = settings.value(f"repair/{key}", default, type=int)
+            else:
+                values[key] = settings.value(f"repair/{key}", default, type=float)
+        self._apply_repair_settings(values)
+
+    def _save_repair_settings(self):
+        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        for key, value in self._repair_settings().items():
+            settings.setValue(f"repair/{key}", value)
+        settings.sync()
+
+    def _on_repair_setting_changed(self, *_):
+        self._update_repair_controls()
+        self._update_repair_summary()
+        self._save_repair_settings()
+
+    def _reset_repair_settings(self):
+        self._apply_repair_settings(REPAIR_DEFAULTS)
+        self.log("Auto Repair settings reset to defaults")
+
+    def _update_repair_controls(self):
+        free = self._idle
+        self.fragment_spin.setEnabled(free and self.fragments_check.isChecked())
+        self.hole_size_spin.setEnabled(free and self.fill_check.isChecked())
+        self.smooth_steps_spin.setEnabled(free and self.smooth_check.isChecked())
+        self.decimate_thresh_spin.setEnabled(free and self.simplify_check.isChecked())
+        self.decimate_target_spin.setEnabled(free and self.simplify_check.isChecked())
+        for widget in (
+            self.weld_check,
+            self.fragments_check,
+            self.topology_check,
+            self.fill_check,
+            self.smooth_check,
+            self.simplify_check,
+            self.repair_reset_btn,
+        ):
+            widget.setEnabled(free)
+
+    def _update_repair_summary(self):
+        parts = []
+        if self.weld_check.isChecked():
+            parts.append("cleanup")
+        if self.fragments_check.isChecked():
+            parts.append(f"fragments <{self.fragment_spin.value():g}%")
+        if self.topology_check.isChecked():
+            parts.append("topology")
+        if self.fill_check.isChecked():
+            parts.append(f"holes ≤{self.hole_size_spin.value():g} mm")
+        if self.smooth_check.isChecked():
+            parts.append(f"smooth {int(self.smooth_steps_spin.value())}")
+        if self.simplify_check.isChecked():
+            parts.append(
+                "simplify >"
+                + f"{int(self.decimate_thresh_spin.value()):,}".replace(",", " ")
+            )
+        self.repair_summary.setText(" · ".join(parts) if parts else "All steps off")
 
     def _build_plotter(self):
         self.plotter.set_background("#eef2f5")
@@ -647,16 +913,22 @@ class MainWindow(QMainWindow):
             btn.setEnabled(has_sel)
         self.undo_btn.setEnabled(idle and bool(self.undo_stack))
         self.redo_btn.setEnabled(idle and bool(self.redo_stack))
+        undo_label = self.undo_stack[-1][1] if self.undo_stack else ""
+        redo_label = self.redo_stack[-1][1] if self.redo_stack else ""
+        self.undo_btn.setText(f"Undo: {undo_label}" if undo_label else "Undo")
+        self.redo_btn.setText(f"Redo: {redo_label}" if redo_label else "Redo")
         self.undo_sel_btn.setEnabled(idle and bool(self._sel_history))
+        self.sel_actions_group.setEnabled(has_sel)
+        self.sel_actions_hint.setVisible(not has_sel)
         self.decimate_spin.setEnabled(idle)
         self.smooth_combo.setEnabled(idle)
-        self.hole_size_spin.setEnabled(idle)
         self.trim_spin.setEnabled(idle)
         self.close_end_spin.setEnabled(idle)
         self.wall_spin.setEnabled(idle)
         self.wall_dir_combo.setEnabled(idle)
         self.smooth_edge_check.setEnabled(idle)
         self.front_only_check.setEnabled(idle)
+        self._update_repair_controls()
 
     def _run_bg(self, fn, on_done, label: str):
         if self._busy:
@@ -708,10 +980,10 @@ class MainWindow(QMainWindow):
         self._update_busy_ui()
         self._update_buttons()
 
-    def push_undo(self):
+    def push_undo(self, label: str = ""):
         if self.mesh is None:
             return
-        self.undo_stack.append(self.mesh.copy())
+        self.undo_stack.append((self.mesh.copy(), label))
         if len(self.undo_stack) > 10:
             self.undo_stack.pop(0)
         self.redo_stack.clear()
@@ -765,6 +1037,7 @@ class MainWindow(QMainWindow):
         self._rect_start = None
         self._hide_rect()
         self.sel_info.setText("Nothing selected")
+        self.sel_info.setStyleSheet("color: #aaaaaa;")
         self.plotter.render()
 
     def update_status(self):
@@ -863,20 +1136,37 @@ class MainWindow(QMainWindow):
     def do_repair(self):
         if self.mesh is None or self._busy:
             return
-        self.push_undo()
+        self.push_undo("Repair")
         mesh = self.mesh
-        limit = float(self.hole_size_spin.value())
+        s = self._repair_settings()
+        limit = s["hole_size"]
+        fill_enabled = s["fill"]
+        params = core.RepairParams(
+            min_component_fraction=s["fragment_fraction"] / 100.0,
+            max_hole_diameter=limit,
+            smooth_iterations=int(s["smooth_steps"]),
+            decimate_threshold=int(s["decimate_threshold"]),
+            decimate_target=int(s["decimate_target"]),
+            weld=s["weld"],
+            remove_fragments=s["fragments"],
+            repair_non_manifold=s["topology"],
+            fill_holes=s["fill"],
+            smooth=s["smooth"],
+            simplify=s["simplify"],
+        )
 
         def work():
-            return core.repair(mesh, core.RepairParams(max_hole_diameter=limit))
+            return core.repair(mesh, params)
 
         def done(result):
             fixed, report = result
             self.log("— Auto Repair —")
             for step in report.steps:
                 self.log("  • " + step)
+            if report.skipped:
+                self.log("  • Skipped (off): " + ", ".join(report.skipped))
             if len(report.large_components) > 1:
-                sizes = ", ".join(str(s) for s in report.large_components[:6])
+                sizes = ", ".join(str(n) for n in report.large_components[:6])
                 answer = QMessageBox.question(
                     self,
                     "meshfix",
@@ -889,7 +1179,7 @@ class MainWindow(QMainWindow):
                     fixed = core.keep_largest_component(fixed)
                     self.log("  • Kept only the largest shell")
             self.set_mesh(fixed)
-            if report.holes_left > 0:
+            if fill_enabled and report.holes_left > 0:
                 answer = QMessageBox.question(
                     self,
                     "meshfix",
@@ -907,7 +1197,7 @@ class MainWindow(QMainWindow):
         if self.mesh is None or self._busy:
             return
         iterations = int(self.smooth_combo.currentData())
-        self.push_undo()
+        self.push_undo("Smooth")
         mesh = self.mesh
 
         def work():
@@ -928,7 +1218,7 @@ class MainWindow(QMainWindow):
         if len(self.mesh.faces) <= target:
             self.log("Simplification is not needed: triangle count is already below the target")
             return
-        self.push_undo()
+        self.push_undo("Simplify")
         mesh = self.mesh
         before = len(mesh.faces)
 
@@ -947,7 +1237,7 @@ class MainWindow(QMainWindow):
     def do_poisson(self):
         if self.mesh is None or self._busy:
             return
-        self.push_undo()
+        self.push_undo("Poisson")
         mesh = self.mesh
 
         def work():
@@ -965,7 +1255,7 @@ class MainWindow(QMainWindow):
     def do_place(self):
         if self.mesh is None or self._busy:
             return
-        self.push_undo()
+        self.push_undo("Place")
         self._apply_result(core.place_on_bed(self.mesh), "Model placed on bed")
         self.plotter.reset_camera()
         self.plotter.render()
@@ -973,7 +1263,7 @@ class MainWindow(QMainWindow):
     def do_remove_loose_parts(self):
         if self.mesh is None or self._busy:
             return
-        self.push_undo()
+        self.push_undo("Loose Parts")
         mesh = self.mesh
 
         def work():
@@ -1013,7 +1303,7 @@ class MainWindow(QMainWindow):
         mesh = self.mesh
         trim = float(self.trim_spin.value())
         smooth = self.smooth_edge_check.isChecked()
-        self.push_undo()
+        self.push_undo("Fill Hole")
         self._run_bg(
             lambda: core.fill_holes(
                 mesh, face_mask=mask, trim_mm=trim, smooth_edge=smooth
@@ -1029,7 +1319,7 @@ class MainWindow(QMainWindow):
         mesh = self.mesh
         length = float(self.close_end_spin.value())
         smooth = self.smooth_edge_check.isChecked()
-        self.push_undo()
+        self.push_undo("Close End")
         self._run_bg(
             lambda: core.close_end(
                 mesh, face_mask=mask, length=length, smooth_edge=smooth
@@ -1055,7 +1345,7 @@ class MainWindow(QMainWindow):
         mesh = self.mesh
         thickness = float(self.wall_spin.value())
         direction = self.wall_dir_combo.currentData()
-        self.push_undo()
+        self.push_undo("Make Wall")
         self._run_bg(
             lambda: core.make_wall(
                 mesh, mask, thickness=thickness, direction=direction
@@ -1073,7 +1363,7 @@ class MainWindow(QMainWindow):
         mask = self.selected.copy()
         mesh = self.mesh
         iterations = int(self.smooth_combo.currentData())
-        self.push_undo()
+        self.push_undo("Smooth Sel")
         self._run_bg(
             lambda: core.smooth_selected(mesh, mask, iterations=iterations),
             lambda res: self._apply_result(
@@ -1087,7 +1377,7 @@ class MainWindow(QMainWindow):
             return
         mask = self.selected.copy()
         mesh = self.mesh
-        self.push_undo()
+        self.push_undo("Delete Faces")
         self._run_bg(
             lambda: core.delete_faces(mesh, mask),
             lambda res: self._apply_result(
@@ -1120,23 +1410,25 @@ class MainWindow(QMainWindow):
     def undo(self):
         if self._busy or not self.undo_stack:
             return
-        self.redo_stack.append(self.mesh.copy())
-        self.mesh = self.undo_stack.pop()
+        mesh, label = self.undo_stack.pop()
+        self.redo_stack.append((self.mesh.copy(), label))
+        self.mesh = mesh
         self._refresh_after_change()
-        self.log("Undo")
+        self.log(f"Undo: {label}" if label else "Undo")
 
     def redo(self):
         if self._busy or not self.redo_stack:
             return
-        self.undo_stack.append(self.mesh.copy())
-        self.mesh = self.redo_stack.pop()
+        mesh, label = self.redo_stack.pop()
+        self.undo_stack.append((self.mesh.copy(), label))
+        self.mesh = mesh
         self._refresh_after_change()
-        self.log("Redo")
+        self.log(f"Redo: {label}" if label else "Redo")
 
     def reset(self):
         if self._busy or self.original is None:
             return
-        self.push_undo()
+        self.push_undo("Reset")
         self.mesh = self.original.copy()
         self._refresh_after_change(True)
         self.log("Reset to original model")
@@ -1170,15 +1462,27 @@ class MainWindow(QMainWindow):
         self.log(f"Saved: {path}")
 
     def set_tool(self, tool: str):
+        if self._busy:
+            return
         self.tool = tool
         for key, btn in self.tool_buttons.items():
             btn.setChecked(key == tool)
+        self.tool_hint.setText(TOOL_HINTS.get(tool, ""))
         if tool != "brush":
             self._picking = False
         self._rect_start = None
         self._hide_rect()
         self._orbiting = False
         self.plotter.setCursor(Qt.CrossCursor if tool != "orbit" else Qt.ArrowCursor)
+
+    def _escape(self):
+        self._picking = False
+        self._rect_start = None
+        self._hide_rect()
+        self._orbiting = False
+        self._gesture_before = None
+        if self.tool != "orbit":
+            self.set_tool("orbit")
 
     @staticmethod
     def _mode_from_modifiers(modifiers) -> str:
@@ -1458,9 +1762,12 @@ class MainWindow(QMainWindow):
 
     def _update_selection(self):
         count = int(self.selected.sum()) if self.selected is not None else 0
-        self.sel_info.setText(
-            f"Selected faces: {count:,}".replace(",", " ") if count else "Nothing selected"
-        )
+        if count:
+            self.sel_info.setText(f"Selected faces: {count:,}".replace(",", " "))
+            self.sel_info.setStyleSheet("color: #ff8a65; font-weight: 600;")
+        else:
+            self.sel_info.setText("Nothing selected")
+            self.sel_info.setStyleSheet("color: #aaaaaa;")
         if "selection" in self.plotter.actors:
             self.plotter.remove_actor("selection", render=False)
         if count:
