@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
 import pyvista as pv
-from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, QPointF, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QImage,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QShortcut,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -73,6 +81,34 @@ TOOL_HINTS = {
     "hole": "Hole: click a hole · Ctrl adds · Alt removes · right-drag rotates",
     "part": "Part: click a face to select its smooth piece · Ctrl adds · Alt removes",
 }
+SEL_ACTION_LABELS = {
+    "fill": "Fill Hole",
+    "close_end": "Close End",
+    "wall": "Make Wall",
+    "smooth": "Smooth Selected",
+    "delete": "Delete Selected Faces",
+}
+SEL_ACTION_HINTS = {
+    "fill": "Fill the hole touched by the selection flush with the surface",
+    "close_end": "Extrude the selected opening by the end length and cap it",
+    "wall": "Turn the selected faces into a closed wall of the chosen thickness",
+    "smooth": "Smooth only the selected faces; keeps sharp edges, size and shape",
+    "delete": "Delete the selected faces (Undo restores them)",
+}
+MODEL_ACTION_LABELS = {
+    "poisson": "Reconstruct Surface",
+    "loose": "Remove Loose Parts",
+    "smooth": "Smooth Model",
+    "simplify": "Simplify",
+    "place": "Place on Bed",
+}
+MODEL_ACTION_HINTS = {
+    "poisson": "Rebuild the surface from the mesh — closes large holes and bad scans",
+    "loose": "Removes all floating shells except the largest one. Undo restores them.",
+    "smooth": "Smooth the whole model; keeps sharp edges, size and shape",
+    "simplify": "Reduce the triangle count to the target; keeps shape and watertightness",
+    "place": "Center the model on the bed: center XY, bottom at Z = 0",
+}
 
 
 class Worker(QThread):
@@ -130,6 +166,8 @@ class MainWindow(QMainWindow):
         self._mesh_actor = None
 
         self._build_ui()
+        self._on_sel_action_changed()
+        self._on_model_action_changed()
         self._build_plotter()
         self._build_shortcuts()
         self._spin_timer = QTimer(self)
@@ -151,6 +189,7 @@ class MainWindow(QMainWindow):
         return not self._busy and not self._analyzing
 
     def _build_ui(self):
+        check_icon = self._write_check_icon()
         self.setStyleSheet(
             "QPushButton:pressed { background-color: #1565c0; color: white; }"
             "QPushButton:checked { background-color: #1976d2; color: white;"
@@ -161,7 +200,9 @@ class MainWindow(QMainWindow):
             "QCheckBox::indicator { width: 14px; height: 14px;"
             " border: 1px solid #6b7785; border-radius: 3px; background: #2b2b2b; }"
             "QCheckBox::indicator:checked { background: #1976d2;"
-            " border-color: #0d47a1; }"
+            f" border-color: #0d47a1; image: url(\"{check_icon}\"); }}"
+            "QCheckBox::indicator:checked:disabled { background: #607d8b;"
+            f" border-color: #455a64; image: url(\"{check_icon}\"); }}"
             "QCheckBox::indicator:disabled { border-color: #555555;"
             " background: #333333; }"
         )
@@ -171,27 +212,29 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
 
         panel = QWidget()
-        panel.setFixedWidth(390)
+        panel.setFixedWidth(380)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
+        header_row = QHBoxLayout()
+        header_row.setSpacing(8)
         title = QLabel("meshfix")
         title.setStyleSheet("font-size: 22px; font-weight: 700;")
         subtitle = QLabel("Mesh repair for 3D printing")
         subtitle.setStyleSheet("color: #999;")
-        layout.addWidget(title)
-        layout.addWidget(subtitle)
+        header_row.addWidget(title)
+        header_row.addWidget(subtitle, 0, Qt.AlignmentFlag.AlignBottom)
+        header_row.addStretch(1)
+        layout.addLayout(header_row)
 
         self.open_btn = QPushButton("Open Model…")
         self.open_btn.clicked.connect(self.open_dialog)
         layout.addWidget(self.open_btn)
-        hint = QLabel("or drop an STL / OBJ / PLY file into the window")
-        hint.setStyleSheet("color: #888; font-size: 11px;")
-        layout.addWidget(hint)
 
-        self.file_label = QLabel("No model loaded")
+        self.file_label = QLabel("No model loaded — drop an STL / OBJ / PLY file here")
         self.file_label.setWordWrap(True)
+        self.file_label.setStyleSheet("color: #999;")
         layout.addWidget(self.file_label)
 
         self.repair_header, self.repair_content, repair_layout = self._collapsible(
@@ -380,11 +423,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.status_header)
         layout.addWidget(self.status_content)
 
-        tools_group = QGroupBox("Tools")
+        tools_group = QGroupBox("Tool")
         tools_layout = QVBoxLayout(tools_group)
         tools_layout.setSpacing(6)
-        tools_row = QHBoxLayout()
-        self.tool_buttons: dict[str, QPushButton] = {}
+        self.tool_combo = QComboBox()
         for key, text in (
             ("orbit", "View"),
             ("brush", "Brush"),
@@ -392,24 +434,13 @@ class MainWindow(QMainWindow):
             ("hole", "Hole"),
             ("part", "Part"),
         ):
-            btn = QPushButton(text)
-            btn.setCheckable(True)
-            btn.setToolTip(
-                {
-                    "orbit": "View mode (V): drag to rotate, wheel to zoom",
-                    "brush": "Brush (B): hold the left mouse button and drag over the model; right-drag rotates. Ctrl adds, Alt removes",
-                    "rect": "Box (R): drag a rectangle to select faces. Ctrl adds, Alt removes",
-                    "hole": "Hole (H): click a hole to select its faces. Ctrl adds, Alt removes",
-                    "part": "Part (P): click a face to select its whole smooth piece up to sharp edges. Ctrl adds, Alt removes",
-                }[key]
-            )
-            btn.clicked.connect(
-                lambda checked, k=key: self.set_tool(k if checked else "orbit")
-            )
-            tools_row.addWidget(btn)
-            self.tool_buttons[key] = btn
-        self.tool_buttons["orbit"].setChecked(True)
-        tools_layout.addLayout(tools_row)
+            self.tool_combo.addItem(text, key)
+        self.tool_combo.setToolTip(
+            "View (V): rotate and zoom · Brush (B): paint faces · Box (R): drag a rectangle · "
+            "Hole (H): click a hole · Part (P): click a smooth piece"
+        )
+        self.tool_combo.currentIndexChanged.connect(self._on_tool_combo_changed)
+        tools_layout.addWidget(self.tool_combo)
         self.tool_hint = QLabel(TOOL_HINTS["orbit"])
         self.tool_hint.setWordWrap(True)
         self.tool_hint.setMinimumHeight(32)
@@ -456,18 +487,44 @@ class MainWindow(QMainWindow):
         sel_actions_layout = QVBoxLayout(self.sel_actions_group)
         sel_actions_layout.setSpacing(6)
         self.sel_actions_hint = QLabel(
-            "Select faces on the model to enable these actions."
+            "Select faces on the model to enable actions."
         )
         self.sel_actions_hint.setWordWrap(True)
         self.sel_actions_hint.setStyleSheet("color: #888; font-size: 11px;")
         sel_actions_layout.addWidget(self.sel_actions_hint)
 
-        sel_actions_layout.addWidget(self._section_label("Fill the selected hole"))
-        self.smooth_edge_check = QCheckBox("Smooth edge")
+        self.sel_actions_body = QWidget()
+        sel_body_layout = QVBoxLayout(self.sel_actions_body)
+        sel_body_layout.setContentsMargins(0, 0, 0, 0)
+        sel_body_layout.setSpacing(6)
+        sel_actions_layout.addWidget(self.sel_actions_body)
+
+        sel_action_row = QHBoxLayout()
+        sel_action_row.addWidget(QLabel("Action:"))
+        self.sel_action_combo = QComboBox()
+        for key, text in (
+            ("fill", "Fill Hole"),
+            ("close_end", "Close End"),
+            ("wall", "Make Wall"),
+            ("smooth", "Smooth Selected"),
+            ("delete", "Delete Selected Faces"),
+        ):
+            self.sel_action_combo.addItem(text, key)
+        sel_action_row.addWidget(self.sel_action_combo, 1)
+        sel_body_layout.addLayout(sel_action_row)
+
+        self.smooth_edge_check = QCheckBox("Smooth edge (even out ragged rim)")
         self.smooth_edge_check.setToolTip(
             "Even out a ragged edge before filling or closing it"
         )
-        sel_actions_layout.addWidget(self.smooth_edge_check)
+        sel_body_layout.addWidget(self.smooth_edge_check)
+
+        self._sel_pages: dict[str, QWidget] = {}
+
+        fill_page = QWidget()
+        fill_layout = QVBoxLayout(fill_page)
+        fill_layout.setContentsMargins(0, 0, 0, 0)
+        fill_layout.setSpacing(6)
         trim_row = QHBoxLayout()
         trim_row.addWidget(QLabel("Trim rim:"))
         self.trim_spin = QDoubleSpinBox()
@@ -481,17 +538,18 @@ class MainWindow(QMainWindow):
             "removes ragged vertices at different heights"
         )
         trim_row.addWidget(self.trim_spin, 1)
-        sel_actions_layout.addLayout(trim_row)
-        self.fill_btn = QPushButton("Fill Hole")
-        self.fill_btn.setToolTip(
-            "Fill the hole touched by the selection flush with the surface"
+        fill_layout.addLayout(trim_row)
+        fill_layout.addWidget(
+            self._hint_label(
+                "Fills the hole touched by the selection flush with the surface."
+            )
         )
-        self.fill_btn.clicked.connect(self.sel_fill)
-        sel_actions_layout.addWidget(self.fill_btn)
+        self._sel_pages["fill"] = fill_page
 
-        sel_actions_layout.addWidget(
-            self._section_label("Extend and close an open end")
-        )
+        close_page = QWidget()
+        close_layout = QVBoxLayout(close_page)
+        close_layout.setContentsMargins(0, 0, 0, 0)
+        close_layout.setSpacing(6)
         end_row = QHBoxLayout()
         end_row.addWidget(QLabel("End length:"))
         self.close_end_spin = QDoubleSpinBox()
@@ -505,18 +563,18 @@ class MainWindow(QMainWindow):
             "(0 = cap flush)"
         )
         end_row.addWidget(self.close_end_spin, 1)
-        self.close_end_btn = QPushButton("Close End")
-        self.close_end_btn.setToolTip(
-            "Build and close the selected opening: extrude the rim by the end "
-            "length and cap it"
+        close_layout.addLayout(end_row)
+        close_layout.addWidget(
+            self._hint_label(
+                "Extrudes the rim by the end length and caps it (0 = flush)."
+            )
         )
-        self.close_end_btn.clicked.connect(self.sel_close_end)
-        end_row.addWidget(self.close_end_btn)
-        sel_actions_layout.addLayout(end_row)
+        self._sel_pages["close_end"] = close_page
 
-        sel_actions_layout.addWidget(
-            self._section_label("Wall from the selected faces")
-        )
+        wall_page = QWidget()
+        wall_layout = QVBoxLayout(wall_page)
+        wall_layout.setContentsMargins(0, 0, 0, 0)
+        wall_layout.setSpacing(6)
         wall_row = QHBoxLayout()
         wall_row.addWidget(QLabel("Thickness:"))
         self.wall_spin = QDoubleSpinBox()
@@ -535,59 +593,99 @@ class MainWindow(QMainWindow):
             "Direction the wall grows from the selected faces"
         )
         wall_row.addWidget(self.wall_dir_combo, 1)
-        sel_actions_layout.addLayout(wall_row)
-        self.wall_btn = QPushButton("Make Wall")
-        self.wall_btn.setToolTip(
-            "Turn the selected faces into a closed wall of the chosen thickness"
+        wall_layout.addLayout(wall_row)
+        wall_layout.addWidget(
+            self._hint_label(
+                "Outward / Inward / Both sets which way the wall grows from the selected faces."
+            )
         )
-        self.wall_btn.clicked.connect(self.sel_make_wall)
-        sel_actions_layout.addWidget(self.wall_btn)
-        wall_hint = QLabel(
-            "Outward, Inward or Both sets which way the wall grows from the selected faces."
-        )
-        wall_hint.setWordWrap(True)
-        wall_hint.setStyleSheet("color: #888; font-size: 11px;")
-        sel_actions_layout.addWidget(wall_hint)
+        self._sel_pages["wall"] = wall_page
 
-        sel_actions_layout.addWidget(self._section_label("Smooth or delete"))
-        sel_edit_row = QHBoxLayout()
-        self.sel_smooth_btn = QPushButton("Smooth Selected")
-        self.sel_smooth_btn.setToolTip(
-            "Smooth only the selected faces; keeps sharp edges, size and shape"
+        smooth_sel_page = QWidget()
+        smooth_sel_layout = QVBoxLayout(smooth_sel_page)
+        smooth_sel_layout.setContentsMargins(0, 0, 0, 0)
+        smooth_sel_layout.setSpacing(6)
+        smooth_sel_row = QHBoxLayout()
+        smooth_sel_row.addWidget(QLabel("Strength:"))
+        self.sel_smooth_combo = QComboBox()
+        for label, steps in SMOOTH_PRESETS:
+            self.sel_smooth_combo.addItem(label, steps)
+        self.sel_smooth_combo.setCurrentIndex(1)
+        smooth_sel_row.addWidget(self.sel_smooth_combo, 1)
+        smooth_sel_layout.addLayout(smooth_sel_row)
+        smooth_sel_layout.addWidget(
+            self._hint_label(
+                "Smooths only the selected faces; keeps sharp edges, size and shape."
+            )
         )
-        self.sel_smooth_btn.clicked.connect(self.sel_smooth)
-        sel_edit_row.addWidget(self.sel_smooth_btn)
-        self.delete_btn = QPushButton("Delete Selected Faces")
-        self.delete_btn.setToolTip("Delete the selected faces")
-        self.delete_btn.clicked.connect(self.sel_delete)
-        sel_edit_row.addWidget(self.delete_btn)
-        sel_actions_layout.addLayout(sel_edit_row)
+        self._sel_pages["smooth"] = smooth_sel_page
+
+        delete_page = QWidget()
+        delete_layout = QVBoxLayout(delete_page)
+        delete_layout.setContentsMargins(0, 0, 0, 0)
+        delete_layout.setSpacing(6)
+        delete_layout.addWidget(
+            self._hint_label("Deletes the selected faces. Undo restores them.")
+        )
+        self._sel_pages["delete"] = delete_page
+
+        for page in self._sel_pages.values():
+            sel_body_layout.addWidget(page)
+
+        self.sel_apply_btn = QPushButton("Fill Hole")
+        self.sel_apply_btn.setMinimumHeight(32)
+        self.sel_apply_btn.clicked.connect(self._apply_selected_action)
+        sel_body_layout.addWidget(self.sel_apply_btn)
+        self.sel_action_combo.currentIndexChanged.connect(
+            self._on_sel_action_changed
+        )
         layout.addWidget(self.sel_actions_group)
 
         model_group = QGroupBox("Whole model")
         model_layout = QVBoxLayout(model_group)
         model_layout.setSpacing(6)
-        model_layout.addWidget(self._section_label("Rebuild and clean"))
-        self.poisson_btn = QPushButton("Reconstruct Surface (Poisson)")
-        self.poisson_btn.setToolTip(
-            "Rebuild the surface from the mesh — closes large holes and bad scans"
-        )
-        self.poisson_btn.clicked.connect(self.do_poisson)
-        model_layout.addWidget(self.poisson_btn)
-        self.remove_loose_btn = QPushButton("Remove Loose Parts")
-        self.remove_loose_btn.setToolTip(
-            "Keep only the largest connected shell and remove every detached fragment"
-        )
-        self.remove_loose_btn.clicked.connect(self.do_remove_loose_parts)
-        model_layout.addWidget(self.remove_loose_btn)
-        loose_hint = QLabel(
-            "Removes all floating shells except the largest one. Undo restores them."
-        )
-        loose_hint.setWordWrap(True)
-        loose_hint.setStyleSheet("color: #888; font-size: 11px;")
-        model_layout.addWidget(loose_hint)
+        model_action_row = QHBoxLayout()
+        model_action_row.addWidget(QLabel("Action:"))
+        self.model_action_combo = QComboBox()
+        for key, text in (
+            ("poisson", "Reconstruct Surface (Poisson)"),
+            ("loose", "Remove Loose Parts"),
+            ("smooth", "Smooth Model"),
+            ("simplify", "Simplify"),
+            ("place", "Place on Bed"),
+        ):
+            self.model_action_combo.addItem(text, key)
+        model_action_row.addWidget(self.model_action_combo, 1)
+        model_layout.addLayout(model_action_row)
 
-        model_layout.addWidget(self._section_label("Smooth"))
+        self._model_pages: dict[str, QWidget] = {}
+
+        poisson_page = QWidget()
+        poisson_layout = QVBoxLayout(poisson_page)
+        poisson_layout.setContentsMargins(0, 0, 0, 0)
+        poisson_layout.setSpacing(6)
+        poisson_layout.addWidget(
+            self._hint_label(
+                "Rebuilds the surface from the mesh — closes large holes and bad scans."
+            )
+        )
+        self._model_pages["poisson"] = poisson_page
+
+        loose_page = QWidget()
+        loose_layout = QVBoxLayout(loose_page)
+        loose_layout.setContentsMargins(0, 0, 0, 0)
+        loose_layout.setSpacing(6)
+        loose_layout.addWidget(
+            self._hint_label(
+                "Removes all floating shells except the largest one. Undo restores them."
+            )
+        )
+        self._model_pages["loose"] = loose_page
+
+        smooth_page = QWidget()
+        smooth_layout = QVBoxLayout(smooth_page)
+        smooth_layout.setContentsMargins(0, 0, 0, 0)
+        smooth_layout.setSpacing(6)
         smooth_row = QHBoxLayout()
         smooth_row.addWidget(QLabel("Strength:"))
         self.smooth_combo = QComboBox()
@@ -595,15 +693,18 @@ class MainWindow(QMainWindow):
             self.smooth_combo.addItem(label, steps)
         self.smooth_combo.setCurrentIndex(1)
         smooth_row.addWidget(self.smooth_combo, 1)
-        self.smooth_btn = QPushButton("Smooth Model")
-        self.smooth_btn.setToolTip(
-            "Smooth the whole model; keeps sharp edges, size and shape"
+        smooth_layout.addLayout(smooth_row)
+        smooth_layout.addWidget(
+            self._hint_label(
+                "Smooths the whole model; keeps sharp edges, size and shape."
+            )
         )
-        self.smooth_btn.clicked.connect(self.do_smooth)
-        smooth_row.addWidget(self.smooth_btn)
-        model_layout.addLayout(smooth_row)
+        self._model_pages["smooth"] = smooth_page
 
-        model_layout.addWidget(self._section_label("Simplify"))
+        simplify_page = QWidget()
+        simplify_layout = QVBoxLayout(simplify_page)
+        simplify_layout.setContentsMargins(0, 0, 0, 0)
+        simplify_layout.setSpacing(6)
         dec_row = QHBoxLayout()
         dec_row.addWidget(QLabel("Simplify to:"))
         self.decimate_spin = QSpinBox()
@@ -613,41 +714,34 @@ class MainWindow(QMainWindow):
         self.decimate_spin.setSuffix(" tris")
         self.decimate_spin.valueChanged.connect(self._update_decimate_preview)
         dec_row.addWidget(self.decimate_spin, 1)
-        self.decimate_btn = QPushButton("Simplify")
-        self.decimate_btn.clicked.connect(self.do_decimate)
-        dec_row.addWidget(self.decimate_btn)
-        model_layout.addLayout(dec_row)
+        simplify_layout.addLayout(dec_row)
         self.decimate_preview = QLabel("")
         self.decimate_preview.setStyleSheet("color: #aaaaaa; font-size: 11px;")
-        model_layout.addWidget(self.decimate_preview)
+        simplify_layout.addWidget(self.decimate_preview)
+        self._model_pages["simplify"] = simplify_page
 
-        model_layout.addWidget(self._section_label("Placement & view"))
-        self.place_btn = QPushButton("Place on Bed (center XY, bottom Z = 0)")
-        self.place_btn.clicked.connect(self.do_place)
-        model_layout.addWidget(self.place_btn)
-        self.edges_check = QCheckBox("Show edges")
-        self.edges_check.toggled.connect(lambda _: self.render_mesh(False))
-        model_layout.addWidget(self.edges_check)
+        place_page = QWidget()
+        place_layout = QVBoxLayout(place_page)
+        place_layout.setContentsMargins(0, 0, 0, 0)
+        place_layout.setSpacing(6)
+        place_layout.addWidget(
+            self._hint_label(
+                "Centers the model on the bed: center XY, bottom at Z = 0."
+            )
+        )
+        self._model_pages["place"] = place_page
+
+        for page in self._model_pages.values():
+            model_layout.addWidget(page)
+
+        self.model_apply_btn = QPushButton("Reconstruct Surface")
+        self.model_apply_btn.setMinimumHeight(32)
+        self.model_apply_btn.clicked.connect(self._apply_model_action)
+        model_layout.addWidget(self.model_apply_btn)
+        self.model_action_combo.currentIndexChanged.connect(
+            self._on_model_action_changed
+        )
         layout.addWidget(model_group)
-
-        history_group = QGroupBox("History")
-        history_layout = QVBoxLayout(history_group)
-        history_layout.setSpacing(6)
-        history_row = QHBoxLayout()
-        self.undo_btn = QPushButton("Undo")
-        self.undo_btn.setToolTip("Undo the last model change (Ctrl+Z)")
-        self.undo_btn.clicked.connect(self.undo)
-        self.redo_btn = QPushButton("Redo")
-        self.redo_btn.setToolTip("Redo the last undone model change (Ctrl+Y)")
-        self.redo_btn.clicked.connect(self.redo)
-        history_row.addWidget(self.undo_btn)
-        history_row.addWidget(self.redo_btn)
-        history_layout.addLayout(history_row)
-        self.reset_btn = QPushButton("Reset")
-        self.reset_btn.setToolTip("Revert to the original model")
-        self.reset_btn.clicked.connect(self.reset)
-        history_layout.addWidget(self.reset_btn)
-        layout.addWidget(history_group)
 
         self.save_btn = QPushButton("Save STL…")
         self.save_btn.setMinimumHeight(38)
@@ -674,12 +768,53 @@ class MainWindow(QMainWindow):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(panel)
-        scroll.setFixedWidth(410)
+        scroll.setFixedWidth(400)
         scroll.setFrameShape(QFrame.NoFrame)
         root.addWidget(scroll)
 
-        self.plotter = QtInteractor(self)
-        root.addWidget(self.plotter, 1)
+        view_area = QWidget()
+        view_layout = QVBoxLayout(view_area)
+        view_layout.setContentsMargins(0, 0, 0, 0)
+        view_layout.setSpacing(0)
+
+        topbar = QFrame()
+        topbar.setObjectName("topbar")
+        topbar.setStyleSheet(
+            "#topbar { background: #262626; border-bottom: 1px solid #3c3c3c; }"
+        )
+        bar = QHBoxLayout(topbar)
+        bar.setContentsMargins(8, 6, 10, 6)
+        bar.setSpacing(6)
+        arrow_qss = (
+            "QPushButton { font-size: 18px; font-weight: 700; padding: 0;"
+            " min-width: 34px; max-width: 34px; min-height: 28px; max-height: 28px; }"
+        )
+        self.undo_btn = QPushButton("←")
+        self.undo_btn.setStyleSheet(arrow_qss)
+        self.undo_btn.setToolTip("Back (Ctrl+Z)")
+        self.undo_btn.clicked.connect(self.undo)
+        bar.addWidget(self.undo_btn)
+        self.redo_btn = QPushButton("→")
+        self.redo_btn.setStyleSheet(arrow_qss)
+        self.redo_btn.setToolTip("Forward (Ctrl+Y)")
+        self.redo_btn.clicked.connect(self.redo)
+        bar.addWidget(self.redo_btn)
+        self.history_label = QLabel("Original model")
+        self.history_label.setStyleSheet("color: #9aa4ad;")
+        bar.addWidget(self.history_label)
+        self.reset_btn = QPushButton("Reset")
+        self.reset_btn.setToolTip("Revert to the original model")
+        self.reset_btn.clicked.connect(self.reset)
+        bar.addWidget(self.reset_btn)
+        bar.addStretch(1)
+        self.edges_check = QCheckBox("Show edges")
+        self.edges_check.toggled.connect(lambda _: self.render_mesh(False))
+        bar.addWidget(self.edges_check)
+        view_layout.addWidget(topbar)
+
+        self.plotter = QtInteractor(view_area)
+        view_layout.addWidget(self.plotter, 1)
+        root.addWidget(view_area, 1)
         self.setCentralWidget(central)
 
     def _collapsible(self, title: str, expanded: bool = True):
@@ -708,10 +843,74 @@ class MainWindow(QMainWindow):
         apply(expanded)
         return header, content, body
 
-    def _section_label(self, text: str) -> QLabel:
+    def _hint_label(self, text: str) -> QLabel:
         label = QLabel(text)
-        label.setStyleSheet("color: #888; font-size: 11px; font-weight: 600;")
+        label.setWordWrap(True)
+        label.setStyleSheet("color: #888; font-size: 11px;")
         return label
+
+    @staticmethod
+    def _write_check_icon() -> str:
+        path = Path(tempfile.gettempdir()) / "meshfix_ui" / "check.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        img = QImage(14, 14, QImage.Format.Format_ARGB32)
+        img.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(QColor("#ffffff"))
+        pen.setWidthF(2.0)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.drawLine(QPointF(3.0, 7.2), QPointF(5.8, 10.0))
+        painter.drawLine(QPointF(5.8, 10.0), QPointF(11.0, 4.0))
+        painter.end()
+        img.save(str(path))
+        return path.as_posix()
+
+    def _on_tool_combo_changed(self, *_):
+        tool = self.tool_combo.currentData()
+        if tool:
+            self.set_tool(tool)
+
+    def _on_sel_action_changed(self, *_):
+        action = self.sel_action_combo.currentData()
+        if not action:
+            return
+        for key, page in self._sel_pages.items():
+            page.setVisible(key == action)
+        self.smooth_edge_check.setVisible(action in ("fill", "close_end"))
+        self.sel_apply_btn.setText(SEL_ACTION_LABELS[action])
+        self.sel_apply_btn.setToolTip(SEL_ACTION_HINTS[action])
+
+    def _apply_selected_action(self):
+        action = self.sel_action_combo.currentData()
+        {
+            "fill": self.sel_fill,
+            "close_end": self.sel_close_end,
+            "wall": self.sel_make_wall,
+            "smooth": self.sel_smooth,
+            "delete": self.sel_delete,
+        }[action]()
+
+    def _on_model_action_changed(self, *_):
+        action = self.model_action_combo.currentData()
+        if not action:
+            return
+        for key, page in self._model_pages.items():
+            page.setVisible(key == action)
+        self.model_apply_btn.setText(MODEL_ACTION_LABELS[action])
+        self.model_apply_btn.setToolTip(MODEL_ACTION_HINTS[action])
+
+    def _apply_model_action(self):
+        action = self.model_action_combo.currentData()
+        {
+            "poisson": self.do_poisson,
+            "loose": self.do_remove_loose_parts,
+            "smooth": self.do_smooth,
+            "simplify": self.do_decimate,
+            "place": self.do_place,
+        }[action]()
 
     def _build_shortcuts(self):
         def shortcut(seq, handler):
@@ -889,39 +1088,38 @@ class MainWindow(QMainWindow):
         idle = has_mesh and self._idle
         for btn in (
             self.repair_btn,
-            self.smooth_btn,
-            self.decimate_btn,
-            self.poisson_btn,
-            self.place_btn,
+            self.model_apply_btn,
             self.save_btn,
             self.reset_btn,
-            self.remove_loose_btn,
         ):
             btn.setEnabled(idle)
-        for btn in self.tool_buttons.values():
-            btn.setEnabled(idle)
+        self.tool_combo.setEnabled(idle)
+        self.model_action_combo.setEnabled(idle)
         has_sel = idle and self.selected is not None and bool(self.selected.any())
         for btn in (
-            self.fill_btn,
-            self.sel_smooth_btn,
-            self.delete_btn,
+            self.sel_apply_btn,
             self.clear_sel_btn,
             self.invert_sel_btn,
-            self.close_end_btn,
-            self.wall_btn,
         ):
             btn.setEnabled(has_sel)
         self.undo_btn.setEnabled(idle and bool(self.undo_stack))
         self.redo_btn.setEnabled(idle and bool(self.redo_stack))
         undo_label = self.undo_stack[-1][1] if self.undo_stack else ""
         redo_label = self.redo_stack[-1][1] if self.redo_stack else ""
-        self.undo_btn.setText(f"Undo: {undo_label}" if undo_label else "Undo")
-        self.redo_btn.setText(f"Redo: {redo_label}" if redo_label else "Redo")
+        self.undo_btn.setToolTip(
+            f"Back: {undo_label} (Ctrl+Z)" if undo_label else "Back (Ctrl+Z)"
+        )
+        self.redo_btn.setToolTip(
+            f"Forward: {redo_label} (Ctrl+Y)" if redo_label else "Forward (Ctrl+Y)"
+        )
+        self.history_label.setText(undo_label or "Original model")
         self.undo_sel_btn.setEnabled(idle and bool(self._sel_history))
-        self.sel_actions_group.setEnabled(has_sel)
+        self.sel_actions_body.setVisible(has_sel)
         self.sel_actions_hint.setVisible(not has_sel)
+        self.sel_action_combo.setEnabled(has_sel)
         self.decimate_spin.setEnabled(idle)
         self.smooth_combo.setEnabled(idle)
+        self.sel_smooth_combo.setEnabled(idle)
         self.trim_spin.setEnabled(idle)
         self.close_end_spin.setEnabled(idle)
         self.wall_spin.setEnabled(idle)
@@ -1362,7 +1560,7 @@ class MainWindow(QMainWindow):
             return
         mask = self.selected.copy()
         mesh = self.mesh
-        iterations = int(self.smooth_combo.currentData())
+        iterations = int(self.sel_smooth_combo.currentData())
         self.push_undo("Smooth Sel")
         self._run_bg(
             lambda: core.smooth_selected(mesh, mask, iterations=iterations),
@@ -1465,8 +1663,11 @@ class MainWindow(QMainWindow):
         if self._busy:
             return
         self.tool = tool
-        for key, btn in self.tool_buttons.items():
-            btn.setChecked(key == tool)
+        idx = self.tool_combo.findData(tool)
+        if idx >= 0 and self.tool_combo.currentIndex() != idx:
+            self.tool_combo.blockSignals(True)
+            self.tool_combo.setCurrentIndex(idx)
+            self.tool_combo.blockSignals(False)
         self.tool_hint.setText(TOOL_HINTS.get(tool, ""))
         if tool != "brush":
             self._picking = False
