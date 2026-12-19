@@ -1001,6 +1001,12 @@ def main():
     app.setStyle("Fusion")
     window = MainWindow()
     window.show()
+    try:
+        import pyi_splash
+    except ImportError:
+        pass
+    else:
+        pyi_splash.close()
     args = [a for a in sys.argv[1:] if Path(a).suffix.lower() in MODEL_SUFFIXES]
     if args:
         QTimer.singleShot(100, lambda: window.open_path(args[0]))

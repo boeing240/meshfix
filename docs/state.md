@@ -52,9 +52,8 @@
 
 ## Следующий шаг
 
-- Проверить на других сканах пользователя; затем — упаковка в exe (PyInstaller /
-  Nuitka, onedir или onefile, без консольного окна; проверить, что pymeshlab и
-  VTK/PyVistaQt собираются). Интерфейс пока на английском.
+- Проверить `dist/meshfix.exe` на реальном скане (296k) и на машине без Python;
+  при необходимости — иконка exe и подпись. Интерфейс пока на английском.
 - Возможные улучшения: ускорить Poisson (depth 7?) и/или авто-упрощение после
   Poisson, качество капсуляции крупных отверстий.
 
@@ -103,6 +102,16 @@
   идущая в фоне диагностика блокирует запуск Poisson).
 - Спиннер в UI — QLabel с кадрами `◐◓◑◒` по QTimer 120 мс + QProgressBar
   `setRange(0, 0)`; окно при этом остаётся отзывчивым (камеру можно вращать).
+- Упаковано в exe: `dist/meshfix.exe` — PyInstaller 6.22.3, onefile, windowed
+  (без консоли), splash `packaging/splash.png`, ~217 МБ, окно через ~9,5 с
+  (распаковка onefile). Спека `meshfix.spec`, entry `packaging/entry.py`.
+  Проверено в exe: запуск с STL в аргументе, REPAIR (+ диалог оболочек), Poisson,
+  Simplify; `pyi_splash.close()` вызывается в `main()` после `window.show()`.
+  Тонкости: PyVista грузит `vtkmodules` лениво через importlib — в спеке явный
+  список 37 модулей (замерены прогоном полного UI-сценария); шим `vtk` исключён
+  (иначе PyInstaller из `if TYPE_CHECKING: from vtk import *` тащит все 156
+  модулей VTK); `.lib` и `tests` pymeshlab отфильтрованы. Сравнение: onedir ~730 МБ,
+  окно за 3,6 с; onefile ~217 МБ, окно за ~9,5 с (с splash).
 
 ## Замеры производительности (2026-12-19)
 

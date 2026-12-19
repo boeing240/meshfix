@@ -17,6 +17,25 @@ python -m meshfix model.stl  # открыть файл сразу
 - В окне модель также открывается кнопкой «Открыть модель…» или перетаскиванием
   файла в окно.
 
+## Сборка exe (Windows)
+
+Готовый файл — `dist/meshfix.exe`: один файл (~217 МБ), без консольного окна,
+со splash-экраном на время распаковки. Пересобрать из корня репозитория:
+
+```powershell
+python -m pip install pyinstaller
+python -m PyInstaller --noconfirm meshfix.spec
+```
+
+- `meshfix.spec` — onefile-сборка: точка входа `packaging/entry.py`, явный список
+  37 VTK-модулей (PyVista грузит `vtkmodules` лениво через `importlib`), splash
+  `packaging/splash.png`, фильтр `.lib`/тестов pymeshlab, исключён шим `vtk`
+  (иначе PyInstaller из `if TYPE_CHECKING: from vtk import *` тащит все 156
+  модулей VTK).
+- Запуск: `meshfix.exe [модель.stl]` или перетащить STL/OBJ/PLY на exe.
+- Замеры на Xeon E5-1650: окно появляется через ~9,5 с (распаковка onefile;
+  onedir-вариант стартует за ~3,6 с, но это папка ~730 МБ).
+
 ## Как пользоваться
 
 Интерфейс пока на английском.
@@ -40,6 +59,8 @@ python -m meshfix model.stl  # открыть файл сразу
 
 ## Статус
 
+- 2026-12-19 — упаковано в один exe (`dist/meshfix.exe`, PyInstaller 6.22.3, onefile,
+  windowed, splash); в exe проверены запуск с STL, REPAIR, Poisson, Simplify.
 - 2026-12-19 — проверено на реальном скане (296 741 треуг., 123 дыры): «Починить» + Poisson → watertight, 184 750 треуг., готово к печати. Ядро (`src/meshfix/core.py`, 11 тестов) и UI (`src/meshfix/ui.py`), стек: Python + pymeshlab/pymeshfix/trimesh + PySide6 + VTK/PyVista.
 
 ## Документация
