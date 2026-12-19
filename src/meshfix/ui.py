@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -31,11 +32,12 @@ from vtkmodules.vtkRenderingCore import vtkCellPicker
 
 from . import core
 
-MODEL_FILTER = "3D модели (*.stl *.obj *.ply *.3mf);;Все файлы (*)"
+MODEL_FILTER = "3D models (*.stl *.obj *.ply *.3mf);;All files (*)"
 MODEL_SUFFIXES = {".stl", ".obj", ".ply", ".3mf"}
-SMOOTH_PRESETS = [("Слабое (5)", 5), ("Среднее (10)", 10), ("Сильное (20)", 20)]
+SMOOTH_PRESETS = [("Light (5)", 5), ("Medium (10)", 10), ("Strong (20)", 20)]
 MESH_COLOR = "#c8d3dc"
 SELECTION_COLOR = "#ff7043"
+SPINNER = "◐◓◑◒"
 
 
 class Worker(QThread):
@@ -107,7 +109,7 @@ class SelectionStyle(vtkInteractorStyleTrackballCamera):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("meshfix — починка мешей для 3D-печати")
+        self.setWindowTitle("meshfix — mesh repair for 3D printing")
         self.resize(1440, 900)
         self.setAcceptDrops(True)
 
@@ -123,12 +125,32 @@ class MainWindow(QMainWindow):
         self._picking = False
         self._rect_start: tuple[float, float] | None = None
         self._worker: Worker | None = None
-        self._busy = False
+        self._op_label = ""
+        self._diag_workers: list[tuple[int, Worker]] = []
+        self._diag_token = 0
+        self._diag: core.Diagnostics | None = None
+        self._spin_index = 0
         self._mesh_actor = None
 
         self._build_ui()
         self._build_plotter()
+        self._spin_timer = QTimer(self)
+        self._spin_timer.setInterval(120)
+        self._spin_timer.timeout.connect(self._spin_tick)
+        self._update_busy_ui()
         self._update_buttons()
+
+    @property
+    def _busy(self) -> bool:
+        return self._worker is not None
+
+    @property
+    def _analyzing(self) -> bool:
+        return bool(self._diag_workers)
+
+    @property
+    def _idle(self) -> bool:
+        return not self._busy and not self._analyzing
 
     def _build_ui(self):
         central = QWidget()
@@ -144,23 +166,23 @@ class MainWindow(QMainWindow):
 
         title = QLabel("meshfix")
         title.setStyleSheet("font-size: 22px; font-weight: 700;")
-        subtitle = QLabel("Починка мешей после 3D-скана")
-        subtitle.setStyleSheet("color: #666;")
+        subtitle = QLabel("Mesh repair for 3D printing")
+        subtitle.setStyleSheet("color: #999;")
         layout.addWidget(title)
         layout.addWidget(subtitle)
 
-        self.open_btn = QPushButton("Открыть модель…")
+        self.open_btn = QPushButton("Open Model…")
         self.open_btn.clicked.connect(self.open_dialog)
         layout.addWidget(self.open_btn)
-        hint = QLabel("или перетащите файл STL / OBJ / PLY в окно")
+        hint = QLabel("or drop an STL / OBJ / PLY file into the window")
         hint.setStyleSheet("color: #888; font-size: 11px;")
         layout.addWidget(hint)
 
-        self.file_label = QLabel("Модель не загружена")
+        self.file_label = QLabel("No model loaded")
         self.file_label.setWordWrap(True)
         layout.addWidget(self.file_label)
 
-        self.repair_btn = QPushButton("ПОЧИНИТЬ")
+        self.repair_btn = QPushButton("REPAIR")
         self.repair_btn.setMinimumHeight(48)
         self.repair_btn.setStyleSheet(
             "QPushButton { background: #2e7d32; color: white; font-size: 16px;"
@@ -171,6 +193,25 @@ class MainWindow(QMainWindow):
         self.repair_btn.clicked.connect(self.do_repair)
         layout.addWidget(self.repair_btn)
 
+        self.busy_frame = QFrame()
+        busy_layout = QVBoxLayout(self.busy_frame)
+        busy_layout.setContentsMargins(0, 2, 0, 2)
+        busy_layout.setSpacing(4)
+        busy_row = QHBoxLayout()
+        busy_row.setSpacing(8)
+        self.busy_spin = QLabel(SPINNER[0])
+        self.busy_spin.setStyleSheet("font-size: 18px;")
+        self.busy_label = QLabel("Working…")
+        busy_row.addWidget(self.busy_spin)
+        busy_row.addWidget(self.busy_label, 1)
+        busy_layout.addLayout(busy_row)
+        self.busy_bar = QProgressBar()
+        self.busy_bar.setRange(0, 0)
+        self.busy_bar.setTextVisible(False)
+        self.busy_bar.setFixedHeight(6)
+        busy_layout.addWidget(self.busy_bar)
+        layout.addWidget(self.busy_frame)
+
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
         self.status_label.setTextFormat(Qt.RichText)
@@ -180,13 +221,20 @@ class MainWindow(QMainWindow):
         )
         layout.addWidget(self.status_label)
 
-        sel_group = QGroupBox("Выделение области")
+        sel_group = QGroupBox("Selection")
         sel_layout = QVBoxLayout(sel_group)
         tools_row = QHBoxLayout()
         self.tool_buttons: dict[str, QPushButton] = {}
-        for key, text in (("brush", "Кисть"), ("rect", "Рамка"), ("hole", "Дыра")):
+        for key, text in (("brush", "Brush"), ("rect", "Box"), ("hole", "Hole")):
             btn = QPushButton(text)
             btn.setCheckable(True)
+            btn.setToolTip(
+                {
+                    "brush": "Paint faces with the mouse",
+                    "rect": "Drag a rectangle to select faces",
+                    "hole": "Click a hole to select its faces",
+                }[key]
+            )
             btn.clicked.connect(
                 lambda checked, k=key: self.set_tool(k if checked else "orbit")
             )
@@ -194,40 +242,40 @@ class MainWindow(QMainWindow):
             self.tool_buttons[key] = btn
         sel_layout.addLayout(tools_row)
 
-        self.sel_info = QLabel("Ничего не выделено")
+        self.sel_info = QLabel("Nothing selected")
         self.sel_info.setStyleSheet("color: #aaaaaa;")
         sel_layout.addWidget(self.sel_info)
 
         actions_row = QHBoxLayout()
-        self.fill_btn = QPushButton("Зашить дыру")
+        self.fill_btn = QPushButton("Fill Hole")
         self.fill_btn.clicked.connect(self.sel_fill)
-        self.sel_smooth_btn = QPushButton("Сгладить")
+        self.sel_smooth_btn = QPushButton("Smooth")
         self.sel_smooth_btn.clicked.connect(self.sel_smooth)
-        self.delete_btn = QPushButton("Удалить")
+        self.delete_btn = QPushButton("Delete")
         self.delete_btn.clicked.connect(self.sel_delete)
         actions_row.addWidget(self.fill_btn)
         actions_row.addWidget(self.sel_smooth_btn)
         actions_row.addWidget(self.delete_btn)
         sel_layout.addLayout(actions_row)
 
-        self.sel_poisson_btn = QPushButton("Реконструировать (Poisson)")
+        self.sel_poisson_btn = QPushButton("Reconstruct (Poisson)")
         self.sel_poisson_btn.setToolTip(
-            "Пересобрать поверхность по точкам — закрывает большие дыры"
+            "Rebuild the surface from the mesh — closes large holes"
         )
         self.sel_poisson_btn.clicked.connect(self.do_poisson)
         sel_layout.addWidget(self.sel_poisson_btn)
 
         sel_tools_row = QHBoxLayout()
-        self.clear_sel_btn = QPushButton("Очистить")
+        self.clear_sel_btn = QPushButton("Clear")
         self.clear_sel_btn.clicked.connect(self.sel_clear)
-        self.invert_sel_btn = QPushButton("Инвертировать")
+        self.invert_sel_btn = QPushButton("Invert")
         self.invert_sel_btn.clicked.connect(self.sel_invert)
         sel_tools_row.addWidget(self.clear_sel_btn)
         sel_tools_row.addWidget(self.invert_sel_btn)
         sel_layout.addLayout(sel_tools_row)
         layout.addWidget(sel_group)
 
-        adv = QGroupBox("Дополнительно")
+        adv = QGroupBox("Advanced")
         adv.setCheckable(True)
         adv.setChecked(False)
         adv_layout = QVBoxLayout(adv)
@@ -236,27 +284,27 @@ class MainWindow(QMainWindow):
         content.setContentsMargins(0, 0, 0, 0)
 
         smooth_row = QHBoxLayout()
-        smooth_row.addWidget(QLabel("Сглаживание:"))
+        smooth_row.addWidget(QLabel("Smoothing:"))
         self.smooth_combo = QComboBox()
         for label, steps in SMOOTH_PRESETS:
             self.smooth_combo.addItem(label, steps)
         self.smooth_combo.setCurrentIndex(1)
         smooth_row.addWidget(self.smooth_combo, 1)
-        self.smooth_btn = QPushButton("Применить")
+        self.smooth_btn = QPushButton("Apply")
         self.smooth_btn.clicked.connect(self.do_smooth)
         smooth_row.addWidget(self.smooth_btn)
         content.addLayout(smooth_row)
 
         dec_row = QHBoxLayout()
-        dec_row.addWidget(QLabel("Упростить до:"))
+        dec_row.addWidget(QLabel("Simplify to:"))
         self.decimate_spin = QSpinBox()
         self.decimate_spin.setRange(1000, 5_000_000)
         self.decimate_spin.setSingleStep(10_000)
         self.decimate_spin.setValue(300_000)
-        self.decimate_spin.setSuffix(" треуг.")
+        self.decimate_spin.setSuffix(" tris")
         self.decimate_spin.valueChanged.connect(self._update_decimate_preview)
         dec_row.addWidget(self.decimate_spin, 1)
-        self.decimate_btn = QPushButton("Упростить")
+        self.decimate_btn = QPushButton("Simplify")
         self.decimate_btn.clicked.connect(self.do_decimate)
         dec_row.addWidget(self.decimate_btn)
         content.addLayout(dec_row)
@@ -265,15 +313,15 @@ class MainWindow(QMainWindow):
         self.decimate_preview.setStyleSheet("color: #aaaaaa; font-size: 11px;")
         content.addWidget(self.decimate_preview)
 
-        self.poisson_btn = QPushButton("Реконструировать поверхность (Poisson)")
+        self.poisson_btn = QPushButton("Reconstruct Surface (Poisson)")
         self.poisson_btn.clicked.connect(self.do_poisson)
         content.addWidget(self.poisson_btn)
 
-        self.place_btn = QPushButton("Поставить на стол (центр XY, низ Z=0)")
+        self.place_btn = QPushButton("Place on Bed (center XY, bottom Z = 0)")
         self.place_btn.clicked.connect(self.do_place)
         content.addWidget(self.place_btn)
 
-        self.edges_check = QCheckBox("Показать рёбра")
+        self.edges_check = QCheckBox("Show edges")
         self.edges_check.toggled.connect(lambda _: self.render_mesh(False))
         content.addWidget(self.edges_check)
 
@@ -283,18 +331,19 @@ class MainWindow(QMainWindow):
         layout.addWidget(adv)
 
         history_row = QHBoxLayout()
-        self.undo_btn = QPushButton("↶ Отменить")
+        self.undo_btn = QPushButton("Undo")
         self.undo_btn.clicked.connect(self.undo)
-        self.redo_btn = QPushButton("↷ Повторить")
+        self.redo_btn = QPushButton("Redo")
         self.redo_btn.clicked.connect(self.redo)
-        self.reset_btn = QPushButton("Сброс")
+        self.reset_btn = QPushButton("Reset")
+        self.reset_btn.setToolTip("Revert to the original model")
         self.reset_btn.clicked.connect(self.reset)
         history_row.addWidget(self.undo_btn)
         history_row.addWidget(self.redo_btn)
         history_row.addWidget(self.reset_btn)
         layout.addLayout(history_row)
 
-        self.save_btn = QPushButton("Сохранить STL…")
+        self.save_btn = QPushButton("Save STL…")
         self.save_btn.setMinimumHeight(38)
         self.save_btn.setStyleSheet(
             "QPushButton { background: #1565c0; color: white; font-weight: 700;"
@@ -305,7 +354,7 @@ class MainWindow(QMainWindow):
         self.save_btn.clicked.connect(self.do_save)
         layout.addWidget(self.save_btn)
 
-        report_label = QLabel("Отчёт:")
+        report_label = QLabel("Report:")
         report_label.setStyleSheet("color: #aaaaaa;")
         layout.addWidget(report_label)
         self.report = QPlainTextEdit()
@@ -335,13 +384,25 @@ class MainWindow(QMainWindow):
     def log(self, text: str):
         self.report.appendPlainText(text)
 
-    def _set_busy(self, busy: bool):
-        self._busy = busy
-        self._update_buttons()
+    def _spin_tick(self):
+        self._spin_index = (self._spin_index + 1) % len(SPINNER)
+        self.busy_spin.setText(SPINNER[self._spin_index])
+
+    def _update_busy_ui(self):
+        active = self._busy or self._analyzing
+        if active:
+            text = self._op_label if self._busy and self._op_label else "Analyzing model"
+            self.busy_label.setText(text + "…")
+            if not self._spin_timer.isActive():
+                self._spin_timer.start()
+            self.busy_frame.setVisible(True)
+        else:
+            self._spin_timer.stop()
+            self.busy_frame.setVisible(False)
 
     def _update_buttons(self):
         has_mesh = self.mesh is not None
-        idle = has_mesh and not self._busy
+        idle = has_mesh and self._idle
         for btn in (
             self.repair_btn,
             self.smooth_btn,
@@ -372,26 +433,51 @@ class MainWindow(QMainWindow):
     def _run_bg(self, fn, on_done, label: str):
         if self._busy:
             return
-        self._set_busy(True)
+        self._op_label = label
         self.log(label + "…")
-        QApplication.setOverrideCursor(Qt.WaitCursor)
         worker = Worker(fn, self)
         worker.done.connect(lambda result: self._finish_bg(result, on_done, None))
         worker.failed.connect(lambda msg: self._finish_bg(None, None, msg))
         self._worker = worker
+        self._update_busy_ui()
+        self._update_buttons()
         worker.start()
 
     def _finish_bg(self, result, on_done, error):
-        QApplication.restoreOverrideCursor()
         worker, self._worker = self._worker, None
+        self._op_label = ""
         if worker is not None:
             worker.wait(2000)
-        self._busy = False
         if error is not None:
-            self.log(f"Ошибка: {error}")
-            QMessageBox.warning(self, "meshfix", f"Операция не удалась:\n{error}")
+            self.log(f"Error: {error}")
+            QMessageBox.warning(self, "meshfix", f"Operation failed:\n{error}")
         elif on_done is not None:
             on_done(result)
+        self._update_busy_ui()
+        self._update_buttons()
+
+    def _start_diagnose(self):
+        self._diag_token += 1
+        token = self._diag_token
+        self._diag = None
+        mesh = self.mesh
+        if mesh is None:
+            return
+        worker = Worker(lambda: core.diagnose(mesh), self)
+        worker.done.connect(lambda result: self._finish_diagnose(token, worker, result))
+        worker.failed.connect(lambda msg: self._finish_diagnose(token, worker, None))
+        self._diag_workers.append((token, worker))
+        self._update_busy_ui()
+        self._update_buttons()
+        worker.start()
+
+    def _finish_diagnose(self, token, worker, result):
+        worker.wait(2000)
+        self._diag_workers = [(t, w) for t, w in self._diag_workers if w is not worker]
+        if token == self._diag_token and result is not None:
+            self._diag = result
+        self.update_status()
+        self._update_busy_ui()
         self._update_buttons()
 
     def push_undo(self):
@@ -404,9 +490,11 @@ class MainWindow(QMainWindow):
 
     def _refresh_after_change(self, reset_camera: bool = False):
         self.render_mesh(reset_camera)
+        self._diag = None
         self.update_status()
         self._update_decimate_preview()
         self._update_buttons()
+        self._start_diagnose()
 
     def set_mesh(self, mesh: core.Mesh, reset_camera: bool = False):
         self.mesh = mesh
@@ -441,14 +529,19 @@ class MainWindow(QMainWindow):
         self._tree = None
         self._centers = None
         self.selected = np.zeros(len(m.faces), dtype=bool)
-        self.sel_info.setText("Ничего не выделено")
+        self.sel_info.setText("Nothing selected")
         self.plotter.render()
 
     def update_status(self):
         if self.mesh is None:
             self.status_label.setText("")
             return
-        d = core.diagnose(self.mesh)
+        d = self._diag
+        if d is None:
+            self.status_label.setText(
+                "<div style='color:#555'>Analyzing model…</div>"
+            )
+            return
 
         def mark(ok: bool) -> str:
             color = "#2e7d32" if ok else "#c62828"
@@ -458,27 +551,27 @@ class MainWindow(QMainWindow):
         if d.holes:
             shown = ", ".join(str(h) for h in d.holes[:4])
             more = "…" if len(d.holes) > 4 else ""
-            holes += f" ({shown}{more} рёбер)"
+            holes += f" ({shown}{more} edges)"
         if d.print_ready:
             banner = (
                 "<div style='background:#e8f5e9;color:#1b5e20;padding:4px 8px;"
-                "border-radius:4px;font-weight:700'>ГОТОВО К ПЕЧАТИ</div>"
+                "border-radius:4px;font-weight:700'>PRINT READY</div>"
             )
         else:
             banner = (
                 "<div style='background:#fff3e0;color:#e65100;padding:4px 8px;"
-                "border-radius:4px;font-weight:700'>ЕСТЬ ЗАМЕЧАНИЯ</div>"
+                "border-radius:4px;font-weight:700'>NEEDS ATTENTION</div>"
             )
         size = d.size
         html = f"""{banner}
 <table cellspacing='4'>
-<tr><td>{mark(d.watertight)} Герметичность</td><td>{'да' if d.watertight else 'нет'}</td></tr>
-<tr><td>{mark(d.components == 1)} Оболочек</td><td>{d.components}</td></tr>
-<tr><td>{mark(not d.holes)} Дыр</td><td>{holes}</td></tr>
-<tr><td>{mark(d.non_manifold_edges == 0)} Нон-манифолд рёбер</td><td>{d.non_manifold_edges}</td></tr>
-<tr><td>Треугольников</td><td>{d.faces:,}</td></tr>
-<tr><td>Объём</td><td>{d.volume:,.1f} мм³</td></tr>
-<tr><td>Габариты</td><td>{size[0]:.1f} × {size[1]:.1f} × {size[2]:.1f} мм</td></tr>
+<tr><td>{mark(d.watertight)} Watertight</td><td>{'yes' if d.watertight else 'no'}</td></tr>
+<tr><td>{mark(d.components == 1)} Shells</td><td>{d.components}</td></tr>
+<tr><td>{mark(not d.holes)} Holes</td><td>{holes}</td></tr>
+<tr><td>{mark(d.non_manifold_edges == 0)} Non-manifold edges</td><td>{d.non_manifold_edges}</td></tr>
+<tr><td>Triangles</td><td>{d.faces:,}</td></tr>
+<tr><td>Volume</td><td>{d.volume:,.1f} mm³</td></tr>
+<tr><td>Size</td><td>{size[0]:.1f} × {size[1]:.1f} × {size[2]:.1f} mm</td></tr>
 </table>"""
         self.status_label.setText(html.replace(",", " "))
 
@@ -489,10 +582,12 @@ class MainWindow(QMainWindow):
         target = int(self.decimate_spin.value())
         before = len(self.mesh.faces)
         after = min(target, before)
-        self.decimate_preview.setText(f"Было {before:,} → станет {after:,}".replace(",", " "))
+        self.decimate_preview.setText(
+            f"Before {before:,} → after {after:,}".replace(",", " ")
+        )
 
     def open_dialog(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Открыть модель", "", MODEL_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, "Open Model", "", MODEL_FILTER)
         if path:
             self.open_path(path)
 
@@ -510,10 +605,13 @@ class MainWindow(QMainWindow):
             self.file_label.setText(f"<b>{Path(path).name}</b>")
             self.decimate_spin.setValue(min(300_000, max(1000, len(mesh.faces))))
             self.set_mesh(mesh, reset_camera=True)
-            self.log(f"Загружено: {Path(path).name} ({len(mesh.faces):,} треуг.)".replace(",", " "))
-            self.update_status()
+            self.log(
+                f"Loaded: {Path(path).name} ({len(mesh.faces):,} triangles)".replace(
+                    ",", " "
+                )
+            )
 
-        self._run_bg(work, done, f"Загрузка {Path(path).name}")
+        self._run_bg(work, done, "Loading file")
 
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls()
@@ -538,7 +636,7 @@ class MainWindow(QMainWindow):
 
         def done(result):
             fixed, report = result
-            self.log("— Починка —")
+            self.log("— Repair —")
             for step in report.steps:
                 self.log("  • " + step)
             if len(report.large_components) > 1:
@@ -546,28 +644,29 @@ class MainWindow(QMainWindow):
                 answer = QMessageBox.question(
                     self,
                     "meshfix",
-                    f"Найдено крупных оболочек: {len(report.large_components)} ({sizes} треуг.).\n"
-                    "Оставить только самую большую?",
+                    f"Large shells found: {len(report.large_components)} ({sizes} triangles).\n"
+                    "Keep only the largest shell?",
                     QMessageBox.Yes | QMessageBox.No,
                     QMessageBox.No,
                 )
                 if answer == QMessageBox.Yes:
                     fixed = core.keep_largest_component(fixed)
-                    self.log("  • Оставлена только самая большая оболочка")
+                    self.log("  • Kept only the largest shell")
             self.set_mesh(fixed)
             if report.holes_left > 0:
                 answer = QMessageBox.question(
                     self,
                     "meshfix",
-                    f"Осталось крупных дыр: {report.holes_left} (обычно это отверстия детали).\n"
-                    "Закрыть их реконструкцией поверхности (Poisson)?",
+                    f"Large holes remaining: {report.holes_left} "
+                    "(usually openings of the part).\n"
+                    "Close them with surface reconstruction (Poisson)?",
                     QMessageBox.Yes | QMessageBox.No,
                     QMessageBox.Yes,
                 )
                 if answer == QMessageBox.Yes:
                     self.do_poisson()
 
-        self._run_bg(work, done, "Починка модели")
+        self._run_bg(work, done, "Repairing model")
 
     def do_smooth(self):
         if self.mesh is None or self._busy:
@@ -582,9 +681,9 @@ class MainWindow(QMainWindow):
         self._run_bg(
             work,
             lambda res: self._apply_result(
-                res, f"Сглаживание Taubin: {iterations} шагов"
+                res, f"Smoothed: Taubin, {iterations} steps"
             ),
-            "Сглаживание",
+            "Smoothing (Taubin)",
         )
 
     def do_decimate(self):
@@ -592,7 +691,7 @@ class MainWindow(QMainWindow):
             return
         target = int(self.decimate_spin.value())
         if len(self.mesh.faces) <= target:
-            self.log("Упрощение не требуется: треугольников уже меньше цели")
+            self.log("Simplification is not needed: triangle count is already below the target")
             return
         self.push_undo()
         mesh = self.mesh
@@ -605,9 +704,9 @@ class MainWindow(QMainWindow):
             work,
             lambda res: self._apply_result(
                 res,
-                f"Упрощение: {before:,} → {len(res.faces):,} треугольников".replace(",", " "),
+                f"Simplified: {before:,} → {len(res.faces):,} triangles".replace(",", " "),
             ),
-            "Упрощение",
+            "Simplifying mesh",
         )
 
     def do_poisson(self):
@@ -622,16 +721,17 @@ class MainWindow(QMainWindow):
         self._run_bg(
             work,
             lambda res: self._apply_result(
-                res, f"Реконструкция Poisson: {len(res.faces):,} треугольников".replace(",", " ")
+                res,
+                f"Reconstructed: {len(res.faces):,} triangles".replace(",", " "),
             ),
-            "Реконструкция поверхности (Poisson)",
+            "Reconstructing surface (Poisson)",
         )
 
     def do_place(self):
         if self.mesh is None or self._busy:
             return
         self.push_undo()
-        self._apply_result(core.place_on_bed(self.mesh), "Модель поставлена на стол")
+        self._apply_result(core.place_on_bed(self.mesh), "Model placed on bed")
         self.plotter.reset_camera()
         self.plotter.render()
 
@@ -640,10 +740,10 @@ class MainWindow(QMainWindow):
         if count == 0:
             if self.undo_stack:
                 self.undo_stack.pop()
-            self.log("Дыр в выделенной области не найдено")
+            self.log("No holes found in the selected area")
             self._update_buttons()
             return
-        self._apply_result(mesh, f"Зашито дыр: {count}")
+        self._apply_result(mesh, f"Filled holes: {count}")
 
     def sel_fill(self):
         if self.mesh is None or self.selected is None or not self.selected.any():
@@ -654,7 +754,7 @@ class MainWindow(QMainWindow):
         self._run_bg(
             lambda: core.fill_holes(mesh, face_mask=mask),
             self._apply_fill,
-            "Зашивка дыры",
+            "Filling holes",
         )
 
     def sel_smooth(self):
@@ -666,8 +766,10 @@ class MainWindow(QMainWindow):
         self.push_undo()
         self._run_bg(
             lambda: core.smooth_selected(mesh, mask, iterations=iterations),
-            lambda res: self._apply_result(res, f"Сглажено выделение: {iterations} шагов"),
-            "Сглаживание выделения",
+            lambda res: self._apply_result(
+                res, f"Selection smoothed: {iterations} steps"
+            ),
+            "Smoothing selection",
         )
 
     def sel_delete(self):
@@ -678,8 +780,10 @@ class MainWindow(QMainWindow):
         self.push_undo()
         self._run_bg(
             lambda: core.delete_faces(mesh, mask),
-            lambda res: self._apply_result(res, f"Удалено граней: {int(mask.sum()):,}".replace(",", " ")),
-            "Удаление выделенных граней",
+            lambda res: self._apply_result(
+                res, f"Deleted faces: {int(mask.sum()):,}".replace(",", " ")
+            ),
+            "Deleting faces",
         )
 
     def sel_clear(self):
@@ -700,7 +804,7 @@ class MainWindow(QMainWindow):
         self.redo_stack.append(self.mesh.copy())
         self.mesh = self.undo_stack.pop()
         self._refresh_after_change()
-        self.log("Отменено")
+        self.log("Undo")
 
     def redo(self):
         if self._busy or not self.redo_stack:
@@ -708,7 +812,7 @@ class MainWindow(QMainWindow):
         self.undo_stack.append(self.mesh.copy())
         self.mesh = self.redo_stack.pop()
         self._refresh_after_change()
-        self.log("Повторено")
+        self.log("Redo")
 
     def reset(self):
         if self._busy or self.original is None:
@@ -716,35 +820,35 @@ class MainWindow(QMainWindow):
         self.push_undo()
         self.mesh = self.original.copy()
         self._refresh_after_change(True)
-        self.log("Сброс к исходной модели")
+        self.log("Reset to original model")
 
     def do_save(self):
-        if self.mesh is None:
+        if self.mesh is None or self._busy:
             return
         src = Path(self.mesh.source) if self.mesh.source else Path("model.stl")
         default = src.with_name(src.stem + "_fixed.stl")
         path, _ = QFileDialog.getSaveFileName(
-            self, "Сохранить STL", str(default), "STL (*.stl)"
+            self, "Save STL", str(default), "STL (*.stl)"
         )
         if not path:
             return
         if not path.lower().endswith(".stl"):
             path += ".stl"
-        d = core.diagnose(self.mesh)
+        d = self._diag or core.diagnose(self.mesh)
         if not d.print_ready:
             answer = QMessageBox.question(
                 self,
                 "meshfix",
-                "Модель не готова к печати (есть замечания). Всё равно сохранить?",
+                "The model is not print-ready (see issues above). Save anyway?",
             )
             if answer != QMessageBox.Yes:
                 return
         try:
             core.save_stl(self.mesh, path)
         except Exception as exc:
-            QMessageBox.warning(self, "meshfix", f"Не удалось сохранить: {exc}")
+            QMessageBox.warning(self, "meshfix", f"Could not save:\n{exc}")
             return
-        self.log(f"Сохранено: {path}")
+        self.log(f"Saved: {path}")
 
     def set_tool(self, tool: str):
         self.tool = tool
@@ -845,7 +949,7 @@ class MainWindow(QMainWindow):
             return
         loops = core.boundary_loops(self.mesh.faces, len(self.mesh.vertices))
         if not loops:
-            self.log("Дыр не найдено")
+            self.log("No holes found")
             return
         best = min(
             loops,
@@ -859,7 +963,9 @@ class MainWindow(QMainWindow):
 
     def _update_selection(self):
         count = int(self.selected.sum()) if self.selected is not None else 0
-        self.sel_info.setText(f"Выбрано граней: {count:,}".replace(",", " ") if count else "Ничего не выделено")
+        self.sel_info.setText(
+            f"Selected faces: {count:,}".replace(",", " ") if count else "Nothing selected"
+        )
         if "selection" in self.plotter.actors:
             self.plotter.remove_actor("selection", render=False)
         if count:
@@ -881,6 +987,8 @@ class MainWindow(QMainWindow):
         self._update_buttons()
 
     def closeEvent(self, event):
+        for _, worker in list(self._diag_workers):
+            worker.wait(2000)
         try:
             self.plotter.close()
         except Exception:

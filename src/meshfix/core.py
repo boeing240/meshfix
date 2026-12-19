@@ -89,7 +89,7 @@ def weld_exact(vertices: np.ndarray, faces: np.ndarray, source: str | None = Non
     vertices = np.ascontiguousarray(vertices, dtype=np.float64)
     faces = np.ascontiguousarray(faces, dtype=np.int64)
     if len(vertices) == 0 or len(faces) == 0:
-        raise ValueError("В модели нет треугольников")
+        raise ValueError("Mesh has no triangles")
     void = vertices.view(np.dtype((np.void, vertices.dtype.itemsize * 3))).ravel()
     _, first, inverse = np.unique(void, return_index=True, return_inverse=True)
     new_vertices = vertices[first]
@@ -105,13 +105,13 @@ def weld_exact(vertices: np.ndarray, faces: np.ndarray, source: str | None = Non
 def load_mesh(path: str | Path) -> Mesh:
     path = Path(path)
     if not path.is_file():
-        raise FileNotFoundError(f"Файл не найден: {path}")
+        raise FileNotFoundError(f"File not found: {path}")
     if path.stat().st_size == 0:
-        raise ValueError(f"Файл пустой: {path.name}")
+        raise ValueError(f"File is empty: {path.name}")
     try:
         loaded = trimesh.load(str(path), force="mesh", process=False)
     except Exception as exc:
-        raise ValueError(f"Не удалось прочитать файл {path.name}: {exc}") from exc
+        raise ValueError(f"Could not read {path.name}: {exc}") from exc
     vertices = np.asarray(loaded.vertices, dtype=np.float64)
     faces = np.asarray(loaded.faces, dtype=np.int64)
     return weld_exact(vertices, faces, source=str(path))
@@ -292,7 +292,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
     ms.meshing_remove_unreferenced_vertices()
     work = _from_ms(ms, mesh.source)
     if len(work.faces) < len(mesh.faces):
-        steps.append(f"Удалено лишних граней: {len(mesh.faces) - len(work.faces)}")
+        steps.append(f"Removed extra faces: {len(mesh.faces) - len(work.faces)}")
 
     comp, sizes = components(work.faces, len(work.vertices))
     if len(sizes) > 1:
@@ -306,9 +306,9 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
             faces_kept = work.faces[mask]
             v, f = _compact(work.vertices, faces_kept)
             work = Mesh(v, f, mesh.source)
-            steps.append(f"Удалено мелких обломков: {removed}")
+            steps.append(f"Removed small fragments: {removed}")
         if len(report.large_components) > 1:
-            steps.append(f"Крупных оболочек: {len(report.large_components)}")
+            steps.append(f"Large shells: {len(report.large_components)}")
 
     ms = _to_ms(work)
     ms.meshing_repair_non_manifold_edges()
@@ -329,7 +329,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
     holes_after = boundary_loops(work.faces, len(work.vertices))
     closed_ms = max(0, len(holes_before) - len(holes_after))
     if closed_ms:
-        steps.append(f"Зашито дыр: {closed_ms}")
+        steps.append(f"Filled holes: {closed_ms}")
     if any(len(loop) <= params.max_hole_edges for loop in holes_after):
         ms = _to_ms(work)
         ms.meshing_close_holes(
@@ -343,7 +343,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         holes_now = boundary_loops(work.faces, len(work.vertices))
         own_closed = max(0, len(holes_after) - len(holes_now))
         if own_closed:
-            steps.append(f"Зашито мелких дыр дополнительно: {own_closed}")
+            steps.append(f"Filled small holes: {own_closed}")
             holes_after = holes_now
     report.holes_closed = max(0, len(holes_before) - len(holes_after))
     report.holes_left = len(holes_after)
@@ -351,8 +351,8 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         sizes = sorted((len(loop) for loop in holes_after), reverse=True)
         shown = ", ".join(str(s) for s in sizes[:5])
         steps.append(
-            f"Осталось крупных дыр: {report.holes_left} ({shown} рёбер) — "
-            "выделите дыру и зашейте или нажмите «Реконструировать»"
+            f"Large holes remaining: {report.holes_left} ({shown} edges) — "
+            "select a hole and fill it, or run Reconstruct"
         )
 
     if params.smooth_iterations > 0:
@@ -361,12 +361,12 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
             lambda_=0.5, mu=-0.53, stepsmoothnum=int(params.smooth_iterations)
         )
         work = _from_ms(ms, mesh.source)
-        steps.append(f"Сглаживание Taubin: {params.smooth_iterations} шагов")
+        steps.append(f"Taubin smoothing: {params.smooth_iterations} steps")
 
     if len(work.faces) > params.decimate_threshold:
         before_faces = len(work.faces)
         work = decimate(work, params.decimate_target)
-        steps.append(f"Упрощение: {before_faces} → {len(work.faces)} треугольников")
+        steps.append(f"Simplified: {before_faces} → {len(work.faces)} triangles")
 
     report.after = diagnose(work)
     return work, report
@@ -447,7 +447,7 @@ def delete_faces(mesh: Mesh, face_mask: np.ndarray) -> Mesh:
     keep = ~np.asarray(face_mask, dtype=bool)
     faces = mesh.faces[keep]
     if len(faces) == 0:
-        raise ValueError("Нельзя удалить все грани")
+        raise ValueError("Cannot delete all faces")
     v, f = _compact(mesh.vertices, faces)
     return Mesh(v, f, mesh.source)
 
