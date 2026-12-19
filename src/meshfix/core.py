@@ -308,6 +308,106 @@ def front_facing(
     return mask
 
 
+def _face_adjacency(
+    faces: np.ndarray, n_vertices: int
+) -> tuple[np.ndarray, np.ndarray]:
+    keys, fids = _edge_neighbors(faces, n_vertices)
+    if not len(keys):
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+    starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+    counts = np.diff(np.r_[starts, len(keys)])
+    two = starts[counts == 2]
+    a_parts = [fids[two]]
+    b_parts = [fids[two + 1]]
+    for s, c in zip(starts[counts > 2], counts[counts > 2]):
+        ids = fids[s : s + c]
+        a_parts.append(np.full(c - 1, ids[0], dtype=np.int64))
+        b_parts.append(ids[1:])
+    return np.concatenate(a_parts), np.concatenate(b_parts)
+
+
+class PartIndex:
+    """Smooth-region segmentation for click-to-select-part.
+
+    Faces grow across shared edges while the dihedral angle stays below
+    `angle_deg` (sharp creases stop growth). When the crease region covers
+    almost the whole mesh (a smooth shell with no creases), it is limited to
+    faces whose normal is within `spread_deg` of the seed face normal so a
+    click still selects a local piece.
+    """
+
+    def __init__(
+        self,
+        mesh: Mesh,
+        angle_deg: float = 35.0,
+        spread_deg: float = 70.0,
+        fallback_fraction: float = 0.9,
+    ):
+        self.mesh = mesh
+        self.faces = np.asarray(mesh.faces, dtype=np.int64)
+        self.count = len(self.faces)
+        self.unit, _ = _face_normals(
+            np.asarray(mesh.vertices, dtype=np.float64), self.faces
+        )
+        a, b = _face_adjacency(self.faces, len(mesh.vertices))
+        if len(a):
+            dots = np.abs(np.einsum("ij,ij->i", self.unit[a], self.unit[b]))
+            keep = dots >= np.cos(np.radians(angle_deg))
+            a = a[keep]
+            b = b[keep]
+        self._a = a
+        self._b = b
+        self._cos_spread = float(np.cos(np.radians(spread_deg)))
+        self._fallback_fraction = float(fallback_fraction)
+        self._labels: np.ndarray | None = None
+
+    def _labels_for(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        n = self.count
+        if not len(a):
+            return np.arange(n, dtype=np.int64)
+        rows = np.concatenate([a, b])
+        cols = np.concatenate([b, a])
+        graph = coo_matrix(
+            (np.ones(len(rows), dtype=np.int8), (rows, cols)),
+            shape=(n, n),
+        )
+        _, labels = connected_components(graph, directed=False)
+        return labels
+
+    def region(self, seed_face: int) -> np.ndarray:
+        n = self.count
+        if n == 0 or not (0 <= seed_face < n):
+            return np.zeros(n, dtype=bool)
+        if self._labels is None:
+            self._labels = self._labels_for(self._a, self._b)
+        labels = self._labels
+        mask = labels == labels[seed_face]
+        if (
+            self._fallback_fraction < 1.0
+            and n > 1
+            and int(mask.sum()) > self._fallback_fraction * n
+        ):
+            seed_n = self.unit[seed_face]
+            allowed = np.abs(self.unit @ seed_n) >= self._cos_spread
+            allowed[seed_face] = True
+            keep = allowed[self._a] & allowed[self._b]
+            sub_labels = self._labels_for(self._a[keep], self._b[keep])
+            mask = (sub_labels == sub_labels[seed_face]) & allowed
+        return mask
+
+
+def select_part(
+    mesh: Mesh,
+    seed_face: int,
+    angle_deg: float = 35.0,
+    spread_deg: float = 70.0,
+) -> np.ndarray:
+    """Faces of the smooth part around `seed_face` (see `PartIndex`)."""
+    return PartIndex(mesh, angle_deg=angle_deg, spread_deg=spread_deg).region(
+        seed_face
+    )
+
+
 def orient_outward(mesh: Mesh) -> Mesh:
     v = np.asarray(mesh.vertices, dtype=np.float64)
     f = np.asarray(mesh.faces, dtype=np.int64).copy()

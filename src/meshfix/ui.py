@@ -87,6 +87,7 @@ class MainWindow(QMainWindow):
         self._centers: np.ndarray | None = None
         self._tree: cKDTree | None = None
         self._normals: np.ndarray | None = None
+        self._part_index: core.PartIndex | None = None
         self._picking = False
         self._rect_start: tuple[float, float] | None = None
         self._rect_actor = None
@@ -248,7 +249,12 @@ class MainWindow(QMainWindow):
         sel_layout.setSpacing(6)
         tools_row = QHBoxLayout()
         self.tool_buttons: dict[str, QPushButton] = {}
-        for key, text in (("brush", "Brush"), ("rect", "Box"), ("hole", "Hole")):
+        for key, text in (
+            ("brush", "Brush"),
+            ("rect", "Box"),
+            ("hole", "Hole"),
+            ("part", "Part"),
+        ):
             btn = QPushButton(text)
             btn.setCheckable(True)
             btn.setToolTip(
@@ -256,6 +262,7 @@ class MainWindow(QMainWindow):
                     "brush": "Hold the left mouse button and drag over the model; right-drag rotates. Ctrl adds, Alt removes",
                     "rect": "Drag a rectangle to select faces. Ctrl adds, Alt removes",
                     "hole": "Click a hole to select its faces. Ctrl adds, Alt removes",
+                    "part": "Click a face to select its whole smooth piece up to sharp edges. Ctrl adds, Alt removes",
                 }[key]
             )
             btn.clicked.connect(
@@ -272,7 +279,8 @@ class MainWindow(QMainWindow):
         )
         sel_layout.addWidget(self.front_only_check)
         sel_hint = QLabel(
-            "Ctrl — add an area, Alt — remove an area. Undo Sel reverts the last change."
+            "Part selects the whole smooth piece up to sharp edges. "
+            "Ctrl adds an area, Alt removes one; Undo Sel reverts the last change."
         )
         sel_hint.setWordWrap(True)
         sel_hint.setStyleSheet("color: #888; font-size: 11px;")
@@ -745,6 +753,7 @@ class MainWindow(QMainWindow):
         self._tree = None
         self._centers = None
         self._normals = None
+        self._part_index = None
         self.selected = np.zeros(len(m.faces), dtype=bool)
         self._sel_history.clear()
         self._gesture_mode = "replace"
@@ -1311,6 +1320,8 @@ class MainWindow(QMainWindow):
             self._paint_brush(x, y)
         elif self.tool == "hole":
             self._pick_hole(x, y)
+        elif self.tool == "part":
+            self._pick_part(x, y)
         return True
 
     def _selection_release(self, x: int, y: int) -> bool:
@@ -1430,6 +1441,16 @@ class MainWindow(QMainWindow):
         )
         mask = np.isin(self.mesh.faces, best).any(axis=1)
         self._apply_selection_mask(mask)
+
+    def _pick_part(self, x: int, y: int):
+        cell, pos = self._pick(x, y)
+        if cell is None:
+            self._gesture_before = None
+            return
+        if self._part_index is None or self._part_index.mesh is not self.mesh:
+            self._part_index = core.PartIndex(self.mesh)
+        mask = self._part_index.region(int(cell))
+        self._apply_selection_mask(self._front_mask(mask))
 
     def _update_selection(self):
         count = int(self.selected.sum()) if self.selected is not None else 0
