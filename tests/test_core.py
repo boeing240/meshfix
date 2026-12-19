@@ -118,6 +118,61 @@ def cup_with_ragged_recess(n: int = 48) -> tuple[core.Mesh, float]:
     return damaged, solid_volume
 
 
+def plate_with_ragged_hole(
+    N: int = 24,
+    half: float = 10.0,
+    thick: float = 2.0,
+    hole_r: float = 2.5,
+    seed: int = 5,
+) -> tuple[core.Mesh, list[int]]:
+    rng = np.random.default_rng(seed)
+    xs = np.linspace(-half, half, N + 1)
+    verts: list[tuple[float, float, float]] = []
+    top: dict[tuple[int, int], int] = {}
+    bottom: dict[tuple[int, int], int] = {}
+    for j in range(N + 1):
+        for i in range(N + 1):
+            top[(i, j)] = len(verts)
+            verts.append((xs[i], xs[j], 0.0))
+    for j in range(N + 1):
+        for i in range(N + 1):
+            bottom[(i, j)] = len(verts)
+            verts.append((xs[i], xs[j], -thick))
+    faces: list[tuple[int, int, int]] = []
+    for j in range(N):
+        for i in range(N):
+            a, b, c, d = top[(i, j)], top[(i + 1, j)], top[(i + 1, j + 1)], top[(i, j + 1)]
+            faces += [(a, b, c), (a, c, d)]
+            a, b, c, d = bottom[(i, j)], bottom[(i, j + 1)], bottom[(i + 1, j + 1)], bottom[(i + 1, j)]
+            faces += [(a, b, c), (a, c, d)]
+    for i in range(N):
+        for tp, bt in (
+            ([top[(i, 0)], top[(i + 1, 0)]], [bottom[(i, 0)], bottom[(i + 1, 0)]]),
+            ([top[(N, i)], top[(N, i + 1)]], [bottom[(N, i)], bottom[(N, i + 1)]]),
+            ([top[(N - i, N)], top[(N - i - 1, N)]], [bottom[(N - i, N)], bottom[(N - i - 1, N)]]),
+            ([top[(0, N - i)], top[(0, N - i - 1)]], [bottom[(0, N - i)], bottom[(0, N - i - 1)]]),
+        ):
+            t0, t1 = tp
+            b0, b1 = bt
+            faces += [(t0, b0, b1), (t0, b1, t1)]
+    v = np.array(verts, dtype=float)
+    f = np.array(faces, dtype=np.int64)
+    vf = v[f]
+    on_top = np.abs(vf[:, :, 2]) < 1e-9
+    inside = on_top & (np.hypot(vf[:, :, 0], vf[:, :, 1]) < hole_r)
+    f = f[~inside.any(axis=1)]
+    lp = max(core.boundary_loops(f, len(v)), key=len)
+    for vi in lp:
+        x, y, _ = v[vi]
+        r = math.hypot(x, y)
+        ang = math.atan2(y, x)
+        v[vi, 2] += 0.45 * math.sin(3.0 * ang) + rng.normal(0, 0.25)
+        s = (r + 0.35 * math.sin(7.0 * ang)) / max(r, 1e-9)
+        v[vi, 0] *= s
+        v[vi, 1] *= s
+    return core.Mesh(v, f.astype(np.int32)), lp
+
+
 class CoreTests(unittest.TestCase):
     def test_diagnose_finds_defects(self):
         mesh = defective_sphere()
@@ -241,6 +296,127 @@ class CoreTests(unittest.TestCase):
         d = core.diagnose(out)
         self.assertTrue(d.watertight, d)
         self.assertAlmostEqual(d.volume, 4.18, delta=0.5)
+
+    def test_hole_size_threshold_skips_large_holes(self):
+        mesh, _ = plate_with_ragged_hole()
+        d = core.diagnose(mesh)
+        self.assertEqual(len(d.holes), 1)
+        self.assertAlmostEqual(d.hole_diameters[0], 5.5, delta=0.5)
+        kept, count = core.fill_holes(mesh, max_diameter=3.0)
+        self.assertEqual(count, 0)
+        self.assertEqual(len(core.diagnose(kept).holes), 1)
+        filled, count = core.fill_holes(mesh, max_diameter=8.0)
+        self.assertEqual(count, 1)
+        d2 = core.diagnose(filled)
+        self.assertTrue(d2.watertight, d2)
+        self.assertAlmostEqual(d2.volume, 800.0, delta=16.0)
+
+    def test_repair_respects_hole_size_limit(self):
+        mesh, _ = plate_with_ragged_hole()
+        _, report = core.repair(
+            mesh, core.RepairParams(max_hole_diameter=3.0, smooth_iterations=0)
+        )
+        self.assertEqual(report.holes_closed, 0)
+        self.assertEqual(report.holes_left, 1)
+        fixed, report = core.repair(
+            mesh, core.RepairParams(max_hole_diameter=8.0, smooth_iterations=0)
+        )
+        self.assertEqual(report.holes_closed, 1)
+        self.assertTrue(report.after.watertight, report.after)
+
+    def test_smooth_boundary_and_fill(self):
+        mesh, lp = plate_with_ragged_hole()
+        mask = np.isin(mesh.faces, lp).any(axis=1)
+
+        def roughness(pts: np.ndarray) -> float:
+            lap = pts - 0.5 * (np.roll(pts, 1, axis=0) + np.roll(pts, -1, axis=0))
+            return float(np.linalg.norm(lap, axis=1).mean())
+
+        before = roughness(mesh.vertices[np.asarray(lp)])
+        smooth = core.smooth_boundary(mesh, face_mask=mask, iterations=10)
+        after = roughness(smooth.vertices[np.asarray(lp)])
+        self.assertLess(after, before * 0.6)
+        filled, count = core.fill_holes(smooth, face_mask=mask)
+        self.assertEqual(count, 1)
+        self.assertTrue(core.diagnose(filled).watertight)
+
+    def test_fill_trim_rim_enlarges_hole(self):
+        mesh, lp = plate_with_ragged_hole()
+        mask = np.isin(mesh.faces, lp).any(axis=1)
+        out, count = core.fill_holes(mesh, face_mask=mask, trim_mm=1.0)
+        self.assertEqual(count, 1)
+        d = core.diagnose(out)
+        self.assertTrue(d.watertight, d)
+        self.assertAlmostEqual(d.volume, 800.0, delta=16.0)
+        orig = mesh.vertices[np.asarray(lp)]
+        same = np.isclose(out.vertices[:, None, :], orig[None, :, :], atol=1e-6).all(axis=2)
+        self.assertFalse(bool(same.any()))
+
+    def test_close_end_extrudes_and_caps(self):
+        R, H, nseg = 5.0, 10.0, 32
+        zs = [0.0, 5.0, 10.0]
+        verts = []
+        faces = []
+        for z in zs:
+            for i in range(nseg):
+                a = 2 * math.pi * i / nseg
+                verts.append((R * math.cos(a), R * math.sin(a), z))
+        for r in range(len(zs) - 1):
+            for i in range(nseg):
+                j = (i + 1) % nseg
+                a0, a1 = r * nseg + i, r * nseg + j
+                b0, b1 = (r + 1) * nseg + i, (r + 1) * nseg + j
+                faces.append((a0, a1, b1))
+                faces.append((a0, b1, b0))
+        cyl = core.Mesh(np.array(verts, float), np.array(faces, np.int32))
+        cen = cyl.vertices[cyl.faces].mean(axis=1)
+        top, n = core.close_end(cyl, face_mask=cen[:, 2] > 5, length=2.0)
+        self.assertEqual(n, 1)
+        d = core.diagnose(top)
+        self.assertFalse(d.watertight)
+        self.assertEqual(len(d.holes), 1)
+        self.assertAlmostEqual(float(top.vertices[:, 2].max()), 12.0, places=5)
+        bottom_mask = top.vertices[top.faces].mean(axis=1)[:, 2] < 5
+        both, n2 = core.close_end(top, face_mask=bottom_mask, length=0.0)
+        self.assertEqual(n2, 1)
+        d2 = core.diagnose(both)
+        self.assertTrue(d2.watertight, d2)
+        self.assertAlmostEqual(d2.volume, math.pi * R * R * 12.0, delta=15.0)
+
+    def test_make_wall_directions(self):
+        N = 6
+        xs = np.linspace(0.0, 6.0, N + 1)
+        verts = [(x, y, 0.0) for y in xs for x in xs]
+        faces = []
+        for j in range(N):
+            for i in range(N):
+                a = j * (N + 1) + i
+                faces.append((a, a + 1, a + N + 2))
+                faces.append((a, a + N + 2, a + N + 1))
+        patch = core.Mesh(np.array(verts, float), np.array(faces, np.int32))
+        mask = np.ones(len(patch.faces), dtype=bool)
+        for direction, zmin, zmax in (
+            ("outward", 0.0, 1.0),
+            ("inward", -1.0, 0.0),
+            ("both", -0.5, 0.5),
+        ):
+            wall = core.make_wall(patch, mask, 1.0, direction)
+            d = core.diagnose(wall)
+            self.assertTrue(d.watertight, (direction, d))
+            self.assertAlmostEqual(d.volume, 36.0, delta=0.5)
+            self.assertAlmostEqual(float(wall.vertices[:, 2].min()), zmin, places=5)
+            self.assertAlmostEqual(float(wall.vertices[:, 2].max()), zmax, places=5)
+        box = trimesh.creation.box(extents=[10.0, 10.0, 2.0])
+        src = core.weld_exact(box.vertices, box.faces)
+        top = src.vertices[src.faces].mean(axis=1)[:, 2] > 0.9
+        out = core.make_wall(src, top, 1.0, "outward")
+        d = core.diagnose(out)
+        self.assertTrue(d.watertight, d)
+        self.assertAlmostEqual(d.volume, 300.0, delta=1.0)
+        rec = core.make_wall(src, top, 1.0, "inward")
+        d = core.diagnose(rec)
+        self.assertTrue(d.watertight, d)
+        self.assertAlmostEqual(d.volume, 100.0, delta=1.0)
 
     def test_real_stl(self):
         path = Path(

@@ -10,6 +10,7 @@ import pymeshlab as ml
 import trimesh
 from scipy.sparse import coo_matrix, diags
 from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 
 
 @dataclass
@@ -36,6 +37,7 @@ class Diagnostics:
     volume: float
     bbox_min: np.ndarray
     bbox_max: np.ndarray
+    hole_diameters: list[float] = field(default_factory=list)
 
     @property
     def size(self) -> np.ndarray:
@@ -50,7 +52,7 @@ class Diagnostics:
 class RepairParams:
     weld_percent: float = 1e-5
     min_component_fraction: float = 0.01
-    max_hole_edges: int = 200
+    max_hole_diameter: float = 3.0
     smooth_iterations: int = 10
     decimate_threshold: int = 300_000
     decimate_target: int = 300_000
@@ -178,6 +180,25 @@ def boundary_loops(faces: np.ndarray, n_vertices: int) -> list[list[int]]:
     return loops
 
 
+def loop_diameter(vertices: np.ndarray, loop: list[int] | np.ndarray) -> float:
+    """Diameter of a circle with the same area as the loop projected on its plane."""
+    pts = vertices[np.asarray(loop, dtype=np.int64)]
+    if len(pts) < 3:
+        return 0.0
+    c = pts.mean(axis=0)
+    _, _, vt = np.linalg.svd(pts - c, full_matrices=False)
+    p2 = np.column_stack([(pts - c) @ vt[0], (pts - c) @ vt[1]])
+    area = 0.5 * abs(
+        float(
+            np.sum(
+                p2[:, 0] * np.roll(p2[:, 1], -1)
+                - np.roll(p2[:, 0], -1) * p2[:, 1]
+            )
+        )
+    )
+    return float(2.0 * np.sqrt(area / np.pi))
+
+
 def components(faces: np.ndarray, n_vertices: int) -> tuple[np.ndarray, np.ndarray]:
     u, v = _directed_edges(faces)
     rows = np.concatenate([u, v])
@@ -208,6 +229,7 @@ def diagnose(mesh: Mesh) -> Diagnostics:
     inconsistent_edges = int((dir_counts > 1).sum())
     comp, sizes = components(f, n)
     loops = boundary_loops(f, n)
+    diameters = [loop_diameter(v, loop) for loop in loops]
     volume = float(
         np.einsum("ij,ij->i", v[f[:, 0]], np.cross(v[f[:, 1]], v[f[:, 2]])).sum() / 6.0
     )
@@ -224,6 +246,7 @@ def diagnose(mesh: Mesh) -> Diagnostics:
         volume=volume,
         bbox_min=v.min(axis=0),
         bbox_max=v.max(axis=0),
+        hole_diameters=diameters,
     )
 
 
@@ -316,42 +339,30 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
     work = _from_ms(ms, mesh.source)
     work = orient_outward(work)
 
-    holes_before = boundary_loops(work.faces, len(work.vertices))
-    ms = _to_ms(work)
-    ms.meshing_close_holes(
-        maxholesize=int(params.max_hole_edges),
-        selected=False,
-        newfaceselected=False,
-        selfintersection=True,
-    )
-    ms.set_selection_none()
-    work = _from_ms(ms, mesh.source)
-    holes_after = boundary_loops(work.faces, len(work.vertices))
-    closed_ms = max(0, len(holes_before) - len(holes_after))
-    if closed_ms:
-        steps.append(f"Filled holes: {closed_ms}")
-    if any(len(loop) <= params.max_hole_edges for loop in holes_after):
-        ms = _to_ms(work)
-        ms.meshing_close_holes(
-            maxholesize=int(params.max_hole_edges),
-            selected=False,
-            newfaceselected=False,
-            selfintersection=False,
-        )
-        ms.set_selection_none()
-        work = _from_ms(ms, mesh.source)
-        holes_now = boundary_loops(work.faces, len(work.vertices))
-        own_closed = max(0, len(holes_after) - len(holes_now))
-        if own_closed:
-            steps.append(f"Filled small holes: {own_closed}")
-            holes_after = holes_now
-    report.holes_closed = max(0, len(holes_before) - len(holes_after))
+    work, closed = fill_holes(work, max_diameter=params.max_hole_diameter)
+    loops_after = boundary_loops(work.faces, len(work.vertices))
+    if any(
+        loop_diameter(work.vertices, lp) <= params.max_hole_diameter
+        for lp in loops_after
+    ):
+        work, extra_closed = fill_holes(work, max_diameter=params.max_hole_diameter)
+        closed += extra_closed
+        loops_after = boundary_loops(work.faces, len(work.vertices))
+    holes_after = loops_after
+    report.holes_closed = closed
     report.holes_left = len(holes_after)
-    if report.holes_left:
-        sizes = sorted((len(loop) for loop in holes_after), reverse=True)
-        shown = ", ".join(str(s) for s in sizes[:5])
+    if closed:
         steps.append(
-            f"Large holes remaining: {report.holes_left} ({shown} edges) — "
+            f"Filled holes: {closed} (up to {params.max_hole_diameter:g} mm)"
+        )
+    if report.holes_left:
+        sizes = sorted(
+            (loop_diameter(work.vertices, loop) for loop in holes_after),
+            reverse=True,
+        )
+        shown = ", ".join(f"{s:.1f}" for s in sizes[:5])
+        steps.append(
+            f"Large holes remaining: {report.holes_left} ({shown} mm) — "
             "select a hole and fill it, or run Reconstruct"
         )
 
@@ -553,10 +564,31 @@ def _edge_neighbors(faces: np.ndarray, n_vertices: int) -> tuple[np.ndarray, np.
     return keys[order], fids[order]
 
 
+class _FillIndex:
+    """Edge and normal lookups built once and shared across all holes of a pass."""
+
+    def __init__(self, vertices: np.ndarray, faces: np.ndarray):
+        self.n_vertices = len(vertices)
+        self.unit, self.area = _face_normals(vertices, faces)
+        self.keys, self.fids = _edge_faces(faces, self.n_vertices)
+        self.und_keys, self.und_fids = _edge_neighbors(faces, self.n_vertices)
+        self.directed = _boundary_directed_edges(faces, self.n_vertices)
+
+    def remove_loop_edges(self, loop: list[int]) -> None:
+        n = len(loop)
+        for i in range(n):
+            a, b = loop[i], loop[(i + 1) % n]
+            self.directed.discard((a, b))
+            self.directed.discard((b, a))
+
+
 def _loop_adjacent_faces(
-    faces: np.ndarray, n_vertices: int, loop: np.ndarray
+    faces: np.ndarray,
+    n_vertices: int,
+    loop: np.ndarray,
+    edge_index: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> np.ndarray:
-    keys, fids = _edge_faces(faces, n_vertices)
+    keys, fids = edge_index if edge_index is not None else _edge_faces(faces, n_vertices)
     la = np.asarray(loop, dtype=np.int64)
     lb = np.roll(la, -1)
     k1 = la * n_vertices + lb
@@ -642,10 +674,30 @@ def _polygon_self_intersects(p2: np.ndarray) -> bool:
 
 
 def _forbidden_diagonals(
-    faces: np.ndarray, n_vertices: int, loop: np.ndarray
+    faces: np.ndarray,
+    n_vertices: int,
+    loop: np.ndarray,
+    edge_keys: np.ndarray | None = None,
 ) -> set[int]:
     pos = np.full(n_vertices, -1, dtype=np.int64)
     pos[loop] = np.arange(len(loop))
+    n = len(loop)
+    if edge_keys is not None:
+        la = np.asarray(loop, dtype=np.int64)
+        lo = np.searchsorted(edge_keys, la * n_vertices, side="left")
+        hi = np.searchsorted(edge_keys, (la + 1) * n_vertices, side="left")
+        found = []
+        for a, l, h in zip(la.tolist(), lo.tolist(), hi.tolist()):
+            nb = edge_keys[l:h] - a * n_vertices
+            j = pos[nb]
+            ok = j >= 0
+            if ok.any():
+                ia = int(pos[a])
+                jj = j[ok]
+                found.append(np.minimum(ia, jj) * n + np.maximum(ia, jj))
+        if not found:
+            return set()
+        return set(np.unique(np.concatenate(found)).tolist())
     e0 = faces[:, [0, 1, 2]].ravel()
     e1 = faces[:, [1, 2, 0]].ravel()
     ia = pos[e0]
@@ -655,7 +707,7 @@ def _forbidden_diagonals(
     ib = ib[mask]
     lo = np.minimum(ia, ib)
     hi = np.maximum(ia, ib)
-    keys = np.unique(lo * len(loop) + hi)
+    keys = np.unique(lo * n + hi)
     return set(keys.tolist())
 
 
@@ -664,11 +716,16 @@ def _fill_loop(
     faces: np.ndarray,
     loop: list[int],
     directed_boundary: set[tuple[int, int]] | None = None,
+    index: _FillIndex | None = None,
 ) -> tuple[np.ndarray, np.ndarray, int]:
     loop_arr = np.asarray(loop, dtype=np.int64)
     pts = vertices[loop_arr].copy()
-    adj = _loop_adjacent_faces(faces, len(vertices), loop_arr)
-    unit, area = _face_normals(vertices, faces)
+    edge_index = (index.keys, index.fids) if index is not None else None
+    adj = _loop_adjacent_faces(faces, len(vertices), loop_arr, edge_index)
+    if index is not None:
+        unit, area = index.unit, index.area
+    else:
+        unit, area = _face_normals(vertices, faces)
     vnorm, varea = _loop_face_normals(faces, loop_arr, adj, unit, area)
     c, nrm, tol = _loop_plane(pts, vnorm, varea)
     d = (pts - c) @ nrm
@@ -690,7 +747,9 @@ def _fill_loop(
         if _polygon_self_intersects(p2):
             return vertices, faces, 0
         lifted[out] = center + np.outer(p2[out, 0], bu) + np.outer(p2[out, 1], bv)
-    tris = _ear_clip(p2, _forbidden_diagonals(faces, len(vertices), loop_arr))
+    tris = _ear_clip(
+        p2, _forbidden_diagonals(faces, len(vertices), loop_arr, index.keys if index else None)
+    )
     if not tris:
         return vertices, faces, 0
     if out.any():
@@ -717,15 +776,31 @@ def _fill_loop(
             b, c = c, b
         new_faces.append([a, b, c])
     faces_out = np.vstack([faces, np.asarray(new_faces, dtype=np.int64)])
+    if index is not None:
+        new_unit, new_area = _face_normals(
+            vertices, faces_out[len(faces) :]
+        )
+        index.unit = np.vstack([index.unit, new_unit])
+        index.area = np.concatenate([index.area, new_area])
+        index.remove_loop_edges(loop)
+        if out.any():
+            index.unit, index.area = _face_normals(vertices, faces_out)
     return vertices, faces_out, len(new_faces)
 
 
 def _tunnel_fill(
-    vertices: np.ndarray, faces: np.ndarray, loop: list[int]
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    loop: list[int],
+    index: _FillIndex | None = None,
 ) -> tuple[np.ndarray, np.ndarray, int] | None:
     loop_arr = np.asarray(loop, dtype=np.int64)
-    unit, area = _face_normals(vertices, faces)
-    adj = _loop_adjacent_faces(faces, len(vertices), loop_arr)
+    if index is not None:
+        unit, area = index.unit, index.area
+    else:
+        unit, area = _face_normals(vertices, faces)
+    edge_index = (index.keys, index.fids) if index is not None else None
+    adj = _loop_adjacent_faces(faces, len(vertices), loop_arr, edge_index)
     if len(adj) == 0:
         return None
     pts = vertices[loop_arr]
@@ -734,7 +809,10 @@ def _tunnel_fill(
     nrm = vt[2]
     if float(np.mean(np.abs(unit[adj] @ nrm))) >= 0.25:
         return None
-    keys, fids = _edge_neighbors(faces, len(vertices))
+    if index is not None:
+        keys, fids = index.und_keys, index.und_fids
+    else:
+        keys, fids = _edge_neighbors(faces, len(vertices))
     wall: set[int] = set()
     stack = [int(a) for a in adj]
     visited: set[int] = set()
@@ -763,22 +841,30 @@ def _tunnel_fill(
                     stack.append(nb)
     if not wall:
         return None
+    wall_vertices = set(np.unique(faces[list(wall)]).tolist())
     keep = np.ones(len(faces), dtype=bool)
     keep[list(wall)] = False
     f_keep = faces[keep]
     loops = boundary_loops(f_keep, len(vertices))
     if not loops:
         return None
+    targets = [lp for lp in loops if any(int(x) in wall_vertices for x in lp)]
+    if not targets:
+        return None
     v = vertices.copy()
     f = f_keep.astype(np.int64)
     directed = _boundary_directed_edges(f, len(v))
     total = 0
-    for lp in loops:
+    for lp in targets:
         v, f, added = _fill_loop(v, f, lp, directed)
         if added == 0:
             return None
         total += added
-    if boundary_loops(f, len(v)):
+        directed = _boundary_directed_edges(f, len(v))
+    if any(
+        any(int(x) in wall_vertices for x in lp)
+        for lp in boundary_loops(f, len(v))
+    ):
         return None
     return v, f, total
 
@@ -794,7 +880,102 @@ def _selected_loops(
     return [lp for lp in loops if any(v in selected_vertices for v in lp)]
 
 
-def fill_holes(mesh: Mesh, max_edges: int | None = None, face_mask: np.ndarray | None = None) -> tuple[Mesh, int]:
+def _eligible_loops(
+    vertices: np.ndarray,
+    loops: list[list[int]],
+    max_edges: int | None,
+    max_diameter: float | None,
+) -> list[list[int]]:
+    out: list[list[int]] = []
+    for lp in loops:
+        if len(lp) < 3:
+            continue
+        if max_edges is not None and len(lp) > max_edges:
+            continue
+        if max_diameter is not None and loop_diameter(vertices, lp) > max_diameter:
+            continue
+        out.append(lp)
+    return out
+
+
+def _loop_still_open(
+    faces: np.ndarray, n_vertices: int, loop: list[int], edges: set[tuple[int, int]] | None = None
+) -> bool:
+    if edges is None:
+        edges = _boundary_directed_edges(faces, n_vertices)
+    n = len(loop)
+    for i in range(n):
+        a, b = loop[i], loop[(i + 1) % n]
+        if (a, b) not in edges and (b, a) not in edges:
+            return False
+    return True
+
+
+def _smooth_loop_points(pts: np.ndarray, iterations: int = 10) -> np.ndarray:
+    pts = np.asarray(pts, dtype=np.float64).copy()
+    for _ in range(int(iterations)):
+        avg = 0.5 * (np.roll(pts, 1, axis=0) + np.roll(pts, -1, axis=0))
+        pts += 0.5 * (avg - pts)
+        avg = 0.5 * (np.roll(pts, 1, axis=0) + np.roll(pts, -1, axis=0))
+        pts -= 0.53 * (avg - pts)
+    return pts
+
+
+def smooth_boundary(
+    mesh: Mesh,
+    face_mask: np.ndarray | None = None,
+    iterations: int = 10,
+) -> Mesh:
+    selected_vertices = None
+    if face_mask is not None:
+        selected = np.asarray(face_mask, dtype=bool)
+        selected_vertices = set(np.unique(mesh.faces[selected]).tolist())
+    vertices = mesh.vertices.copy()
+    loops = _selected_loops(mesh.faces, len(vertices), selected_vertices)
+    for loop in loops:
+        if len(loop) < 3:
+            continue
+        idx = np.asarray(loop, dtype=np.int64)
+        vertices[idx] = _smooth_loop_points(vertices[idx], iterations)
+    return Mesh(vertices, mesh.faces.copy(), mesh.source)
+
+
+def _trim_rim(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    loops: list[list[int]],
+    trim_mm: float,
+) -> tuple[np.ndarray, np.ndarray, list[list[int]]]:
+    pts = []
+    for lp in loops:
+        idx = np.asarray(lp, dtype=np.int64)
+        pts.append(vertices[idx])
+        pts.append(0.5 * (vertices[idx] + vertices[np.roll(idx, -1)]))
+    tree = cKDTree(np.vstack(pts))
+    dist, _ = tree.query(vertices, k=1)
+    near = dist <= float(trim_mm)
+    face_mask = near[faces].any(axis=1)
+    if not face_mask.any() or face_mask.all():
+        return vertices, faces, loops
+    kept = faces[~face_mask]
+    if len(kept) == 0:
+        return vertices, faces, loops
+    removed = faces[face_mask]
+    shared = set(np.intersect1d(np.unique(kept), np.unique(removed)).tolist())
+    new_loops = [
+        lp
+        for lp in boundary_loops(kept, len(vertices))
+        if any(int(x) in shared for x in lp)
+    ]
+    return vertices, kept, new_loops
+
+
+def close_end(
+    mesh: Mesh,
+    face_mask: np.ndarray | None = None,
+    length: float = 0.0,
+    smooth_edge: bool = False,
+) -> tuple[Mesh, int]:
     selected_vertices = None
     if face_mask is not None:
         selected = np.asarray(face_mask, dtype=bool)
@@ -802,27 +983,217 @@ def fill_holes(mesh: Mesh, max_edges: int | None = None, face_mask: np.ndarray |
     vertices = mesh.vertices.copy()
     faces = mesh.faces.astype(np.int64).copy()
     loops = _selected_loops(faces, len(vertices), selected_vertices)
+    closed = 0
+    for loop in loops:
+        if len(loop) < 3 or not _loop_still_open(faces, len(vertices), loop):
+            continue
+        idx = np.asarray(loop, dtype=np.int64)
+        if smooth_edge:
+            vertices[idx] = _smooth_loop_points(vertices[idx], 10)
+        directed = _boundary_directed_edges(faces, len(vertices))
+        pts = vertices[idx]
+        area_vec = np.cross(pts, np.roll(pts, -1, axis=0)).sum(axis=0)
+        norm = float(np.linalg.norm(area_vec))
+        if norm < 1e-12:
+            continue
+        nrm = area_vec / norm
+        c = pts.mean(axis=0)
+        mesh_c = vertices.mean(axis=0)
+        diag = float(np.linalg.norm(vertices.max(axis=0) - vertices.min(axis=0)))
+        along = float(np.dot(nrm, c - mesh_c))
+        if abs(along) > 1e-9 * max(diag, 1.0):
+            outward = nrm if along > 0 else -nrm
+        else:
+            same = sum(
+                1
+                for i in range(len(loop))
+                if (loop[i], loop[(i + 1) % len(loop)]) in directed
+            )
+            outward = -nrm if same >= len(loop) / 2 else nrm
+        if length > 0:
+            base = len(vertices)
+            new_idx = np.arange(base, base + len(idx), dtype=np.int64)
+            vertices = np.vstack([vertices, pts + outward * float(length)])
+            side: list[tuple[int, int, int]] = []
+            for i in range(len(loop)):
+                j = (i + 1) % len(loop)
+                a, b = loop[i], loop[j]
+                a2, b2 = int(new_idx[i]), int(new_idx[j])
+                if (a, b) in directed:
+                    side.append((b, a, a2))
+                    side.append((b, a2, b2))
+                else:
+                    side.append((a, b, b2))
+                    side.append((a, b2, a2))
+            faces = np.vstack([faces, np.asarray(side, dtype=np.int64)])
+            directed = _boundary_directed_edges(faces, len(vertices))
+            vertices, faces, added = _fill_loop(
+                vertices, faces, [int(x) for x in new_idx], directed
+            )
+        else:
+            vertices, faces, added = _fill_loop(vertices, faces, loop, directed)
+        if added:
+            closed += 1
+    if closed == 0:
+        return mesh.copy(), 0
+    v, f = _compact(vertices, faces)
+    return Mesh(v, f, mesh.source), closed
+
+
+def fill_holes(
+    mesh: Mesh,
+    max_edges: int | None = None,
+    face_mask: np.ndarray | None = None,
+    max_diameter: float | None = None,
+    trim_mm: float = 0.0,
+    smooth_edge: bool = False,
+) -> tuple[Mesh, int]:
+    selected_vertices = None
+    if face_mask is not None:
+        selected = np.asarray(face_mask, dtype=bool)
+        selected_vertices = set(np.unique(mesh.faces[selected]).tolist())
+    vertices = mesh.vertices.copy()
+    faces = mesh.faces.astype(np.int64).copy()
+    loops = _selected_loops(faces, len(vertices), selected_vertices)
+    loops = _eligible_loops(vertices, loops, max_edges, max_diameter)
+    if trim_mm > 0 and loops:
+        vertices, faces, loops = _trim_rim(vertices, faces, loops, trim_mm)
+        loops = _eligible_loops(vertices, loops, max_edges, max_diameter)
+    if smooth_edge and loops:
+        for loop in loops:
+            idx = np.asarray(loop, dtype=np.int64)
+            vertices[idx] = _smooth_loop_points(vertices[idx], 10)
     filled = 0
-    i = 0
-    while i < len(loops):
-        loop = loops[i]
-        i += 1
+    index = _FillIndex(vertices, faces)
+    remaining = list(loops)
+    while remaining:
+        loop = remaining.pop(0)
         if len(loop) < 3:
             continue
-        if max_edges is not None and len(loop) > max_edges:
+        if not _loop_still_open(faces, len(vertices), loop, index.directed):
             continue
-        tunnel = _tunnel_fill(vertices, faces, loop)
+        tunnel = _tunnel_fill(vertices, faces, loop, index)
         if tunnel is not None:
             vertices, faces, added = tunnel
             filled += 1
-            loops = _selected_loops(faces, len(vertices), selected_vertices)
-            i = 0
+            index = _FillIndex(vertices, faces)
+            remaining = [
+                lp
+                for lp in remaining
+                if _loop_still_open(faces, len(vertices), lp, index.directed)
+            ]
             continue
-        directed_boundary = _boundary_directed_edges(faces, len(vertices))
-        vertices, faces, added = _fill_loop(vertices, faces, loop, directed_boundary)
+        vertices, faces, added = _fill_loop(vertices, faces, loop, index.directed, index)
         if added:
             filled += 1
     if filled == 0:
         return mesh.copy(), 0
     v, f = _compact(vertices, faces)
     return Mesh(v, f, mesh.source), filled
+
+
+def make_wall(
+    mesh: Mesh,
+    face_mask: np.ndarray,
+    thickness: float,
+    direction: str = "outward",
+) -> Mesh:
+    """Turn selected faces into a closed wall of the given thickness.
+
+    direction: "outward" (wall grows along the face normals), "inward"
+    (against them) or "both" (symmetric around the selected faces).
+    """
+    if direction not in ("outward", "inward", "both"):
+        raise ValueError(f"Unknown wall direction: {direction}")
+    thickness = float(thickness)
+    if thickness <= 0:
+        raise ValueError("Wall thickness must be positive")
+    selected = np.asarray(face_mask, dtype=bool)
+    if not selected.any():
+        raise ValueError("No faces selected")
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    sel = faces[selected]
+    unit, area = _face_normals(v, sel)
+    weighted = unit * area[:, None]
+    vnorm = np.zeros_like(v)
+    for k in range(3):
+        np.add.at(vnorm, sel[:, k], weighted)
+    used = np.unique(sel)
+    lengths = np.linalg.norm(vnorm, axis=1)
+    for vi in used[lengths[used] < 1e-12]:
+        mask_f = (sel == vi).any(axis=1)
+        nn = weighted[mask_f].sum(axis=0)
+        ln = float(np.linalg.norm(nn))
+        vnorm[vi] = nn / ln if ln > 1e-12 else np.array([0.0, 0.0, 1.0])
+    lengths = np.linalg.norm(vnorm, axis=1)
+    vnorm = np.divide(vnorm, np.where(lengths[:, None] > 0, lengths[:, None], 1.0))
+
+    e0 = sel[:, [0, 1, 2]].ravel()
+    e1 = sel[:, [1, 2, 0]].ravel()
+    und = np.minimum(e0, e1) * len(v) + np.maximum(e0, e1)
+    _, inv, counts = np.unique(und, return_inverse=True, return_counts=True)
+    boundary = counts[inv] == 1
+    b_edges = list(zip(e0[boundary].tolist(), e1[boundary].tolist()))
+    mesh_bnd = _boundary_directed_edges(faces, len(v))
+    all_open = bool(b_edges) and all(
+        (a, b) in mesh_bnd or (b, a) in mesh_bnd for a, b in b_edges
+    )
+
+    def layer(offset: float) -> tuple[np.ndarray, dict[int, int]]:
+        base = len(v) + sum(len(x) for x in extra)
+        new_v = v[used] + vnorm[used] * offset
+        mapping = {int(vi): base + k for k, vi in enumerate(used.tolist())}
+        extra.append(new_v)
+        return new_v, mapping
+
+    def mapped(face_arr: np.ndarray, mapping: dict[int, int], flip: bool) -> np.ndarray:
+        out = np.empty_like(face_arr)
+        for k in range(len(face_arr)):
+            a, b, c = (mapping[int(x)] for x in face_arr[k])
+            out[k] = (a, c, b) if flip else (a, b, c)
+        return out
+
+    extra: list[np.ndarray] = []
+    added: list[np.ndarray] = []
+    if direction == "both":
+        _, m_top = layer(thickness * 0.5)
+        _, m_bot = layer(-thickness * 0.5)
+        added.append(mapped(sel, m_top, flip=False))
+        added.append(mapped(sel, m_bot, flip=True))
+        sides = []
+        for a, b in b_edges:
+            a1, b1 = m_top[a], m_top[b]
+            a0, b0 = m_bot[a], m_bot[b]
+            sides.append((b1, a1, a0))
+            sides.append((b1, a0, b0))
+        added.append(np.asarray(sides, dtype=np.int64).reshape(-1, 3))
+        kept = faces[~selected] if all_open else faces.copy()
+    elif direction == "outward":
+        _, m = layer(thickness)
+        added.append(mapped(sel, m, flip=False))
+        sides = []
+        for a, b in b_edges:
+            a2, b2 = m[a], m[b]
+            sides.append((a, b, b2))
+            sides.append((a, b2, a2))
+        added.append(np.asarray(sides, dtype=np.int64).reshape(-1, 3))
+        kept = np.vstack([faces[~selected], sel[:, ::-1]]) if all_open else faces[~selected]
+    else:
+        _, m = layer(-thickness)
+        added.append(mapped(sel, m, flip=all_open))
+        sides = []
+        for a, b in b_edges:
+            a2, b2 = m[a], m[b]
+            if all_open:
+                sides.append((b, a, a2))
+                sides.append((b, a2, b2))
+            else:
+                sides.append((a, b, b2))
+                sides.append((a, b2, a2))
+        added.append(np.asarray(sides, dtype=np.int64).reshape(-1, 3))
+        kept = faces.copy() if all_open else faces[~selected]
+    all_faces = np.vstack([kept] + added)
+    all_verts = np.vstack([v] + extra) if extra else v
+    v_out, f_out = _compact(all_verts, all_faces)
+    return Mesh(v_out, f_out, mesh.source)
