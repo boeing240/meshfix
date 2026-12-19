@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFrame,
     QGroupBox,
@@ -105,6 +106,14 @@ class MainWindow(QMainWindow):
         return not self._busy and not self._analyzing
 
     def _build_ui(self):
+        self.setStyleSheet(
+            "QPushButton:pressed { background-color: #1565c0; color: white; }"
+            "QPushButton:checked { background-color: #1976d2; color: white;"
+            " border: 1px solid #0d47a1; }"
+            "QPushButton:checked:hover { background-color: #1e88e5; }"
+            "QPushButton:checked:disabled, QPushButton:pressed:disabled {"
+            " background-color: #9e9e9e; color: #eeeeee; }"
+        )
         central = QWidget()
         root = QHBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
@@ -140,10 +149,26 @@ class MainWindow(QMainWindow):
             "QPushButton { background: #2e7d32; color: white; font-size: 16px;"
             " font-weight: 700; border-radius: 6px; }"
             "QPushButton:hover { background: #388e3c; }"
+            "QPushButton:pressed { background: #1b5e20; }"
             "QPushButton:disabled { background: #9e9e9e; }"
         )
         self.repair_btn.clicked.connect(self.do_repair)
         layout.addWidget(self.repair_btn)
+
+        hole_row = QHBoxLayout()
+        hole_row.addWidget(QLabel("Fill holes up to:"))
+        self.hole_size_spin = QDoubleSpinBox()
+        self.hole_size_spin.setRange(0.1, 1000.0)
+        self.hole_size_spin.setDecimals(1)
+        self.hole_size_spin.setSingleStep(0.5)
+        self.hole_size_spin.setValue(3.0)
+        self.hole_size_spin.setSuffix(" mm")
+        self.hole_size_spin.setToolTip(
+            "Holes larger than this diameter are treated as real openings "
+            "and left open by REPAIR"
+        )
+        hole_row.addWidget(self.hole_size_spin, 1)
+        layout.addLayout(hole_row)
 
         self.busy_frame = QFrame()
         busy_layout = QVBoxLayout(self.busy_frame)
@@ -210,12 +235,80 @@ class MainWindow(QMainWindow):
         actions_row.addWidget(self.delete_btn)
         sel_layout.addLayout(actions_row)
 
+        fill_opts_row = QHBoxLayout()
+        self.smooth_edge_check = QCheckBox("Smooth edge")
+        self.smooth_edge_check.setToolTip(
+            "Even out a ragged edge before filling or closing it"
+        )
+        fill_opts_row.addWidget(self.smooth_edge_check)
+        fill_opts_row.addWidget(QLabel("Trim rim:"))
+        self.trim_spin = QDoubleSpinBox()
+        self.trim_spin.setRange(0.0, 100.0)
+        self.trim_spin.setDecimals(1)
+        self.trim_spin.setSingleStep(0.5)
+        self.trim_spin.setValue(0.0)
+        self.trim_spin.setSuffix(" mm")
+        self.trim_spin.setToolTip(
+            "Cut a band around the hole before filling (0 = off): "
+            "removes ragged vertices at different heights"
+        )
+        fill_opts_row.addWidget(self.trim_spin, 1)
+        sel_layout.addLayout(fill_opts_row)
+
         self.sel_poisson_btn = QPushButton("Reconstruct (Poisson)")
         self.sel_poisson_btn.setToolTip(
             "Rebuild the surface from the mesh — closes large holes"
         )
         self.sel_poisson_btn.clicked.connect(self.do_poisson)
         sel_layout.addWidget(self.sel_poisson_btn)
+
+        end_row = QHBoxLayout()
+        end_row.addWidget(QLabel("End length:"))
+        self.close_end_spin = QDoubleSpinBox()
+        self.close_end_spin.setRange(0.0, 1000.0)
+        self.close_end_spin.setDecimals(1)
+        self.close_end_spin.setSingleStep(1.0)
+        self.close_end_spin.setValue(0.0)
+        self.close_end_spin.setSuffix(" mm")
+        self.close_end_spin.setToolTip(
+            "How far to extrude the selected opening outward before closing it "
+            "(0 = cap flush)"
+        )
+        end_row.addWidget(self.close_end_spin, 1)
+        self.close_end_btn = QPushButton("Close End")
+        self.close_end_btn.setToolTip(
+            "Build and close the selected opening: extrude the rim by the end "
+            "length and cap it"
+        )
+        self.close_end_btn.clicked.connect(self.sel_close_end)
+        end_row.addWidget(self.close_end_btn)
+        sel_layout.addLayout(end_row)
+
+        wall_row = QHBoxLayout()
+        wall_row.addWidget(QLabel("Wall:"))
+        self.wall_spin = QDoubleSpinBox()
+        self.wall_spin.setRange(0.1, 1000.0)
+        self.wall_spin.setDecimals(1)
+        self.wall_spin.setSingleStep(0.5)
+        self.wall_spin.setValue(2.0)
+        self.wall_spin.setSuffix(" mm")
+        self.wall_spin.setToolTip("Wall thickness")
+        wall_row.addWidget(self.wall_spin, 1)
+        self.wall_dir_combo = QComboBox()
+        self.wall_dir_combo.addItem("Outward", "outward")
+        self.wall_dir_combo.addItem("Inward", "inward")
+        self.wall_dir_combo.addItem("Both", "both")
+        self.wall_dir_combo.setToolTip(
+            "Direction the wall grows from the selected faces"
+        )
+        wall_row.addWidget(self.wall_dir_combo, 1)
+        self.wall_btn = QPushButton("Make Wall")
+        self.wall_btn.setToolTip(
+            "Turn the selected faces into a closed wall of the chosen thickness"
+        )
+        self.wall_btn.clicked.connect(self.sel_make_wall)
+        wall_row.addWidget(self.wall_btn)
+        sel_layout.addLayout(wall_row)
 
         sel_tools_row = QHBoxLayout()
         self.clear_sel_btn = QPushButton("Clear")
@@ -301,6 +394,7 @@ class MainWindow(QMainWindow):
             "QPushButton { background: #1565c0; color: white; font-weight: 700;"
             " border-radius: 6px; }"
             "QPushButton:hover { background: #1976d2; }"
+            "QPushButton:pressed { background: #0d47a1; }"
             "QPushButton:disabled { background: #9e9e9e; }"
         )
         self.save_btn.clicked.connect(self.do_save)
@@ -372,12 +466,20 @@ class MainWindow(QMainWindow):
             self.delete_btn,
             self.clear_sel_btn,
             self.invert_sel_btn,
+            self.close_end_btn,
+            self.wall_btn,
         ):
             btn.setEnabled(has_sel)
         self.undo_btn.setEnabled(idle and bool(self.undo_stack))
         self.redo_btn.setEnabled(idle and bool(self.redo_stack))
         self.decimate_spin.setEnabled(idle)
         self.smooth_combo.setEnabled(idle)
+        self.hole_size_spin.setEnabled(idle)
+        self.trim_spin.setEnabled(idle)
+        self.close_end_spin.setEnabled(idle)
+        self.wall_spin.setEnabled(idle)
+        self.wall_dir_combo.setEnabled(idle)
+        self.smooth_edge_check.setEnabled(idle)
 
     def _run_bg(self, fn, on_done, label: str):
         if self._busy:
@@ -498,9 +600,9 @@ class MainWindow(QMainWindow):
 
         holes = str(len(d.holes))
         if d.holes:
-            shown = ", ".join(str(h) for h in d.holes[:4])
+            shown = ", ".join(f"{h:.1f}" for h in d.hole_diameters[:4])
             more = "…" if len(d.holes) > 4 else ""
-            holes += f" ({shown}{more} edges)"
+            holes += f" ({shown}{more} mm)"
         if d.print_ready:
             banner = (
                 "<div style='background:#e8f5e9;color:#1b5e20;padding:4px 8px;"
@@ -579,9 +681,10 @@ class MainWindow(QMainWindow):
             return
         self.push_undo()
         mesh = self.mesh
+        limit = float(self.hole_size_spin.value())
 
         def work():
-            return core.repair(mesh, core.RepairParams())
+            return core.repair(mesh, core.RepairParams(max_hole_diameter=limit))
 
         def done(result):
             fixed, report = result
@@ -606,8 +709,7 @@ class MainWindow(QMainWindow):
                 answer = QMessageBox.question(
                     self,
                     "meshfix",
-                    f"Large holes remaining: {report.holes_left} "
-                    "(usually openings of the part).\n"
+                    f"Holes larger than {limit:g} mm left open: {report.holes_left}.\n"
                     "Close them with surface reconstruction (Poisson)?",
                     QMessageBox.Yes | QMessageBox.No,
                     QMessageBox.Yes,
@@ -699,11 +801,60 @@ class MainWindow(QMainWindow):
             return
         mask = self.selected.copy()
         mesh = self.mesh
+        trim = float(self.trim_spin.value())
+        smooth = self.smooth_edge_check.isChecked()
         self.push_undo()
         self._run_bg(
-            lambda: core.fill_holes(mesh, face_mask=mask),
+            lambda: core.fill_holes(
+                mesh, face_mask=mask, trim_mm=trim, smooth_edge=smooth
+            ),
             self._apply_fill,
             "Filling holes",
+        )
+
+    def sel_close_end(self):
+        if self.mesh is None or self.selected is None or not self.selected.any():
+            return
+        mask = self.selected.copy()
+        mesh = self.mesh
+        length = float(self.close_end_spin.value())
+        smooth = self.smooth_edge_check.isChecked()
+        self.push_undo()
+        self._run_bg(
+            lambda: core.close_end(
+                mesh, face_mask=mask, length=length, smooth_edge=smooth
+            ),
+            lambda res: self._apply_close_end(res, length),
+            "Closing end",
+        )
+
+    def _apply_close_end(self, result, length: float):
+        mesh, count = result
+        if count == 0:
+            if self.undo_stack:
+                self.undo_stack.pop()
+            self.log("No open boundary found in the selected area")
+            self._update_buttons()
+            return
+        self._apply_result(mesh, f"Closed ends: {count} (extended {length:g} mm)")
+
+    def sel_make_wall(self):
+        if self.mesh is None or self.selected is None or not self.selected.any():
+            return
+        mask = self.selected.copy()
+        mesh = self.mesh
+        thickness = float(self.wall_spin.value())
+        direction = self.wall_dir_combo.currentData()
+        self.push_undo()
+        self._run_bg(
+            lambda: core.make_wall(
+                mesh, mask, thickness=thickness, direction=direction
+            ),
+            lambda res: self._apply_result(
+                res,
+                f"Wall: {thickness:g} mm {direction} ({int(mask.sum())} faces)",
+            ),
+            "Making wall",
         )
 
     def sel_smooth(self):
