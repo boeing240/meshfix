@@ -257,12 +257,55 @@ def _compact(vertices: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.nd
     return vertices[used].copy(), remap[faces].astype(np.int32)
 
 
-def keep_largest_component(mesh: Mesh) -> Mesh:
+def remove_loose_parts(mesh: Mesh) -> tuple[Mesh, int, int]:
+    """Keep only the largest connected shell, dropping every detached part.
+
+    Returns (mesh, removed_shells, removed_faces).
+    """
     comp, sizes = components(mesh.faces, len(mesh.vertices))
     if len(sizes) <= 1:
-        return mesh.copy()
-    v, f = _compact(mesh.vertices, mesh.faces[comp == 0])
-    return Mesh(v, f, mesh.source)
+        return mesh.copy(), 0, 0
+    keep = comp == 0
+    removed_faces = int((~keep).sum())
+    v, f = _compact(mesh.vertices, mesh.faces[keep])
+    return Mesh(v, f, mesh.source), int(len(sizes) - 1), removed_faces
+
+
+def keep_largest_component(mesh: Mesh) -> Mesh:
+    return remove_loose_parts(mesh)[0]
+
+
+def front_facing(
+    mesh: Mesh,
+    face_mask: np.ndarray | None = None,
+    eye: np.ndarray | None = None,
+    view_dir: np.ndarray | None = None,
+) -> np.ndarray:
+    """Mask of faces whose normals point toward the viewer.
+
+    Pass `eye` (camera position) for a perspective view or `view_dir`
+    (direction the camera looks) for a parallel projection. When `face_mask`
+    is given, only faces already in it can be selected.
+    """
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    mask = (
+        np.ones(len(faces), dtype=bool)
+        if face_mask is None
+        else np.asarray(face_mask, dtype=bool).copy()
+    )
+    if not mask.any():
+        return mask
+    if eye is None and view_dir is None:
+        raise ValueError("Either eye or view_dir is required")
+    unit, _ = _face_normals(mesh.vertices, faces)
+    if eye is not None:
+        centers = mesh.vertices[faces].mean(axis=1)
+        vec = np.asarray(eye, dtype=np.float64) - centers
+        dots = np.einsum("ij,ij->i", unit, vec)
+    else:
+        dots = unit @ (-np.asarray(view_dir, dtype=np.float64))
+    mask &= dots > 0.0
+    return mask
 
 
 def orient_outward(mesh: Mesh) -> Mesh:

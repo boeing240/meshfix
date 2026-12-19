@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -73,6 +74,7 @@ class MainWindow(QMainWindow):
         self.brush_px = 28
         self._centers: np.ndarray | None = None
         self._tree: cKDTree | None = None
+        self._normals: np.ndarray | None = None
         self._picking = False
         self._rect_start: tuple[float, float] | None = None
         self._orbiting = False
@@ -113,6 +115,12 @@ class MainWindow(QMainWindow):
             "QPushButton:checked:hover { background-color: #1e88e5; }"
             "QPushButton:checked:disabled, QPushButton:pressed:disabled {"
             " background-color: #9e9e9e; color: #eeeeee; }"
+            "QCheckBox::indicator { width: 14px; height: 14px;"
+            " border: 1px solid #6b7785; border-radius: 3px; background: #2b2b2b; }"
+            "QCheckBox::indicator:checked { background: #1976d2;"
+            " border-color: #0d47a1; }"
+            "QCheckBox::indicator:disabled { border-color: #555555;"
+            " background: #333333; }"
         )
         central = QWidget()
         root = QHBoxLayout(central)
@@ -143,6 +151,9 @@ class MainWindow(QMainWindow):
         self.file_label.setWordWrap(True)
         layout.addWidget(self.file_label)
 
+        repair_group = QGroupBox("Repair whole model")
+        repair_layout = QVBoxLayout(repair_group)
+        repair_layout.setSpacing(6)
         self.repair_btn = QPushButton("REPAIR")
         self.repair_btn.setMinimumHeight(48)
         self.repair_btn.setStyleSheet(
@@ -153,7 +164,7 @@ class MainWindow(QMainWindow):
             "QPushButton:disabled { background: #9e9e9e; }"
         )
         self.repair_btn.clicked.connect(self.do_repair)
-        layout.addWidget(self.repair_btn)
+        repair_layout.addWidget(self.repair_btn)
 
         hole_row = QHBoxLayout()
         hole_row.addWidget(QLabel("Fill holes up to:"))
@@ -168,7 +179,16 @@ class MainWindow(QMainWindow):
             "and left open by REPAIR"
         )
         hole_row.addWidget(self.hole_size_spin, 1)
-        layout.addLayout(hole_row)
+        repair_layout.addLayout(hole_row)
+
+        repair_hint = QLabel(
+            "Removes debris, fills holes up to this size, smooths and simplifies. "
+            "Larger holes stay open."
+        )
+        repair_hint.setWordWrap(True)
+        repair_hint.setStyleSheet("color: #888; font-size: 11px;")
+        repair_layout.addWidget(repair_hint)
+        layout.addWidget(repair_group)
 
         self.busy_frame = QFrame()
         busy_layout = QVBoxLayout(self.busy_frame)
@@ -198,8 +218,9 @@ class MainWindow(QMainWindow):
         )
         layout.addWidget(self.status_label)
 
-        sel_group = QGroupBox("Selection")
+        sel_group = QGroupBox("Select faces")
         sel_layout = QVBoxLayout(sel_group)
+        sel_layout.setSpacing(6)
         tools_row = QHBoxLayout()
         self.tool_buttons: dict[str, QPushButton] = {}
         for key, text in (("brush", "Brush"), ("rect", "Box"), ("hole", "Hole")):
@@ -219,29 +240,42 @@ class MainWindow(QMainWindow):
             self.tool_buttons[key] = btn
         sel_layout.addLayout(tools_row)
 
+        self.front_only_check = QCheckBox("Front side only")
+        self.front_only_check.setChecked(True)
+        self.front_only_check.setToolTip(
+            "Select only the side facing the camera; the far side of the model is ignored"
+        )
+        sel_layout.addWidget(self.front_only_check)
+
+        info_row = QHBoxLayout()
         self.sel_info = QLabel("Nothing selected")
         self.sel_info.setStyleSheet("color: #aaaaaa;")
-        sel_layout.addWidget(self.sel_info)
+        info_row.addWidget(self.sel_info, 1)
+        self.clear_sel_btn = QPushButton("Clear")
+        self.clear_sel_btn.clicked.connect(self.sel_clear)
+        self.invert_sel_btn = QPushButton("Invert")
+        self.invert_sel_btn.clicked.connect(self.sel_invert)
+        info_row.addWidget(self.clear_sel_btn)
+        info_row.addWidget(self.invert_sel_btn)
+        sel_layout.addLayout(info_row)
+        layout.addWidget(sel_group)
 
-        actions_row = QHBoxLayout()
-        self.fill_btn = QPushButton("Fill Hole")
-        self.fill_btn.clicked.connect(self.sel_fill)
-        self.sel_smooth_btn = QPushButton("Smooth")
-        self.sel_smooth_btn.clicked.connect(self.sel_smooth)
-        self.delete_btn = QPushButton("Delete")
-        self.delete_btn.clicked.connect(self.sel_delete)
-        actions_row.addWidget(self.fill_btn)
-        actions_row.addWidget(self.sel_smooth_btn)
-        actions_row.addWidget(self.delete_btn)
-        sel_layout.addLayout(actions_row)
+        tabs = QTabWidget()
+        tabs.setDocumentMode(True)
+        self.tools_tabs = tabs
 
-        fill_opts_row = QHBoxLayout()
+        holes_tab = QWidget()
+        holes_layout = QVBoxLayout(holes_tab)
+        holes_layout.setContentsMargins(8, 8, 8, 8)
+        holes_layout.setSpacing(6)
+        holes_layout.addWidget(self._section_label("Fill the selected hole"))
         self.smooth_edge_check = QCheckBox("Smooth edge")
         self.smooth_edge_check.setToolTip(
             "Even out a ragged edge before filling or closing it"
         )
-        fill_opts_row.addWidget(self.smooth_edge_check)
-        fill_opts_row.addWidget(QLabel("Trim rim:"))
+        holes_layout.addWidget(self.smooth_edge_check)
+        trim_row = QHBoxLayout()
+        trim_row.addWidget(QLabel("Trim rim:"))
         self.trim_spin = QDoubleSpinBox()
         self.trim_spin.setRange(0.0, 100.0)
         self.trim_spin.setDecimals(1)
@@ -252,16 +286,16 @@ class MainWindow(QMainWindow):
             "Cut a band around the hole before filling (0 = off): "
             "removes ragged vertices at different heights"
         )
-        fill_opts_row.addWidget(self.trim_spin, 1)
-        sel_layout.addLayout(fill_opts_row)
-
-        self.sel_poisson_btn = QPushButton("Reconstruct (Poisson)")
-        self.sel_poisson_btn.setToolTip(
-            "Rebuild the surface from the mesh — closes large holes"
+        trim_row.addWidget(self.trim_spin, 1)
+        holes_layout.addLayout(trim_row)
+        self.fill_btn = QPushButton("Fill Hole")
+        self.fill_btn.setToolTip(
+            "Fill the hole touched by the selection flush with the surface"
         )
-        self.sel_poisson_btn.clicked.connect(self.do_poisson)
-        sel_layout.addWidget(self.sel_poisson_btn)
+        self.fill_btn.clicked.connect(self.sel_fill)
+        holes_layout.addWidget(self.fill_btn)
 
+        holes_layout.addWidget(self._section_label("Extend and close an open end"))
         end_row = QHBoxLayout()
         end_row.addWidget(QLabel("End length:"))
         self.close_end_spin = QDoubleSpinBox()
@@ -282,10 +316,25 @@ class MainWindow(QMainWindow):
         )
         self.close_end_btn.clicked.connect(self.sel_close_end)
         end_row.addWidget(self.close_end_btn)
-        sel_layout.addLayout(end_row)
+        holes_layout.addLayout(end_row)
 
+        holes_layout.addWidget(self._section_label("Large holes / rebuild surface"))
+        self.poisson_btn = QPushButton("Reconstruct Surface (Poisson)")
+        self.poisson_btn.setToolTip(
+            "Rebuild the surface from the mesh — closes large holes and bad scans"
+        )
+        self.poisson_btn.clicked.connect(self.do_poisson)
+        holes_layout.addWidget(self.poisson_btn)
+        holes_layout.addStretch(1)
+        tabs.addTab(holes_tab, "Holes")
+
+        wall_tab = QWidget()
+        wall_layout = QVBoxLayout(wall_tab)
+        wall_layout.setContentsMargins(8, 8, 8, 8)
+        wall_layout.setSpacing(6)
+        wall_layout.addWidget(self._section_label("Wall from the selected faces"))
         wall_row = QHBoxLayout()
-        wall_row.addWidget(QLabel("Wall:"))
+        wall_row.addWidget(QLabel("Thickness:"))
         self.wall_spin = QDoubleSpinBox()
         self.wall_spin.setRange(0.1, 1000.0)
         self.wall_spin.setDecimals(1)
@@ -302,44 +351,70 @@ class MainWindow(QMainWindow):
             "Direction the wall grows from the selected faces"
         )
         wall_row.addWidget(self.wall_dir_combo, 1)
+        wall_layout.addLayout(wall_row)
         self.wall_btn = QPushButton("Make Wall")
         self.wall_btn.setToolTip(
             "Turn the selected faces into a closed wall of the chosen thickness"
         )
         self.wall_btn.clicked.connect(self.sel_make_wall)
-        wall_row.addWidget(self.wall_btn)
-        sel_layout.addLayout(wall_row)
+        wall_layout.addWidget(self.wall_btn)
+        wall_hint = QLabel(
+            "Outward, Inward or Both sets which way the wall grows from the selected faces."
+        )
+        wall_hint.setWordWrap(True)
+        wall_hint.setStyleSheet("color: #888; font-size: 11px;")
+        wall_layout.addWidget(wall_hint)
+        wall_layout.addStretch(1)
+        tabs.addTab(wall_tab, "Wall")
 
-        sel_tools_row = QHBoxLayout()
-        self.clear_sel_btn = QPushButton("Clear")
-        self.clear_sel_btn.clicked.connect(self.sel_clear)
-        self.invert_sel_btn = QPushButton("Invert")
-        self.invert_sel_btn.clicked.connect(self.sel_invert)
-        sel_tools_row.addWidget(self.clear_sel_btn)
-        sel_tools_row.addWidget(self.invert_sel_btn)
-        sel_layout.addLayout(sel_tools_row)
-        layout.addWidget(sel_group)
+        clean_tab = QWidget()
+        clean_layout = QVBoxLayout(clean_tab)
+        clean_layout.setContentsMargins(8, 8, 8, 8)
+        clean_layout.setSpacing(6)
+        clean_layout.addWidget(self._section_label("Selected faces"))
+        self.delete_btn = QPushButton("Delete Selected Faces")
+        self.delete_btn.setToolTip("Delete the selected faces")
+        self.delete_btn.clicked.connect(self.sel_delete)
+        clean_layout.addWidget(self.delete_btn)
+        clean_layout.addWidget(self._section_label("Detached parts"))
+        self.remove_loose_btn = QPushButton("Remove Loose Parts")
+        self.remove_loose_btn.setToolTip(
+            "Keep only the largest connected shell and remove every detached fragment"
+        )
+        self.remove_loose_btn.clicked.connect(self.do_remove_loose_parts)
+        clean_layout.addWidget(self.remove_loose_btn)
+        loose_hint = QLabel(
+            "Removes all floating shells except the largest one. Undo restores them."
+        )
+        loose_hint.setWordWrap(True)
+        loose_hint.setStyleSheet("color: #888; font-size: 11px;")
+        clean_layout.addWidget(loose_hint)
+        clean_layout.addStretch(1)
+        tabs.addTab(clean_tab, "Clean")
 
-        adv = QGroupBox("Advanced")
-        adv.setCheckable(True)
-        adv.setChecked(False)
-        adv_layout = QVBoxLayout(adv)
-        adv_content = QWidget()
-        content = QVBoxLayout(adv_content)
-        content.setContentsMargins(0, 0, 0, 0)
-
+        opt_tab = QWidget()
+        opt_layout = QVBoxLayout(opt_tab)
+        opt_layout.setContentsMargins(8, 8, 8, 8)
+        opt_layout.setSpacing(6)
+        opt_layout.addWidget(self._section_label("Smooth"))
         smooth_row = QHBoxLayout()
-        smooth_row.addWidget(QLabel("Smoothing:"))
+        smooth_row.addWidget(QLabel("Strength:"))
         self.smooth_combo = QComboBox()
         for label, steps in SMOOTH_PRESETS:
             self.smooth_combo.addItem(label, steps)
         self.smooth_combo.setCurrentIndex(1)
         smooth_row.addWidget(self.smooth_combo, 1)
-        self.smooth_btn = QPushButton("Apply")
+        self.smooth_btn = QPushButton("Smooth Model")
+        self.smooth_btn.setToolTip("Smooth the whole model")
         self.smooth_btn.clicked.connect(self.do_smooth)
         smooth_row.addWidget(self.smooth_btn)
-        content.addLayout(smooth_row)
+        opt_layout.addLayout(smooth_row)
+        self.sel_smooth_btn = QPushButton("Smooth Selected")
+        self.sel_smooth_btn.setToolTip("Smooth only the selected faces")
+        self.sel_smooth_btn.clicked.connect(self.sel_smooth)
+        opt_layout.addWidget(self.sel_smooth_btn)
 
+        opt_layout.addWidget(self._section_label("Simplify"))
         dec_row = QHBoxLayout()
         dec_row.addWidget(QLabel("Simplify to:"))
         self.decimate_spin = QSpinBox()
@@ -352,28 +427,21 @@ class MainWindow(QMainWindow):
         self.decimate_btn = QPushButton("Simplify")
         self.decimate_btn.clicked.connect(self.do_decimate)
         dec_row.addWidget(self.decimate_btn)
-        content.addLayout(dec_row)
-
+        opt_layout.addLayout(dec_row)
         self.decimate_preview = QLabel("")
         self.decimate_preview.setStyleSheet("color: #aaaaaa; font-size: 11px;")
-        content.addWidget(self.decimate_preview)
+        opt_layout.addWidget(self.decimate_preview)
 
-        self.poisson_btn = QPushButton("Reconstruct Surface (Poisson)")
-        self.poisson_btn.clicked.connect(self.do_poisson)
-        content.addWidget(self.poisson_btn)
-
+        opt_layout.addWidget(self._section_label("Placement & view"))
         self.place_btn = QPushButton("Place on Bed (center XY, bottom Z = 0)")
         self.place_btn.clicked.connect(self.do_place)
-        content.addWidget(self.place_btn)
-
+        opt_layout.addWidget(self.place_btn)
         self.edges_check = QCheckBox("Show edges")
         self.edges_check.toggled.connect(lambda _: self.render_mesh(False))
-        content.addWidget(self.edges_check)
-
-        adv_layout.addWidget(adv_content)
-        adv_content.setVisible(False)
-        adv.toggled.connect(adv_content.setVisible)
-        layout.addWidget(adv)
+        opt_layout.addWidget(self.edges_check)
+        opt_layout.addStretch(1)
+        tabs.addTab(opt_tab, "Optimize")
+        layout.addWidget(tabs)
 
         history_row = QHBoxLayout()
         self.undo_btn = QPushButton("Undo")
@@ -419,6 +487,11 @@ class MainWindow(QMainWindow):
         root.addWidget(self.plotter, 1)
         self.setCentralWidget(central)
 
+    def _section_label(self, text: str) -> QLabel:
+        label = QLabel(text)
+        label.setStyleSheet("color: #888; font-size: 11px; font-weight: 600;")
+        return label
+
     def _build_plotter(self):
         self.plotter.set_background("#eef2f5")
         self.plotter.add_axes()
@@ -454,7 +527,7 @@ class MainWindow(QMainWindow):
             self.place_btn,
             self.save_btn,
             self.reset_btn,
-            self.sel_poisson_btn,
+            self.remove_loose_btn,
         ):
             btn.setEnabled(idle)
         for btn in self.tool_buttons.values():
@@ -480,6 +553,7 @@ class MainWindow(QMainWindow):
         self.wall_spin.setEnabled(idle)
         self.wall_dir_combo.setEnabled(idle)
         self.smooth_edge_check.setEnabled(idle)
+        self.front_only_check.setEnabled(idle)
 
     def _run_bg(self, fn, on_done, label: str):
         if self._busy:
@@ -579,6 +653,7 @@ class MainWindow(QMainWindow):
             self.plotter.reset_camera()
         self._tree = None
         self._centers = None
+        self._normals = None
         self.selected = np.zeros(len(m.faces), dtype=bool)
         self.sel_info.setText("Nothing selected")
         self.plotter.render()
@@ -786,6 +861,32 @@ class MainWindow(QMainWindow):
         self.plotter.reset_camera()
         self.plotter.render()
 
+    def do_remove_loose_parts(self):
+        if self.mesh is None or self._busy:
+            return
+        self.push_undo()
+        mesh = self.mesh
+
+        def work():
+            return core.remove_loose_parts(mesh)
+
+        def done(result):
+            fixed, shells, faces = result
+            if shells == 0:
+                if self.undo_stack:
+                    self.undo_stack.pop()
+                self.log("No loose parts found")
+                self._update_buttons()
+                return
+            self._apply_result(
+                fixed,
+                f"Removed loose parts: {shells} shells ({faces:,} triangles)".replace(
+                    ",", " "
+                ),
+            )
+
+        self._run_bg(work, done, "Removing loose parts")
+
     def _apply_fill(self, result):
         mesh, count = result
         if count == 0:
@@ -966,6 +1067,24 @@ class MainWindow(QMainWindow):
             f = self.mesh.faces
             self._centers = (v[f[:, 0]] + v[f[:, 1]] + v[f[:, 2]]) / 3.0
             self._tree = cKDTree(self._centers)
+            tri = v[f]
+            cross = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+            lengths = np.linalg.norm(cross, axis=1, keepdims=True)
+            self._normals = np.divide(cross, np.where(lengths > 0, lengths, 1.0))
+
+    def _camera_view(self) -> tuple[bool, np.ndarray]:
+        cam = self.plotter.renderer.GetActiveCamera()
+        if cam.GetParallelProjection():
+            return True, np.array(cam.GetDirectionOfProjection(), dtype=float)
+        return False, np.array(cam.GetPosition(), dtype=float)
+
+    def _front_mask(self, mask: np.ndarray) -> np.ndarray:
+        if not self.front_only_check.isChecked():
+            return mask
+        parallel, vec = self._camera_view()
+        if parallel:
+            return core.front_facing(self.mesh, mask, view_dir=vec)
+        return core.front_facing(self.mesh, mask, eye=vec)
 
     def _pick(self, x: float, y: float):
         picker = vtkCellPicker()
@@ -1065,12 +1184,25 @@ class MainWindow(QMainWindow):
         if cell is None:
             return
         self._ensure_tree()
-        idx = self._tree.query_ball_point(pos, self._brush_world_radius())
-        if not idx:
+        idx = np.asarray(
+            self._tree.query_ball_point(pos, self._brush_world_radius()), dtype=np.int64
+        )
+        if not len(idx):
             return
+        if self.front_only_check.isChecked():
+            parallel, vec = self._camera_view()
+            if parallel:
+                dots = self._normals[idx] @ (-vec)
+            else:
+                dots = np.einsum(
+                    "ij,ij->i", self._normals[idx], vec - self._centers[idx]
+                )
+            idx = idx[dots > 0.0]
+            if not len(idx):
+                return
         if self.selected is None:
             self.selected = np.zeros(len(self.mesh.faces), dtype=bool)
-        self.selected[np.asarray(idx, dtype=np.int64)] = True
+        self.selected[idx] = True
         self._update_selection()
 
     def _select_rect(self, x0: float, y0: float, x1: float, y1: float):
@@ -1090,7 +1222,7 @@ class MainWindow(QMainWindow):
         xd = (points[:, 0] / safe * 0.5 + 0.5) * width
         yd = (points[:, 1] / safe * 0.5 + 0.5) * height
         mask = (w > 0) & (xd >= x0) & (xd <= x1) & (yd >= y0) & (yd <= y1)
-        self.selected = mask
+        self.selected = self._front_mask(mask)
         self._update_selection()
 
     def _pick_hole(self, x: int, y: int):

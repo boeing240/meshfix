@@ -36,8 +36,9 @@
   тоннеля (раньше на меше с несколькими дырами всегда возвращал None).
   На реальном скане 296k: repair ~11 с, закрыто 82 дыры ≤3 мм, осталось 34
   (2 реальных отверстия 54 и 42 мм + 29 дефектов 3–12 мм + 3 мелких).
-- Тесты `tests/test_core.py`: 19 тестов (порог, smooth_boundary, trim, close_end,
-  make_wall outward/inward/both, реальный STL), все проходят.
+- Тесты `tests/test_core.py`: 21 тест (порог, smooth_boundary, trim, close_end,
+  make_wall outward/inward/both, remove_loose_parts, front_facing, реальный STL),
+  все проходят.
 - UI `src/meshfix/ui.py` (интерфейс на английском, без сленга/транслита): окно
   PySide6 + `pyvistaqt.QtInteractor`, открытие кнопкой/drag&drop/аргументом
   командной строки, панель диагностики, кнопка «REPAIR» (в фоновом QThread,
@@ -54,6 +55,18 @@
   :pressed). Проверено UI-сценарием: цвет Brush (25,118,210), pressed (67,132,201),
   repair с порогом 3 мм, trim+smooth+fill → watertight, close_end z=12,
   make_wall → watertight 36 мм³.
+- UI 2026-12-19 (переработка инструментов): REPAIR с настройкой «Fill holes up
+  to» вынесен в отдельный блок **Repair whole model**; выделение — в блоке
+  **Select faces** (Brush / Box / Hole, галочка **Front side only**, по умолчанию
+  вкл., Clear/Invert); действия разложены по вкладкам **Holes** (Fill Hole +
+  Smooth edge/Trim rim, Close End + End length, Poisson), **Wall** (толщина,
+  Outward/Inward/Both, Make Wall), **Clean** (Delete Selected Faces, Remove Loose
+  Parts), **Optimize** (Smooth Model / Smooth Selected, Simplify, Place on Bed,
+  Show edges). Ядро: `front_facing(mesh, face_mask, eye=..., view_dir=...)`,
+  `remove_loose_parts(mesh)` → (mesh, shells, faces). Проверено UI-сценарием:
+  Box с Front side only выбирает 10 граней (обращённые к камере), без фильтра
+  все 36; Brush не берёт заднюю сторону; Remove Loose Parts убрал 2 оболочки
+  (24 треуг.) → 1 оболочка.
 - Операции не блокируют окно: все тяжёлые шаги в QThread, диагностика тоже
   считается в фоне (раньше `diagnose` 0,87 с висел в главном потоке), пока идёт
   работа — спиннер + надпись («Repairing model…», «Analyzing model…») +
@@ -77,8 +90,10 @@
 
 ## Следующий шаг
 
-- Проверить обновлённый `meshfix.exe` на реальном скане и на машине без Python;
-  при необходимости — иконка exe и подпись. Интерфейс пока на английском.
+- Проверить обновлённый `meshfix.exe` (Repair whole model, Front side only,
+  Remove Loose Parts, вкладки Holes/Wall/Clean/Optimize) на реальном скане
+  и на машине без Python; при необходимости — иконка exe и подпись.
+  Интерфейс пока на английском.
 - Возможные улучшения: ускорить Poisson (depth 7?) и/или авто-упрощение после
   Poisson, качество капсуляции крупных отверстий.
 
@@ -162,7 +177,15 @@
   идущая в фоне диагностика блокирует запуск Poisson).
 - Спиннер в UI — QLabel с кадрами `◐◓◑◒` по QTimer 120 мс + QProgressBar
   `setRange(0, 0)`; окно при этом остаётся отзывчивым (камеру можно вращать).
-- Упаковано в exe: `dist/meshfix.exe` — PyInstaller 6.22.3, onefile, windowed
+- **Front side only** — фильтр по нормалям граней относительно камеры
+  (`front_facing`), а не по z-буферу/окклюзии: скрытые за передней поверхностью
+  грани, чья нормаль смотрит в камеру (дальняя стенка полой детали), могут
+  остаться в выделении; для обычных сканов этого достаточно. Для параллельной
+  проекции — `view_dir`, для перспективы — `eye`.
+- **Чекбоксы в тёмной теме**: Fusion рисовал снятый `QCheckBox` синим квадратом
+  (не отличить от включённого); в QSS окна заданы `QCheckBox::indicator`
+  (снят — тёмный с рамкой, включён — синий #1976d2).
+- **Упаковано в exe:** `dist/meshfix.exe` — PyInstaller 6.22.3, onefile, windowed
   (без консоли), splash `packaging/splash.png`, ~217 МБ, окно через ~9,5 с
   (распаковка onefile). Спека `meshfix.spec`, entry `packaging/entry.py`.
   Проверено в exe: запуск с STL в аргументе, REPAIR (+ диалог оболочек), Poisson,
