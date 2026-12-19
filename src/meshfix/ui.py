@@ -383,7 +383,9 @@ class MainWindow(QMainWindow):
 
     def _finish_bg(self, result, on_done, error):
         QApplication.restoreOverrideCursor()
-        self._worker = None
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            worker.wait(2000)
         self._busy = False
         if error is not None:
             self.log(f"Ошибка: {error}")
@@ -553,6 +555,17 @@ class MainWindow(QMainWindow):
                     fixed = core.keep_largest_component(fixed)
                     self.log("  • Оставлена только самая большая оболочка")
             self.set_mesh(fixed)
+            if report.holes_left > 0:
+                answer = QMessageBox.question(
+                    self,
+                    "meshfix",
+                    f"Осталось крупных дыр: {report.holes_left} (обычно это отверстия детали).\n"
+                    "Закрыть их реконструкцией поверхности (Poisson)?",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.Yes,
+                )
+                if answer == QMessageBox.Yes:
+                    self.do_poisson()
 
         self._run_bg(work, done, "Починка модели")
 

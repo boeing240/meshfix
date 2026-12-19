@@ -327,12 +327,33 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
     ms.set_selection_none()
     work = _from_ms(ms, mesh.source)
     holes_after = boundary_loops(work.faces, len(work.vertices))
+    closed_ms = max(0, len(holes_before) - len(holes_after))
+    if closed_ms:
+        steps.append(f"Зашито дыр: {closed_ms}")
+    if any(len(loop) <= params.max_hole_edges for loop in holes_after):
+        ms = _to_ms(work)
+        ms.meshing_close_holes(
+            maxholesize=int(params.max_hole_edges),
+            selected=False,
+            newfaceselected=False,
+            selfintersection=False,
+        )
+        ms.set_selection_none()
+        work = _from_ms(ms, mesh.source)
+        holes_now = boundary_loops(work.faces, len(work.vertices))
+        own_closed = max(0, len(holes_after) - len(holes_now))
+        if own_closed:
+            steps.append(f"Зашито мелких дыр дополнительно: {own_closed}")
+            holes_after = holes_now
     report.holes_closed = max(0, len(holes_before) - len(holes_after))
     report.holes_left = len(holes_after)
-    if report.holes_closed:
-        steps.append(f"Зашито дыр: {report.holes_closed}")
     if report.holes_left:
-        steps.append(f"Осталось крупных дыр: {report.holes_left}")
+        sizes = sorted((len(loop) for loop in holes_after), reverse=True)
+        shown = ", ".join(str(s) for s in sizes[:5])
+        steps.append(
+            f"Осталось крупных дыр: {report.holes_left} ({shown} рёбер) — "
+            "выделите дыру и зашейте или нажмите «Реконструировать»"
+        )
 
     if params.smooth_iterations > 0:
         ms = _to_ms(work)
@@ -453,53 +474,61 @@ def _ear_clip(points2d: np.ndarray) -> list[tuple[int, int, int]]:
     n = len(points2d)
     if n < 3:
         return []
+    pts = np.asarray(points2d, dtype=np.float64)
     area = 0.5 * np.sum(
-        points2d[:, 0] * np.roll(points2d[:, 1], -1)
-        - np.roll(points2d[:, 0], -1) * points2d[:, 1]
+        pts[:, 0] * np.roll(pts[:, 1], -1) - np.roll(pts[:, 0], -1) * pts[:, 1]
     )
-    idx = list(range(n))
+    rem = np.arange(n, dtype=np.int64)
     if area < 0:
-        idx.reverse()
+        rem = rem[::-1].copy()
     triangles: list[tuple[int, int, int]] = []
     guard = 0
-    while len(idx) > 3 and guard < n * n:
+    while len(rem) > 3 and guard < n * n:
         guard += 1
-        found = False
-        m = len(idx)
-        for k in range(m):
-            i0, i1, i2 = idx[(k - 1) % m], idx[k], idx[(k + 1) % m]
-            a, b, c = points2d[i0], points2d[i1], points2d[i2]
-            cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-            if cross <= 1e-14:
-                continue
-            inside = False
-            for j in idx:
-                if j in (i0, i1, i2):
-                    continue
-                p = points2d[j]
-                d1 = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
-                d2 = (c[0] - b[0]) * (p[1] - b[1]) - (c[1] - b[1]) * (p[0] - b[0])
-                d3 = (a[0] - c[0]) * (p[1] - c[1]) - (a[1] - c[1]) * (p[0] - c[0])
-                if d1 >= 0 and d2 >= 0 and d3 >= 0:
-                    inside = True
-                    break
-            if inside:
-                continue
-            triangles.append((i0, i1, i2))
-            idx.pop(k)
-            found = True
+        m = len(rem)
+        p = pts[rem]
+        prev = np.roll(p, 1, axis=0)
+        nxt = np.roll(p, -1, axis=0)
+        cross = (p[:, 0] - prev[:, 0]) * (nxt[:, 1] - prev[:, 1]) - (
+            p[:, 1] - prev[:, 1]
+        ) * (nxt[:, 0] - prev[:, 0])
+        found = -1
+        for k in np.flatnonzero(cross > 1e-14):
+            a, b, c = prev[k], p[k], nxt[k]
+            d1 = (b[0] - a[0]) * (p[:, 1] - a[1]) - (b[1] - a[1]) * (p[:, 0] - a[0])
+            d2 = (c[0] - b[0]) * (p[:, 1] - b[1]) - (c[1] - b[1]) * (p[:, 0] - b[0])
+            d3 = (a[0] - c[0]) * (p[:, 1] - c[1]) - (a[1] - c[1]) * (p[:, 0] - c[0])
+            inside = (d1 > 0) & (d2 > 0) & (d3 > 0)
+            inside[k] = False
+            inside[k - 1] = False
+            inside[(k + 1) % m] = False
+            if not inside.any():
+                found = int(k)
+                break
+        if found < 0:
             break
-        if not found:
-            break
-    if len(idx) == 3:
-        triangles.append((idx[0], idx[1], idx[2]))
-    elif len(idx) > 3:
-        for k in range(1, len(idx) - 1):
-            triangles.append((idx[0], idx[k], idx[k + 1]))
+        triangles.append((int(rem[found - 1]), int(rem[found]), int(rem[(found + 1) % m])))
+        rem = np.delete(rem, found)
+    if len(rem) == 3:
+        triangles.append((int(rem[0]), int(rem[1]), int(rem[2])))
+    elif len(rem) > 3:
+        for k in range(1, len(rem) - 1):
+            triangles.append((int(rem[0]), int(rem[k]), int(rem[k + 1])))
     return triangles
 
 
-def _fill_loop(vertices: np.ndarray, faces: np.ndarray, loop: list[int]) -> tuple[np.ndarray, np.ndarray, int]:
+def _boundary_directed_edges(faces: np.ndarray, n_vertices: int) -> set[tuple[int, int]]:
+    u, v, und_inv, und_counts, _, _ = _unique_edges(faces, n_vertices)
+    boundary_mask = und_counts[und_inv] == 1
+    return set(zip(u[boundary_mask].tolist(), v[boundary_mask].tolist()))
+
+
+def _fill_loop(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    loop: list[int],
+    directed_boundary: set[tuple[int, int]] | None = None,
+) -> tuple[np.ndarray, np.ndarray, int]:
     pts = vertices[loop]
     center = pts.mean(axis=0)
     _, _, vt = np.linalg.svd(pts - center, full_matrices=False)
@@ -509,16 +538,23 @@ def _fill_loop(vertices: np.ndarray, faces: np.ndarray, loop: list[int]) -> tupl
     if not tris:
         return vertices, faces, 0
 
-    directed_boundary = set()
-    u, v, und_inv, und_counts, _, _ = _unique_edges(faces, len(vertices))
-    boundary_mask = und_counts[und_inv] == 1
-    for a, b in zip(u[boundary_mask].tolist(), v[boundary_mask].tolist()):
-        directed_boundary.add((a, b))
+    if directed_boundary is None:
+        directed_boundary = _boundary_directed_edges(faces, len(vertices))
 
+    same = 0
+    opposite = 0
+    for i0, i1, i2 in tris:
+        a, b, c = loop[i0], loop[i1], loop[i2]
+        for edge in ((a, b), (b, c), (c, a)):
+            if edge in directed_boundary:
+                same += 1
+            elif (edge[1], edge[0]) in directed_boundary:
+                opposite += 1
+    flip = same > opposite
     new_faces = []
     for i0, i1, i2 in tris:
         a, b, c = loop[i0], loop[i1], loop[i2]
-        if (a, b) in directed_boundary or (b, c) in directed_boundary or (c, a) in directed_boundary:
+        if flip:
             b, c = c, b
         new_faces.append([a, b, c])
     faces_out = np.vstack([faces, np.asarray(new_faces, dtype=np.int64)])
@@ -533,13 +569,14 @@ def fill_holes(mesh: Mesh, max_edges: int | None = None, face_mask: np.ndarray |
         loops = [lp for lp in loops if any(v in selected_vertices for v in lp)]
     vertices = mesh.vertices.copy()
     faces = mesh.faces.astype(np.int64).copy()
+    directed_boundary = _boundary_directed_edges(faces, len(vertices))
     filled = 0
     for loop in loops:
         if len(loop) < 3:
             continue
         if max_edges is not None and len(loop) > max_edges:
             continue
-        vertices, faces, added = _fill_loop(vertices, faces, loop)
+        vertices, faces, added = _fill_loop(vertices, faces, loop, directed_boundary)
         if added:
             filled += 1
     if filled == 0:
