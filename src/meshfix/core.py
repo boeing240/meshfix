@@ -510,12 +510,8 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         )
 
     if params.smooth_iterations > 0:
-        ms = _to_ms(work)
-        ms.apply_coord_taubin_smoothing(
-            lambda_=0.5, mu=-0.53, stepsmoothnum=int(params.smooth_iterations)
-        )
-        work = _from_ms(ms, mesh.source)
-        steps.append(f"Taubin smoothing: {params.smooth_iterations} steps")
+        work = taubin_smooth(work, iterations=int(params.smooth_iterations))
+        steps.append(f"Shape-preserving smoothing: {params.smooth_iterations} steps")
 
     if len(work.faces) > params.decimate_threshold:
         before_faces = len(work.faces)
@@ -564,18 +560,107 @@ def reconstruct_poisson(mesh: Mesh, depth: int = 8) -> Mesh:
     return orient_outward(_from_ms(ms, mesh.source))
 
 
-def _laplacian(faces: np.ndarray, n_vertices: int):
-    u, v = _directed_edges(faces)
-    rows = np.concatenate([u, v])
-    cols = np.concatenate([v, u])
-    adj = coo_matrix(
-        (np.ones(len(rows), dtype=np.float64), (rows, cols)),
+def _cotangent_laplacian(vertices: np.ndarray, faces: np.ndarray):
+    """Row-normalised cotangent weights; negative cotangents are clamped to 0."""
+    n_vertices = len(vertices)
+    tri = vertices[faces]
+    rows: list[np.ndarray] = []
+    cols: list[np.ndarray] = []
+    vals: list[np.ndarray] = []
+    for k in range(3):
+        i = (k + 1) % 3
+        j = (k + 2) % 3
+        u = tri[:, i] - tri[:, k]
+        w = tri[:, j] - tri[:, k]
+        cross = np.linalg.norm(np.cross(u, w), axis=1)
+        cot = np.maximum(
+            np.einsum("ij,ij->i", u, w) / np.maximum(cross, 1e-12), 0.0
+        )
+        rows += [faces[:, i], faces[:, j]]
+        cols += [faces[:, j], faces[:, i]]
+        vals += [0.5 * cot, 0.5 * cot]
+    weights = coo_matrix(
+        (np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
         shape=(n_vertices, n_vertices),
     ).tocsr()
-    adj.data[:] = 1.0
-    degree = np.asarray(adj.sum(axis=1)).ravel()
-    inv = np.where(degree > 0, 1.0 / np.maximum(degree, 1.0), 0.0)
-    return diags(inv) @ adj
+    total = np.asarray(weights.sum(axis=1)).ravel()
+    isolated = total <= 0
+    inv = np.where(isolated, 1.0, 1.0 / np.maximum(total, 1e-12))
+    lap = diags(inv) @ weights
+    if isolated.any():
+        lap = lap + diags(isolated.astype(np.float64))
+    return lap
+
+
+def _face_variation(
+    n_faces: int, fa: np.ndarray, fb: np.ndarray, angle: np.ndarray
+) -> np.ndarray:
+    """Median dihedral angle of each face with its edge neighbours."""
+    rows = np.concatenate([fa, fb])
+    vals = np.concatenate([angle, angle])
+    order = np.argsort(rows, kind="stable")
+    rows = rows[order]
+    vals = vals[order]
+    counts = np.bincount(rows, minlength=n_faces)
+    starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
+    slot = np.arange(len(rows)) - np.repeat(starts, counts)
+    table = np.zeros((n_faces, 3), dtype=np.float64)
+    valid = np.zeros((n_faces, 3), dtype=bool)
+    table[rows, slot] = vals
+    valid[rows, slot] = True
+    sorted_vals = np.where(valid, table, np.inf)
+    sorted_vals.sort(axis=1)
+    degree = valid.sum(axis=1)
+    lo = np.maximum((degree - 1) // 2, 0)
+    hi = np.maximum(degree // 2, 0)
+    index = np.arange(n_faces)
+    median = 0.5 * (sorted_vals[index, lo] + sorted_vals[index, hi])
+    return np.where(degree > 0, median, 0.0)
+
+
+def _feature_vertex_mask(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    crease_deg: float = 35.0,
+    max_variation_deg: float = 15.0,
+    ring: int = 1,
+) -> np.ndarray:
+    """Vertices on sharp creases, boundaries and seams, grown by `ring` face rings."""
+    n_vertices = len(vertices)
+    mask = np.zeros(n_vertices, dtype=bool)
+    keys, fids = _edge_neighbors(faces, n_vertices)
+    if not len(keys):
+        return mask
+    starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+    counts = np.diff(np.r_[starts, len(keys)])
+    edges = [keys[starts[counts != 2]]]
+    two = starts[counts == 2]
+    if len(two):
+        unit, _ = _face_normals(vertices, faces)
+        fa = fids[two]
+        fb = fids[two + 1]
+        dots = np.clip(np.abs(np.einsum("ij,ij->i", unit[fa], unit[fb])), -1.0, 1.0)
+        angle = np.degrees(np.arccos(dots))
+        sharp = angle > crease_deg
+        if sharp.any():
+            # A real crease separates two locally flat sides; noise makes the
+            # faces around an edge rough, so drop candidates without flat sides.
+            variation = _face_variation(len(faces), fa, fb, angle)
+            filtered = (
+                sharp
+                & (variation[fa] <= max_variation_deg)
+                & (variation[fb] <= max_variation_deg)
+            )
+            if filtered.any():
+                sharp = filtered
+        edges.append(keys[two][sharp])
+    edges = np.concatenate(edges)
+    mask[edges // n_vertices] = True
+    mask[edges % n_vertices] = True
+    for _ in range(int(ring)):
+        grown = mask[faces].any(axis=1)
+        mask[faces[grown].ravel()] = True
+    return mask
 
 
 def taubin_smooth(
@@ -584,11 +669,33 @@ def taubin_smooth(
     lamb: float = 0.5,
     mu: float = -0.53,
     vertex_mask: np.ndarray | None = None,
+    crease_deg: float | None = 35.0,
+    max_variation_deg: float = 15.0,
+    ring: int = 1,
 ) -> Mesh:
+    """Taubin smoothing with cotangent weights that keeps sharp edges in place.
+
+    Vertices on creases (dihedral above `crease_deg` between two locally flat
+    sides), open boundaries and non-manifold seams are pinned, together with
+    `ring` face rings around them, so shape, size and sharp edges survive.
+    """
     v = np.array(mesh.vertices, dtype=np.float64, copy=True)
     f = np.asarray(mesh.faces, dtype=np.int64)
-    lap = _laplacian(f, len(v))
-    idx = np.arange(len(v)) if vertex_mask is None else np.flatnonzero(vertex_mask)
+    if len(v) == 0 or len(f) == 0 or int(iterations) <= 0:
+        return Mesh(v, mesh.faces.copy(), mesh.source)
+    movable = (
+        np.ones(len(v), dtype=bool)
+        if vertex_mask is None
+        else np.asarray(vertex_mask, dtype=bool).copy()
+    )
+    if crease_deg is not None:
+        movable &= ~_feature_vertex_mask(
+            v, f, float(crease_deg), max_variation_deg, ring
+        )
+    idx = np.flatnonzero(movable)
+    if not len(idx):
+        return Mesh(v, mesh.faces.copy(), mesh.source)
+    lap = _cotangent_laplacian(v, f)
     for _ in range(int(iterations)):
         avg = lap @ v
         v[idx] += lamb * (avg[idx] - v[idx])
@@ -606,13 +713,23 @@ def delete_faces(mesh: Mesh, face_mask: np.ndarray) -> Mesh:
     return Mesh(v, f, mesh.source)
 
 
-def smooth_selected(mesh: Mesh, face_mask: np.ndarray, iterations: int = 10) -> Mesh:
+def smooth_selected(
+    mesh: Mesh,
+    face_mask: np.ndarray,
+    iterations: int = 10,
+    crease_deg: float | None = 35.0,
+) -> Mesh:
     mask = np.asarray(face_mask, dtype=bool)
     if not mask.any():
         return mesh.copy()
     vertex_mask = np.zeros(len(mesh.vertices), dtype=bool)
     vertex_mask[np.unique(mesh.faces[mask])] = True
-    return taubin_smooth(mesh, iterations=iterations, vertex_mask=vertex_mask)
+    return taubin_smooth(
+        mesh,
+        iterations=iterations,
+        vertex_mask=vertex_mask,
+        crease_deg=crease_deg,
+    )
 
 
 def place_on_bed(mesh: Mesh) -> Mesh:

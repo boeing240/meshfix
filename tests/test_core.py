@@ -173,6 +173,14 @@ def plate_with_ragged_hole(
     return core.Mesh(v, f.astype(np.int32)), lp
 
 
+def subdivided_box(extent: float = 10.0, max_edge: float = 1.0) -> core.Mesh:
+    box = trimesh.creation.box(extents=[extent, extent, extent])
+    v, f = trimesh.remesh.subdivide_to_size(
+        box.vertices, box.faces, max_edge=max_edge
+    )
+    return core.weld_exact(np.asarray(v), np.asarray(f))
+
+
 class CoreTests(unittest.TestCase):
     def test_diagnose_finds_defects(self):
         mesh = defective_sphere()
@@ -206,6 +214,127 @@ class CoreTests(unittest.TestCase):
         smoothed = core.taubin_smooth(noisy, iterations=15)
         after = np.abs(np.linalg.norm(smoothed.vertices, axis=1) - 1.0).mean()
         self.assertLess(after, before * 0.7)
+
+    def test_smooth_keeps_box_shape_and_sharp_edges(self):
+        src = subdivided_box()
+        rng = np.random.default_rng(5)
+        noisy = core.Mesh(
+            src.vertices + rng.normal(0, 0.02, src.vertices.shape), src.faces.copy()
+        )
+        smoothed = core.taubin_smooth(noisy, iterations=10)
+        after = core.diagnose(smoothed)
+        self.assertTrue(after.watertight)
+        for s in after.size:
+            self.assertAlmostEqual(s, 10.0, delta=0.15)
+        self.assertAlmostEqual(after.volume, 1000.0, delta=5.0)
+        corners = np.all(np.abs(noisy.vertices) > 4.8, axis=1)
+        self.assertEqual(int(corners.sum()), 8)
+        disp = np.linalg.norm(smoothed.vertices - noisy.vertices, axis=1)
+        self.assertLess(float(disp[corners].max()), 1e-9)
+        self.assertGreater(int((disp > 1e-6).sum()), 500)
+
+        def plane_dev(v: np.ndarray) -> float:
+            return float(np.abs(5.0 - np.abs(v).max(axis=1)).mean())
+
+        self.assertLess(plane_dev(smoothed.vertices), plane_dev(noisy.vertices) * 0.8)
+
+    def test_smooth_keeps_coarse_box_unchanged(self):
+        box = trimesh.creation.box(extents=[10.0, 10.0, 10.0])
+        src = core.weld_exact(box.vertices, box.faces)
+        smoothed = core.taubin_smooth(src, iterations=10)
+        self.assertLess(
+            float(np.abs(smoothed.vertices - src.vertices).max()), 1e-9
+        )
+        self.assertAlmostEqual(core.diagnose(smoothed).volume, 1000.0, delta=0.01)
+
+    def test_smooth_pins_open_boundary(self):
+        mesh = trimesh.creation.icosphere(subdivisions=3)
+        mesh.update_faces(~(mesh.triangles_center[:, 0] > 0.5))
+        mesh.remove_unreferenced_vertices()
+        src = core.weld_exact(mesh.vertices, mesh.faces)
+        loops = core.boundary_loops(src.faces, len(src.vertices))
+        boundary = np.unique(np.concatenate(loops))
+        rng = np.random.default_rng(4)
+        noisy = core.Mesh(
+            src.vertices + rng.normal(0, 0.01, src.vertices.shape), src.faces.copy()
+        )
+        smoothed = core.taubin_smooth(noisy, iterations=10)
+        self.assertLess(
+            float(
+                np.abs(
+                    smoothed.vertices[boundary] - noisy.vertices[boundary]
+                ).max()
+            ),
+            1e-9,
+        )
+        inner = np.setdiff1d(np.arange(len(src.vertices)), boundary)
+        self.assertGreater(
+            float(
+                np.linalg.norm(
+                    smoothed.vertices[inner] - noisy.vertices[inner], axis=1
+                ).mean()
+            ),
+            1e-4,
+        )
+
+    def test_smooth_selected_keeps_edges_and_outside(self):
+        src = subdivided_box()
+        rng = np.random.default_rng(5)
+        noisy = core.Mesh(
+            src.vertices + rng.normal(0, 0.02, src.vertices.shape), src.faces.copy()
+        )
+        centers = noisy.vertices[noisy.faces].mean(axis=1)
+        mask = centers[:, 2] > 3.0
+        smoothed = core.smooth_selected(noisy, mask, iterations=5)
+        outside = np.setdiff1d(
+            np.arange(len(noisy.vertices)), np.unique(noisy.faces[mask])
+        )
+        self.assertLess(
+            float(
+                np.abs(
+                    smoothed.vertices[outside] - noisy.vertices[outside]
+                ).max()
+            ),
+            1e-9,
+        )
+        sel_verts = np.unique(noisy.faces[mask])
+        on_edge = np.sort(np.abs(noisy.vertices[sel_verts]), axis=1)[:, 1] > 4.7
+        self.assertGreater(int(on_edge.sum()), 0)
+        self.assertLess(
+            float(
+                np.abs(
+                    smoothed.vertices[sel_verts[on_edge]]
+                    - noisy.vertices[sel_verts[on_edge]]
+                ).max()
+            ),
+            1e-9,
+        )
+        self.assertGreater(
+            float(
+                np.abs(
+                    smoothed.vertices[sel_verts] - noisy.vertices[sel_verts]
+                ).max()
+            ),
+            1e-4,
+        )
+
+    def test_repair_smoothing_keeps_box_shape(self):
+        src = subdivided_box()
+        centers = src.vertices[src.faces].mean(axis=1)
+        hole = int(
+            np.argmin(np.linalg.norm(centers - np.array([0.0, 0.0, 5.0]), axis=1))
+        )
+        keep = np.arange(len(src.faces)) != hole
+        holed = core.Mesh(src.vertices.copy(), src.faces[keep])
+        repaired, report = core.repair(
+            holed, core.RepairParams(smooth_iterations=10, max_hole_diameter=5.0)
+        )
+        d = core.diagnose(repaired)
+        self.assertTrue(d.watertight, d)
+        for s in d.size:
+            self.assertAlmostEqual(s, 10.0, delta=0.05)
+        self.assertAlmostEqual(d.volume, 1000.0, delta=5.0)
+        self.assertTrue(any("smoothing" in step for step in report.steps))
 
     def test_decimate_keeps_watertight(self):
         mesh = trimesh.creation.icosphere(subdivisions=4)

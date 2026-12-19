@@ -450,12 +450,16 @@ class MainWindow(QMainWindow):
         self.smooth_combo.setCurrentIndex(1)
         smooth_row.addWidget(self.smooth_combo, 1)
         self.smooth_btn = QPushButton("Smooth Model")
-        self.smooth_btn.setToolTip("Smooth the whole model")
+        self.smooth_btn.setToolTip(
+            "Smooth the whole model; keeps sharp edges, size and shape"
+        )
         self.smooth_btn.clicked.connect(self.do_smooth)
         smooth_row.addWidget(self.smooth_btn)
         opt_layout.addLayout(smooth_row)
         self.sel_smooth_btn = QPushButton("Smooth Selected")
-        self.sel_smooth_btn.setToolTip("Smooth only the selected faces")
+        self.sel_smooth_btn.setToolTip(
+            "Smooth only the selected faces; keeps sharp edges, size and shape"
+        )
         self.sel_smooth_btn.clicked.connect(self.sel_smooth)
         opt_layout.addWidget(self.sel_smooth_btn)
 
@@ -912,9 +916,9 @@ class MainWindow(QMainWindow):
         self._run_bg(
             work,
             lambda res: self._apply_result(
-                res, f"Smoothed: Taubin, {iterations} steps"
+                res, f"Smoothed: shape kept, {iterations} steps"
             ),
-            "Smoothing (Taubin)",
+            "Smoothing (shape kept)",
         )
 
     def do_decimate(self):
@@ -1073,7 +1077,7 @@ class MainWindow(QMainWindow):
         self._run_bg(
             lambda: core.smooth_selected(mesh, mask, iterations=iterations),
             lambda res: self._apply_result(
-                res, f"Selection smoothed: {iterations} steps"
+                res, f"Selection smoothed: shape kept, {iterations} steps"
             ),
             "Smoothing selection",
         )
