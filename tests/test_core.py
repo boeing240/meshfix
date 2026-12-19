@@ -1,3 +1,4 @@
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,6 +25,97 @@ def defective_sphere(subdivisions: int = 4) -> core.Mesh:
     vertices = np.vstack([combined.vertices, combined.vertices[:5]])
     faces = np.vstack([combined.faces, combined.faces[:3] + 0])
     return core.weld_exact(vertices, faces)
+
+
+def thick_ring_with_ragged_hole(rows: int = 3, n: int = 64) -> tuple[core.Mesh, float]:
+    R, r, h = 10.0, 5.0, 3.0
+    rng = np.random.default_rng(1)
+    verts = []
+    faces = []
+
+    def vid(x, y, z):
+        verts.append((x, y, z))
+        return len(verts) - 1
+
+    ang = [2 * math.pi * i / n for i in range(n)]
+    ob = [vid(R * math.cos(a), R * math.sin(a), 0) for a in ang]
+    ot = [vid(R * math.cos(a), R * math.sin(a), h) for a in ang]
+    ib = [vid(r * math.cos(a), r * math.sin(a), 0) for a in ang]
+    it = [vid(r * math.cos(a), r * math.sin(a), h) for a in ang]
+    rings = [it]
+    for k in range(1, rows):
+        z = h * (rows - k) / rows
+        rings.append([vid(r * math.cos(a), r * math.sin(a), z) for a in ang])
+    rings.append(ib)
+
+    def quad(a, b, c, d):
+        faces.append((a, b, c))
+        faces.append((a, c, d))
+
+    for i in range(n):
+        j = (i + 1) % n
+        quad(ob[i], ob[j], ot[j], ot[i])
+        quad(ot[i], ot[j], it[j], it[i])
+        quad(ib[i], ib[j], ob[j], ob[i])
+        for a, b in zip(rings, rings[1:]):
+            quad(a[i], a[j], b[j], b[i])
+    v = np.array(verts, float) + rng.normal(0, 0.05, (len(verts), 3))
+    base = core.Mesh(v, np.array(faces, np.int32))
+    cen = base.vertices[base.faces].mean(axis=1)
+    a = np.arctan2(cen[:, 1], cen[:, 0])
+    rad = np.hypot(cen[:, 0], cen[:, 1])
+    top = (np.abs(cen[:, 2] - h) < 0.25) & (rad > r - 0.5) & (rad < R - 2.0) & (np.abs(a) < 0.8)
+    depth = 1.2 + 0.5 * np.cos(5.0 * a) + 0.25 * np.sin(11.0 * a)
+    inner = (rad < r + 0.6) & (rad > r - 0.6) & (cen[:, 2] > depth) & (np.abs(a) < 0.8)
+    damaged = core.Mesh(base.vertices.copy(), base.faces[~(top | inner)].astype(np.int32))
+    return damaged, core.diagnose(base).volume
+
+
+def cup_with_ragged_recess(n: int = 48) -> tuple[core.Mesh, float]:
+    R, r, H, D, rings = 10.0, 3.0, 4.0, 1.0, 4
+    verts = []
+    faces = []
+
+    def vid(x, y, z):
+        verts.append((x, y, z))
+        return len(verts) - 1
+
+    ang = [2 * math.pi * i / n for i in range(n)]
+    ob = [vid(R * math.cos(a), R * math.sin(a), 0) for a in ang]
+    ot = [vid(R * math.cos(a), R * math.sin(a), H) for a in ang]
+    ib = [vid(r * math.cos(a), r * math.sin(a), D) for a in ang]
+    it = [vid(r * math.cos(a), r * math.sin(a), H) for a in ang]
+    wall = [it]
+    for k in range(1, rings):
+        z = H + (D - H) * k / rings
+        wall.append([vid(r * math.cos(a), r * math.sin(a), z) for a in ang])
+    wall.append(ib)
+    cb = vid(0, 0, 0)
+    ct = vid(0, 0, D)
+
+    def quad(a, b, c, d):
+        faces.append((a, b, c))
+        faces.append((a, c, d))
+
+    for i in range(n):
+        j = (i + 1) % n
+        quad(ob[i], ob[j], ot[j], ot[i])
+        quad(ot[i], ot[j], it[j], it[i])
+        for a, b in zip(wall, wall[1:]):
+            quad(a[i], a[j], b[j], b[i])
+        faces.append((ob[j], ob[i], cb))
+        faces.append((ib[i], ib[j], ct))
+    base = core.Mesh(np.array(verts, float), np.array(faces, np.int32))
+    cen = base.vertices[base.faces].mean(axis=1)
+    a = np.arctan2(cen[:, 1], cen[:, 0])
+    rad = np.hypot(cen[:, 0], cen[:, 1])
+    bottom = (np.abs(cen[:, 2] - D) < 1e-6) & (rad < r + 0.2)
+    wall_mask = (rad < r + 0.2) & (rad > r - 0.2)
+    depth = D + 1.2 + 0.5 * np.cos(4.0 * a) + 0.2 * np.sin(9.0 * a)
+    upper = wall_mask & (cen[:, 2] < depth) & (cen[:, 2] > D - 0.01)
+    damaged = core.Mesh(base.vertices.copy(), base.faces[~(bottom | upper)].astype(np.int32))
+    solid_volume = 0.5 * n * R * R * math.sin(2 * math.pi / n) * H
+    return damaged, solid_volume
 
 
 class CoreTests(unittest.TestCase):
@@ -78,6 +170,29 @@ class CoreTests(unittest.TestCase):
         d = core.diagnose(filled)
         self.assertTrue(d.watertight, d)
         self.assertAlmostEqual(d.volume, 4.18, delta=0.3)
+
+    def test_fill_holes_thick_wall_ragged_rim_flush(self):
+        src, base_volume = thick_ring_with_ragged_hole()
+        self.assertFalse(core.diagnose(src).watertight)
+        filled, count = core.fill_holes(src)
+        self.assertEqual(count, 1)
+        d = core.diagnose(filled)
+        self.assertTrue(d.watertight, d)
+        self.assertAlmostEqual(d.volume, base_volume, delta=base_volume * 0.05)
+        patch = filled.faces[len(src.faces):]
+        patch_z = filled.vertices[patch][:, :, 2].mean(axis=1)
+        self.assertGreater(float(patch_z.min()), 2.5)
+
+    def test_fill_holes_ragged_recess_caps_opening(self):
+        src, solid_volume = cup_with_ragged_recess()
+        self.assertFalse(core.diagnose(src).watertight)
+        filled, count = core.fill_holes(src)
+        self.assertEqual(count, 1)
+        d = core.diagnose(filled)
+        self.assertTrue(d.watertight, d)
+        self.assertAlmostEqual(d.volume, solid_volume, delta=solid_volume * 0.05)
+        top = filled.vertices[filled.faces][:, :, 2] > 3.9
+        self.assertGreater(int(top.all(axis=1).sum()), 0)
 
     def test_delete_and_smooth_selection(self):
         mesh = trimesh.creation.icosphere(subdivisions=3)

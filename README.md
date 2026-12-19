@@ -52,7 +52,10 @@ python -m PyInstaller --noconfirm meshfix.spec
 3. При необходимости — выделить область: **Brush** — зажать ЛКМ и вести по модели
    (правая кнопка вращает, не выключая кисть), **Box** — протянуть рамку,
    **Hole** — кликнуть по дыре. Затем применить к выделению:
-   Fill Hole, Smooth, Delete, Reconstruct (Poisson). В «Advanced»:
+   Fill Hole, Smooth, Delete, Reconstruct (Poisson). Fill Hole закрывает дыру
+   заподлицо с поверхностью, даже если у неё рваные внутренние края и есть
+   толщина (заплатка подтягивается к плоскости кромки, а углубление в толще
+   зашивается на уровне поверхности). В «Advanced»:
    сглаживание пресетами (Light / Medium / Strong), Simplify to N triangles,
    Reconstruct Surface (Poisson), Place on Bed, Show edges.
 4. **Save STL…** — бинарный STL, исходный файл не перезаписывается.
@@ -63,7 +66,7 @@ python -m PyInstaller --noconfirm meshfix.spec
 
 - 2026-12-19 — упаковано в один exe (`dist/meshfix.exe`, PyInstaller 6.22.3, onefile,
   windowed, splash); в exe проверены запуск с STL, REPAIR, Poisson, Simplify.
-- 2026-12-19 — проверено на реальном скане (296 741 треуг., 123 дыры): «Починить» + Poisson → watertight, 184 750 треуг., готово к печати. Ядро (`src/meshfix/core.py`, 11 тестов) и UI (`src/meshfix/ui.py`), стек: Python + pymeshlab/pymeshfix/trimesh + PySide6 + VTK/PyVista.
+- 2026-12-19 — проверено на реальном скане (296 741 треуг., 123 дыры): «Починить» + Poisson → watertight, 184 750 треуг., готово к печати. Ядро (`src/meshfix/core.py`, 13 тестов) и UI (`src/meshfix/ui.py`), стек: Python + pymeshlab/pymeshfix/trimesh + PySide6 + VTK/PyVista.
 
 ## Документация
 
