@@ -1063,6 +1063,8 @@ def fill_holes(
         for loop in loops:
             idx = np.asarray(loop, dtype=np.int64)
             vertices[idx] = _smooth_loop_points(vertices[idx], 10)
+    if not loops:
+        return mesh.copy(), 0
     filled = 0
     index = _FillIndex(vertices, faces)
     remaining = list(loops)
