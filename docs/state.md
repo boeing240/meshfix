@@ -30,3 +30,30 @@
 - `trimesh.repair.fill_holes` умеет только «веер» и требует networkx — не использовать
   как основную зашивку.
 - STL безразмерный: единицы не определены, размер по умолчанию не меняем.
+- **`meshing_close_holes` оставляет выделенными новые грани** (по умолчанию
+  `newfaceselected=True`), после чего `meshing_decimation_quadric_edge_collapse`
+  молча ничего не делает. Лечится `set_selection_none()` или `newfaceselected=False`.
+- При импорте `pymeshlab` часть плагинов не грузится (embree, booleans, 3ds, 3mf, e57) —
+  для базового конвейера не критично; 3MF грузить через trimesh/другой путь.
+
+## Замеры производительности (2026-12-19)
+
+Синтетический скан: икосфера 8-го уровня + шум 0,4 % + вырезанная дыра + оторванный
+кубик; 1,26 млн треугольников, 63 МБ бинарного STL. Машина: Xeon E5-1650, 32 ГБ.
+
+| Шаг | Время |
+|---|---|
+| Загрузка STL (pymeshlab) | 4,8 с |
+| Загрузка STL (trimesh, process=False) | 2,5 с |
+| merge close vertices | 0,56 с |
+| remove duplicate vertices / null faces | 0,15 / 0,02 с |
+| remove small components | 1,0 с |
+| repair non-manifold edges / vertices | 0,85 / 0,92 с |
+| close holes (≤200 рёбер) | 0,99 с |
+| Taubin 10 шагов | 2,16 с |
+| decimate 1,26M → 300k | ~16 с |
+| топологические метрики | 1,2 с |
+| Screened Poisson depth 8 | 10,4 с |
+| сохранение STL | 0,75 с |
+
+Пик памяти процесса: ~1,4 ГБ (конвейер), ~1,9 ГБ (с Poisson).
