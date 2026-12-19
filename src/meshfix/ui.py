@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pyvista as pv
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -27,7 +27,6 @@ from PySide6.QtWidgets import (
 )
 from pyvistaqt import QtInteractor
 from scipy.spatial import cKDTree
-from vtkmodules.vtkInteractionStyle import vtkInteractorStyleTrackballCamera
 from vtkmodules.vtkRenderingCore import vtkCellPicker
 
 from . import core
@@ -57,55 +56,6 @@ class Worker(QThread):
         self.done.emit(result)
 
 
-class SelectionStyle(vtkInteractorStyleTrackballCamera):
-    def __init__(self, on_down, on_move, on_up):
-        super().__init__()
-        self._on_down = on_down
-        self._on_move = on_move
-        self._on_up = on_up
-        self._active = False
-        self._dragging = False
-
-    def set_active(self, active: bool):
-        self._active = active
-
-    def OnLeftButtonDown(self):
-        if self._active:
-            self._dragging = True
-            self._on_down()
-        else:
-            super().OnLeftButtonDown()
-
-    def OnLeftButtonUp(self):
-        if self._active:
-            self._dragging = False
-            self._on_up()
-        else:
-            super().OnLeftButtonUp()
-
-    def OnMouseMove(self):
-        if self._active and self._dragging:
-            self._on_move()
-        else:
-            super().OnMouseMove()
-
-    def OnRightButtonDown(self):
-        if self._active:
-            self._active = False
-            super().OnLeftButtonDown()
-            self._active = True
-        else:
-            super().OnRightButtonDown()
-
-    def OnRightButtonUp(self):
-        if self._active:
-            self._active = False
-            super().OnLeftButtonUp()
-            self._active = True
-        else:
-            super().OnRightButtonUp()
-
-
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -124,6 +74,8 @@ class MainWindow(QMainWindow):
         self._tree: cKDTree | None = None
         self._picking = False
         self._rect_start: tuple[float, float] | None = None
+        self._orbiting = False
+        self._orbit_pos = (0.0, 0.0)
         self._worker: Worker | None = None
         self._op_label = ""
         self._diag_workers: list[tuple[int, Worker]] = []
@@ -230,7 +182,7 @@ class MainWindow(QMainWindow):
             btn.setCheckable(True)
             btn.setToolTip(
                 {
-                    "brush": "Paint faces with the mouse",
+                    "brush": "Hold the left mouse button and drag over the model; right-drag rotates",
                     "rect": "Drag a rectangle to select faces",
                     "hole": "Click a hole to select its faces",
                 }[key]
@@ -376,10 +328,7 @@ class MainWindow(QMainWindow):
     def _build_plotter(self):
         self.plotter.set_background("#eef2f5")
         self.plotter.add_axes()
-        self._style = SelectionStyle(
-            self._selection_down, self._selection_move, self._selection_up
-        )
-        self.plotter.iren.interactor.SetInteractorStyle(self._style)
+        self.plotter.installEventFilter(self)
 
     def log(self, text: str):
         self.report.appendPlainText(text)
@@ -854,7 +803,10 @@ class MainWindow(QMainWindow):
         self.tool = tool
         for key, btn in self.tool_buttons.items():
             btn.setChecked(key == tool)
-        self._style.set_active(tool != "orbit")
+        if tool != "brush":
+            self._picking = False
+        self._rect_start = None
+        self._orbiting = False
         self.plotter.setCursor(Qt.CrossCursor if tool != "orbit" else Qt.ArrowCursor)
 
     def _ensure_tree(self):
@@ -882,34 +834,82 @@ class MainWindow(QMainWindow):
         dist = cam.GetDistance()
         view_angle = np.radians(cam.GetViewAngle())
         world_per_px = 2.0 * dist * np.tan(view_angle / 2.0) / max(height, 1)
-        return self.brush_px * world_per_px
+        return self.brush_px * self.plotter.devicePixelRatioF() * world_per_px
 
-    def _selection_down(self):
-        if self.mesh is None or self._busy:
-            return
+    def _vtk_pos(self, pos) -> tuple[int, int]:
+        scale = self.plotter.devicePixelRatioF()
+        return (
+            round(pos.x() * scale),
+            round((self.plotter.height() - pos.y() - 1) * scale),
+        )
+
+    def eventFilter(self, obj, event):
+        if obj is self.plotter and self._selection_event(event):
+            return True
+        return super().eventFilter(obj, event)
+
+    def _selection_event(self, event) -> bool:
+        et = event.type()
+        if et in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
+            if event.button() == Qt.LeftButton:
+                return self._selection_press(*self._vtk_pos(event.position()))
+            if event.button() == Qt.RightButton and self.tool != "orbit":
+                self._orbiting = True
+                self._orbit_pos = event.position()
+                return True
+            return False
+        if et == QEvent.MouseMove:
+            pos = event.position()
+            if self._orbiting:
+                dx = pos.x() - self._orbit_pos.x()
+                dy = pos.y() - self._orbit_pos.y()
+                self._orbit_pos = pos
+                self._orbit(dx, dy)
+                return True
+            if self.tool == "brush" and self._picking:
+                self._paint_brush(*self._vtk_pos(pos))
+                return True
+            return False
+        if et == QEvent.MouseButtonRelease:
+            if event.button() == Qt.LeftButton:
+                return self._selection_release(*self._vtk_pos(event.position()))
+            if event.button() == Qt.RightButton and self._orbiting:
+                self._orbiting = False
+                return True
+        return False
+
+    def _selection_press(self, x: int, y: int) -> bool:
+        if self.mesh is None or self._busy or self.tool == "orbit":
+            return False
         if self.tool == "rect":
-            self._rect_start = self.plotter.iren.get_event_position()
-            return
-        if self.tool == "brush":
+            self._rect_start = (x, y)
+        elif self.tool == "brush":
             self._picking = True
-            self._paint_brush()
+            self._paint_brush(x, y)
         elif self.tool == "hole":
-            self._pick_hole()
+            self._pick_hole(x, y)
+        return True
 
-    def _selection_move(self):
-        if self.tool == "brush" and self._picking:
-            self._paint_brush()
-
-    def _selection_up(self):
+    def _selection_release(self, x: int, y: int) -> bool:
+        if self.mesh is None or self.tool == "orbit":
+            return False
         if self.tool == "rect" and self._rect_start is not None:
-            x1, y1 = self.plotter.iren.get_event_position()
             x0, y0 = self._rect_start
             self._rect_start = None
-            self._select_rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+            self._select_rect(min(x0, x), min(y0, y), max(x0, x), max(y0, y))
         self._picking = False
+        return True
 
-    def _paint_brush(self):
-        x, y = self.plotter.iren.get_event_position()
+    def _orbit(self, dx: float, dy: float):
+        ren = self.plotter.renderer
+        cam = ren.GetActiveCamera()
+        cam.Azimuth(-dx * 0.35)
+        cam.Elevation(dy * 0.35)
+        cam.OrthogonalizeViewUp()
+        ren.ResetCameraClippingRange()
+        self.plotter.render()
+
+    def _paint_brush(self, x: int, y: int):
         cell, pos = self._pick(x, y)
         if cell is None:
             return
@@ -942,8 +942,7 @@ class MainWindow(QMainWindow):
         self.selected = mask
         self._update_selection()
 
-    def _pick_hole(self):
-        x, y = self.plotter.iren.get_event_position()
+    def _pick_hole(self, x: int, y: int):
         cell, pos = self._pick(x, y)
         if cell is None:
             return

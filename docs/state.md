@@ -112,6 +112,15 @@
   (иначе PyInstaller из `if TYPE_CHECKING: from vtk import *` тащит все 156
   модулей VTK); `.lib` и `tests` pymeshlab отфильтрованы. Сравнение: onedir ~730 МБ,
   окно за 3,6 с; onefile ~217 МБ, окно за ~9,5 с (с splash).
+- Исправлено выделение мышью: раньше `SelectionStyle` (подкласс
+  `vtkInteractorStyleTrackballCamera` с переопределением `OnLeftButtonDown`)
+  не срабатывал — VTK 9.7 не вызывает Python-переопределения методов стиля
+  (проверено и на голом `vtkRenderWindowInteractor`), поэтому ЛКМ крутила камеру.
+  Теперь `MainWindow` ставит `eventFilter` на `plotter` (QOpenGLWidget): при
+  активном инструменте перехватывает ЛКМ (press/move/release) до VTK, координаты
+  переводятся как в pyvistaqt (`x*dpr`, `(height-y-1)*dpr`), правая кнопка —
+  своя орбита (`cam.Azimuth/Elevation`). Проверено реальной мышью: Brush 22 грани,
+  Box 252, Hole 46, правая кнопка вращает, выделение сохраняется.
 
 ## Замеры производительности (2026-12-19)
 

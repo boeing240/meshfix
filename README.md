@@ -49,8 +49,10 @@ python -m PyInstaller --noconfirm meshfix.spec
    обычно это отверстия детали) — предложит закрыть их реконструкцией Poisson.
    Пока идёт работа, в панели крутится спиннер и полоса прогресса — окно не
    зависает, камеру можно вращать.
-3. При необходимости — выделить область (Brush / Box / Hole) и применить
-   к ней: Fill Hole, Smooth, Delete, Reconstruct (Poisson). В «Advanced»:
+3. При необходимости — выделить область: **Brush** — зажать ЛКМ и вести по модели
+   (правая кнопка вращает, не выключая кисть), **Box** — протянуть рамку,
+   **Hole** — кликнуть по дыре. Затем применить к выделению:
+   Fill Hole, Smooth, Delete, Reconstruct (Poisson). В «Advanced»:
    сглаживание пресетами (Light / Medium / Strong), Simplify to N triangles,
    Reconstruct Surface (Poisson), Place on Bed, Show edges.
 4. **Save STL…** — бинарный STL, исходный файл не перезаписывается.
