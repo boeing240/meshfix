@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "benchmarks"))
 
-from meshfix import core  # noqa: E402
+from meshfix import actions, ai, core  # noqa: E402
 from fixtures import (  # noqa: E402
     box,
     branched_boundary,
@@ -23,6 +23,8 @@ from fixtures import (  # noqa: E402
     oval_tube,
     overlapping_boxes,
     pipe_wall_defect,
+    pipe_wall_hole,
+    plate_with_ragged_hole,
     thick_ring_with_ragged_hole,
 )
 import repair as bench  # noqa: E402
@@ -77,14 +79,13 @@ class _FailingSelfIntersections:
 
 
 class RepairPlanBaselineTests(unittest.TestCase):
-    @unittest.expectedFailure
     def test_b1_small_open_tube_ends_are_preserved(self):
         fixed, report = core.repair(open_tube(1.0, 4.0), core.RepairParams())
         self.assertEqual(report.holes_closed, 0)
         self.assertEqual(report.holes_left, 2)
         self.assertEqual(len(core.diagnose(fixed).holes), 2)
+        self.assertEqual(report.hole_skips, {"protected_opening": 2})
 
-    @unittest.expectedFailure
     def test_b2_large_tube_ends_are_preserved_under_limit(self):
         fixed, report = core.repair(
             open_tube(10.0, 40.0), core.RepairParams(max_hole_diameter=21.0)
@@ -92,6 +93,31 @@ class RepairPlanBaselineTests(unittest.TestCase):
         self.assertEqual(report.holes_closed, 0)
         self.assertEqual(report.holes_left, 2)
         self.assertEqual(len(core.diagnose(fixed).holes), 2)
+        self.assertEqual(report.hole_skips, {"protected_opening": 2})
+
+    def test_b1_b2_through_auto_repair_action(self):
+        for mesh, limit in (
+            (open_tube(1.0, 4.0), 3.0),
+            (open_tube(10.0, 40.0), 21.0),
+        ):
+            opts = actions.default_opts()
+            opts["settings"]["hole_size"] = limit
+            opts["settings"]["smooth"] = False
+            opts["settings"]["simplify"] = False
+            opts["diag"] = core.diagnose(mesh)
+            action = ai.AISuggestion(
+                action="auto_repair",
+                label="Auto Repair",
+                params={"hole_size": limit},
+            )
+            fixed, diag, summary, closed, left = actions.run_action_core(
+                action, mesh, opts
+            )
+            self.assertEqual(closed, 0)
+            self.assertEqual(left, 2)
+            self.assertEqual(len(diag.holes), 2)
+            self.assertIn("closed 0 hole(s), 2 left", summary)
+            self.assertEqual(len(fixed.faces), len(mesh.faces))
 
     def test_b3_overlapping_boxes_are_not_print_ready(self):
         d = core.diagnose(overlapping_boxes())
@@ -385,6 +411,221 @@ class HoleClassificationTests(unittest.TestCase):
             self.assertEqual(h.kind, "opening", h)
             self.assertEqual(h.decision, "preserve", h)
             self.assertFalse(h.ambiguous, h)
+
+
+def _loops_summary(mesh: core.Mesh) -> list[tuple[float, float, float, float]]:
+    out = []
+    for lp in core.boundary_loops(mesh.faces, len(mesh.vertices)):
+        pts = mesh.vertices[np.asarray(lp)]
+        c = pts.mean(axis=0)
+        out.append(
+            (
+                round(float(c[0]), 4),
+                round(float(c[1]), 4),
+                round(float(c[2]), 4),
+                round(core.loop_diameter(mesh.vertices, lp), 4),
+            )
+        )
+    return sorted(out)
+
+
+def _rim_kept(mesh: core.Mesh, points: np.ndarray) -> bool:
+    return all(
+        float(np.min(np.linalg.norm(mesh.vertices - p, axis=1))) < 1e-6
+        for p in points
+    )
+
+
+class RepairExecutionTests(unittest.TestCase):
+    def test_t07_same_size_opening_kept_and_wall_defect_filled(self):
+        mesh = pipe_wall_hole(hole_radius=10.0)
+        info = core.classify_holes(mesh.vertices, mesh.faces)
+        ends = [h for h in info if h.decision == "preserve"]
+        defects = [h for h in info if h.decision == "fill"]
+        self.assertEqual(len(ends), 2)
+        self.assertEqual(len(defects), 1)
+        self.assertAlmostEqual(
+            ends[0].diameter, defects[0].diameter, delta=1.5
+        )
+        fixed, report = core.repair(
+            mesh, core.RepairParams(max_hole_diameter=30.0, smooth=False)
+        )
+        self.assertEqual(report.holes_closed, 1)
+        self.assertEqual(report.holes_left, 2)
+        self.assertEqual(report.hole_skips, {"protected_opening": 2})
+        self.assertTrue(
+            any("Filled holes: 1" in step for step in report.steps)
+        )
+        self.assertFalse(
+            any("Large holes" in step for step in report.steps)
+        )
+        after = core.classify_holes(fixed.vertices, fixed.faces)
+        self.assertEqual(len(after), 2)
+        self.assertTrue(all(h.decision == "preserve" for h in after))
+        for h in ends:
+            self.assertTrue(
+                _rim_kept(fixed, mesh.vertices[np.asarray(h.loop)]), h
+            )
+
+    def test_t07_trim_and_second_pass_keep_protected_ends(self):
+        mesh = pipe_wall_hole(hole_radius=10.0)
+        info = core.classify_holes(mesh.vertices, mesh.faces)
+        defect = next(h for h in info if h.decision == "fill")
+        ends = [h for h in info if h.decision == "preserve"]
+        fixed, count = core.fill_holes(
+            mesh, trim_mm=0.5, allowed_loops=[list(defect.loop)]
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(
+            len(core.boundary_loops(fixed.faces, len(fixed.vertices))), 2
+        )
+        for h in ends:
+            self.assertTrue(
+                _rim_kept(fixed, mesh.vertices[np.asarray(h.loop)]), h
+            )
+        fixed2, report = core.repair(
+            fixed, core.RepairParams(max_hole_diameter=30.0, smooth=False)
+        )
+        self.assertEqual(report.holes_closed, 0)
+        self.assertEqual(report.holes_left, 2)
+        self.assertEqual(report.hole_skips, {"protected_opening": 2})
+        self.assertEqual(len(core.diagnose(fixed2).holes), 2)
+        for h in ends:
+            self.assertTrue(
+                _rim_kept(fixed2, mesh.vertices[np.asarray(h.loop)]), h
+            )
+
+    def test_t07_replaced_protected_boundary_is_detected_and_rolled_back(self):
+        mesh = pipe_wall_hole(hole_radius=10.0)
+        info = core.classify_holes(mesh.vertices, mesh.faces)
+        defect = next(h for h in info if h.decision == "fill")
+        ends = [h for h in info if h.decision == "preserve"]
+        filled, count = core.fill_holes(mesh, allowed_loops=[list(defect.loop)])
+        self.assertEqual(count, 1)
+        filled_loops = core.boundary_loops(filled.faces, len(filled.vertices))
+        self.assertEqual(len(filled_loops), 2)
+        ring = np.asarray(
+            max(
+                filled_loops,
+                key=lambda lp: filled.vertices[np.asarray(lp)][:, 2].mean(),
+            ),
+            dtype=np.int64,
+        )
+        v = filled.vertices.copy()
+        f = filled.faces.astype(np.int64).copy()
+        cid = len(v)
+        v = np.vstack([v, v[ring].mean(axis=0)])
+        fan = np.array(
+            [
+                [int(ring[i]), int(ring[(i + 1) % len(ring)]), cid]
+                for i in range(len(ring))
+            ],
+            dtype=np.int64,
+        )
+        f = np.vstack([f, fan])
+        centers = v[f].mean(axis=1)
+        low_hole = (
+            np.linalg.norm(centers - np.array([-10.0, 0.0, 10.0]), axis=1)
+            < 6.0
+        )
+        f = f[~low_hole]
+        candidate = core.Mesh(v, f.astype(np.int32))
+        loops = core.boundary_loops(candidate.faces, len(candidate.vertices))
+        self.assertEqual(len(loops), 2)
+        snaps = [core._loop_snapshot(mesh.vertices, list(h.loop)) for h in ends]
+        self.assertFalse(core._protected_kept(candidate, snaps))
+        params = core.RepairParams(max_hole_diameter=30.0, smooth=False)
+
+        def fake_fill(work, allowed_loops=None, **kwargs):
+            return candidate, 1
+
+        with mock.patch.object(core, "fill_holes", side_effect=fake_fill):
+            fixed, report = core.repair(mesh, params)
+        self.assertEqual(report.holes_closed, 0)
+        self.assertTrue(
+            any("rolled back" in s for s in report.skipped), report.skipped
+        )
+        self.assertEqual(
+            len(core.boundary_loops(fixed.faces, len(fixed.vertices))), 3
+        )
+        self.assertEqual(report.holes_left, 3)
+        self.assertEqual(
+            report.hole_skips, {"protected_opening": 2, "fill_failed": 1}
+        )
+        for h in ends:
+            self.assertTrue(
+                _rim_kept(fixed, mesh.vertices[np.asarray(h.loop)]), h
+            )
+
+    def test_t08_limit_boundaries_and_manual_controls(self):
+        mesh, _ = plate_with_ragged_hole()
+        info = core.classify_holes(mesh.vertices, mesh.faces)
+        self.assertEqual(len(info), 1)
+        self.assertEqual(info[0].decision, "fill")
+        d = info[0].diameter
+        below, rep = core.repair(
+            mesh, core.RepairParams(max_hole_diameter=d - 0.2, smooth=False)
+        )
+        self.assertEqual(rep.holes_closed, 0)
+        self.assertEqual(rep.holes_left, 1)
+        self.assertEqual(rep.hole_skips, {"size_limit": 1})
+        self.assertEqual(len(core.diagnose(below).holes), 1)
+        at, rep = core.repair(
+            mesh, core.RepairParams(max_hole_diameter=d, smooth=False)
+        )
+        self.assertEqual(rep.holes_closed, 1)
+        self.assertEqual(rep.holes_left, 0)
+        above, rep = core.repair(
+            mesh, core.RepairParams(max_hole_diameter=d + 0.2, smooth=False)
+        )
+        self.assertEqual(rep.holes_closed, 1)
+        self.assertEqual(rep.holes_left, 0)
+        kept, count = core.fill_holes(
+            mesh, face_mask=np.zeros(len(mesh.faces), dtype=bool)
+        )
+        self.assertEqual(count, 0)
+        self.assertTrue(np.array_equal(kept.faces, mesh.faces))
+        self.assertTrue(np.array_equal(kept.vertices, mesh.vertices))
+        before = _loops_summary(mesh)
+        off, rep = core.repair(
+            mesh,
+            core.RepairParams(fill_holes=False, smooth=False, simplify=False),
+        )
+        self.assertEqual(rep.holes_closed, 0)
+        self.assertEqual(rep.holes_left, 1)
+        self.assertIn("Fill holes", rep.skipped)
+        self.assertEqual(_loops_summary(off), before)
+        zero, rep = core.repair(
+            mesh, core.RepairParams(max_hole_diameter=0, smooth=False)
+        )
+        self.assertEqual(rep.holes_closed, 0)
+        self.assertEqual(rep.holes_left, 1)
+        self.assertIn("Fill holes", rep.skipped)
+        self.assertEqual(rep.hole_skips, {})
+        self.assertEqual(_loops_summary(zero), before)
+        all_holes, count = core.fill_holes(mesh)
+        self.assertEqual(count, 1)
+        self.assertEqual(
+            len(core.boundary_loops(all_holes.faces, len(all_holes.vertices))), 0
+        )
+        tube_filled, count = core.fill_holes(open_tube(1.0, 4.0))
+        self.assertEqual(count, 2)
+        self.assertEqual(
+            len(
+                core.boundary_loops(
+                    tube_filled.faces, len(tube_filled.vertices)
+                )
+            ),
+            0,
+        )
+        for bad in (-1.0, float("nan"), "abc", None):
+            with self.assertRaises(ValueError):
+                core.repair(
+                    mesh, core.RepairParams(max_hole_diameter=bad, smooth=False)
+                )
+        for bad in (-1.0, float("nan"), "abc"):
+            with self.assertRaises(ValueError):
+                core.fill_holes(mesh, max_diameter=bad)
 
 
 class FixturesTests(unittest.TestCase):

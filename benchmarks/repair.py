@@ -212,6 +212,7 @@ def run_scenario(scenario: Scenario) -> dict:
             {
                 "holes_closed": report.holes_closed,
                 "holes_left": report.holes_left,
+                "hole_skips": dict(report.hole_skips),
                 "steps": list(report.steps),
                 "skipped": list(report.skipped),
                 "removed_components": report.removed_components,

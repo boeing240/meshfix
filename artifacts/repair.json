@@ -1,7 +1,7 @@
 {
   "suite": "synthetic",
   "meta": {
-    "commit": "564aa6a2f5424f39d76c47dc06d4be8ce6900f9c",
+    "commit": "fe0f94a145028f88f5721134fcd2ed811ccea762",
     "dirty": true,
     "python": "3.14.3",
     "platform": "Windows-11-10.0.22631-SP0",
@@ -11,7 +11,7 @@
       "pymeshlab": ""
     },
     "seed": 42,
-    "timestamp": "2026-12-20T12:37:26.269700+00:00"
+    "timestamp": "2026-12-20T13:05:34.507977+00:00"
   },
   "scenarios": [
     {
@@ -50,39 +50,45 @@
         "median_edge": 2.0490676743274183,
         "print_ready": false,
         "hole_kinds": [
-          "defect",
-          "defect"
+          "opening",
+          "opening"
         ]
       },
       "after": {
         "vertices": 128,
-        "faces": 252,
-        "holes": 0,
-        "boundary_edges": 0,
-        "watertight": true,
+        "faces": 128,
+        "holes": 2,
+        "boundary_edges": 128,
+        "watertight": false,
         "components": 1,
-        "volume": 12.546193962183755,
+        "volume": 8.364129308122502,
         "self_intersections": 0,
         "non_manifold_edges": 0,
         "non_manifold_vertices": 0,
         "inconsistent_edges": 0,
         "spikes": 0,
         "rough_faces": 0,
-        "median_edge": 1.481902250709918,
-        "print_ready": true,
-        "hole_kinds": []
+        "median_edge": 2.0490676743274183,
+        "print_ready": false,
+        "hole_kinds": [
+          "opening",
+          "opening"
+        ]
       },
       "report": {
-        "holes_closed": 2,
-        "holes_left": 0,
+        "holes_closed": 0,
+        "holes_left": 2,
+        "hole_skips": {
+          "protected_opening": 2
+        },
         "steps": [
-          "Filled holes: 2 (up to 3 mm)",
-          "Shape-preserving smoothing: 10 steps"
+          "Shape-preserving smoothing: 10 steps",
+          "Open boundaries remaining: 2 (2.0, 2.0 mm; protected_opening: 2) — select a boundary and fill it, or run Reconstruct"
         ],
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.06,
+      "seconds": 0.061,
       "peak_memory_mb": 0.0
     },
     {
@@ -127,33 +133,39 @@
       },
       "after": {
         "vertices": 128,
-        "faces": 252,
-        "holes": 0,
-        "boundary_edges": 0,
-        "watertight": true,
+        "faces": 128,
+        "holes": 2,
+        "boundary_edges": 128,
+        "watertight": false,
         "components": 1,
-        "volume": 12546.193962183757,
+        "volume": 8364.129308122505,
         "self_intersections": 0,
         "non_manifold_edges": 0,
         "non_manifold_vertices": 0,
         "inconsistent_edges": 0,
         "spikes": 0,
         "rough_faces": 0,
-        "median_edge": 14.81902250709918,
-        "print_ready": true,
-        "hole_kinds": []
+        "median_edge": 20.490676743274182,
+        "print_ready": false,
+        "hole_kinds": [
+          "opening",
+          "opening"
+        ]
       },
       "report": {
-        "holes_closed": 2,
-        "holes_left": 0,
+        "holes_closed": 0,
+        "holes_left": 2,
+        "hole_skips": {
+          "protected_opening": 2
+        },
         "steps": [
-          "Filled holes: 2 (up to 21 mm)",
-          "Shape-preserving smoothing: 10 steps"
+          "Shape-preserving smoothing: 10 steps",
+          "Open boundaries remaining: 2 (20.0, 20.0 mm; protected_opening: 2) — select a boundary and fill it, or run Reconstruct"
         ],
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.059,
+      "seconds": 0.06,
       "peak_memory_mb": 0.0
     },
     {
@@ -176,7 +188,7 @@
         "spikes": 0,
         "rough_faces": 0,
         "median_edge": 20.0,
-        "print_ready": true,
+        "print_ready": false,
         "hole_kinds": []
       },
       "after": {
@@ -194,11 +206,11 @@
         "spikes": 0,
         "rough_faces": 0,
         "median_edge": 20.0,
-        "print_ready": true,
+        "print_ready": false,
         "hole_kinds": []
       },
       "report": null,
-      "seconds": 0.006,
+      "seconds": 0.007,
       "peak_memory_mb": 0.0
     },
     {
@@ -266,15 +278,18 @@
       "report": {
         "holes_closed": 1,
         "holes_left": 2,
+        "hole_skips": {
+          "protected_opening": 2
+        },
         "steps": [
           "Filled holes: 1 (up to 8 mm)",
           "Shape-preserving smoothing: 10 steps",
-          "Large holes remaining: 2 (20.0, 20.0 mm) — select a hole and fill it, or run Reconstruct"
+          "Open boundaries remaining: 2 (20.0, 20.0 mm; protected_opening: 2) — select a boundary and fill it, or run Reconstruct"
         ],
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.072,
+      "seconds": 0.145,
       "peak_memory_mb": 0.0
     },
     {
@@ -337,6 +352,7 @@
       "report": {
         "holes_closed": 1,
         "holes_left": 0,
+        "hole_skips": {},
         "steps": [
           "Removed extra faces: 3",
           "Removed small fragments: 1",
@@ -346,7 +362,7 @@
         "skipped": [],
         "removed_components": 1
       },
-      "seconds": 0.171,
+      "seconds": 0.21,
       "peak_memory_mb": 0.0
     },
     {
@@ -407,6 +423,7 @@
       "report": {
         "holes_closed": 0,
         "holes_left": 0,
+        "hole_skips": {},
         "steps": [
           "Shape-preserving smoothing: 10 steps"
         ],
@@ -418,7 +435,7 @@
         ],
         "removed_components": 0
       },
-      "seconds": 0.128,
+      "seconds": 0.142,
       "peak_memory_mb": 0.0,
       "extra_before": {
         "radial_rms": 0.15095018836932847

@@ -2838,11 +2838,24 @@ class MainWindow(QMainWindow):
                     self.log("  • Kept only the largest shell")
             self.set_mesh(fixed)
             if fill_enabled and report.holes_left > 0:
+                skips = report.hole_skips or {}
+                if skips:
+                    detail = ", ".join(
+                        f"{k.replace('_', ' ')}: {n}" for k, n in skips.items()
+                    )
+                    question = (
+                        f"Open boundaries left: {report.holes_left} ({detail}).\n"
+                        "Close them with surface reconstruction (Poisson)?"
+                    )
+                else:
+                    question = (
+                        f"Holes larger than {limit:g} mm left open: {report.holes_left}.\n"
+                        "Close them with surface reconstruction (Poisson)?"
+                    )
                 answer = QMessageBox.question(
                     self,
                     "meshfix",
-                    f"Holes larger than {limit:g} mm left open: {report.holes_left}.\n"
-                    "Close them with surface reconstruction (Poisson)?",
+                    question,
                     QMessageBox.Yes | QMessageBox.No,
                     QMessageBox.Yes,
                 )

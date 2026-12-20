@@ -263,6 +263,34 @@ def pipe_wall_defect(
     return clean, defect, np.flatnonzero(~keep)
 
 
+def pipe_wall_hole(
+    radius: float = 10.0,
+    height: float = 40.0,
+    sections: int = 64,
+    rows: int = 41,
+    hole_radius: float = 10.0,
+) -> core.Mesh:
+    angles = np.linspace(0.0, 2.0 * np.pi, sections, endpoint=False)
+    zs = np.linspace(0.0, height, rows)
+    verts = np.array(
+        [(radius * np.cos(a), radius * np.sin(a), z) for z in zs for a in angles]
+    )
+    faces = []
+    for r in range(rows - 1):
+        for s in range(sections):
+            a = r * sections + s
+            b = r * sections + (s + 1) % sections
+            c = (r + 1) * sections + s
+            d = (r + 1) * sections + (s + 1) % sections
+            faces.append((a, b, d))
+            faces.append((a, d, c))
+    faces = np.asarray(faces, dtype=np.int64)
+    centers = verts[faces].mean(axis=1)
+    dist = np.linalg.norm(centers - np.array([radius, 0.0, height / 2.0]), axis=1)
+    keep = ~(dist < hole_radius)
+    return core.Mesh(verts, faces[keep].astype(np.int32))
+
+
 def noisy_sphere(
     radius: float = 20.0,
     subdivisions: int = 4,
