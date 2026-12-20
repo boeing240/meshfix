@@ -18,8 +18,12 @@ from .core import (
     taubin_smooth,
     weld_exact,
 )
+from .steps import LoopSnapshot, RepairPolicy, StepExecutor
 
 __all__ = [
+    "LoopSnapshot",
+    "RepairPolicy",
+    "StepExecutor",
     "Diagnostics",
     "Mesh",
     "RepairParams",

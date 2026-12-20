@@ -1,7 +1,7 @@
 {
   "suite": "synthetic",
   "meta": {
-    "commit": "5ae4265302db34f25e90aa59a2e4aea9cb3d52d6",
+    "commit": "82b363404100226bb5ec514d7f5e4a80a6c8d6c6",
     "dirty": true,
     "python": "3.14.3",
     "platform": "Windows-11-10.0.22631-SP0",
@@ -11,7 +11,7 @@
       "pymeshlab": ""
     },
     "seed": 42,
-    "timestamp": "2026-12-20T13:16:08.990560+00:00"
+    "timestamp": "2026-12-20T13:28:31.592513+00:00"
   },
   "scenarios": [
     {
@@ -30,7 +30,8 @@
         "repair_non_manifold": true,
         "fill_holes": true,
         "smooth": true,
-        "simplify": true
+        "simplify": true,
+        "policy": null
       },
       "removed_faces": 0,
       "before": {
@@ -88,7 +89,7 @@
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.062,
+      "seconds": 0.053,
       "peak_memory_mb": 0.0
     },
     {
@@ -107,7 +108,8 @@
         "repair_non_manifold": true,
         "fill_holes": true,
         "smooth": true,
-        "simplify": true
+        "simplify": true,
+        "policy": null
       },
       "removed_faces": 0,
       "before": {
@@ -165,7 +167,7 @@
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.06,
+      "seconds": 0.052,
       "peak_memory_mb": 0.0
     },
     {
@@ -229,7 +231,8 @@
         "repair_non_manifold": true,
         "fill_holes": true,
         "smooth": true,
-        "simplify": true
+        "simplify": true,
+        "policy": null
       },
       "removed_faces": 27,
       "before": {
@@ -289,7 +292,7 @@
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.146,
+      "seconds": 0.894,
       "peak_memory_mb": 0.0
     },
     {
@@ -308,7 +311,8 @@
         "repair_non_manifold": true,
         "fill_holes": true,
         "smooth": true,
-        "simplify": true
+        "simplify": true,
+        "policy": null
       },
       "removed_faces": 0,
       "before": {
@@ -362,7 +366,7 @@
         "skipped": [],
         "removed_components": 1
       },
-      "seconds": 0.21,
+      "seconds": 2.651,
       "peak_memory_mb": 0.0
     },
     {
@@ -381,7 +385,8 @@
         "repair_non_manifold": false,
         "fill_holes": false,
         "smooth": true,
-        "simplify": false
+        "simplify": false,
+        "policy": null
       },
       "removed_faces": 0,
       "before": {
@@ -435,7 +440,7 @@
         ],
         "removed_components": 0
       },
-      "seconds": 0.144,
+      "seconds": 0.184,
       "peak_memory_mb": 0.0,
       "extra_before": {
         "radial_rms": 0.15095018836932847

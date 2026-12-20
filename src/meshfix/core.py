@@ -13,6 +13,18 @@ from scipy.sparse import coo_matrix, diags
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import ConvexHull, cKDTree
 
+from .steps import (
+    LoopSnapshot,
+    RepairPolicy,
+    StepExecutor,
+    geometrically_equal,
+    match_snapshots,
+    snap_matches,
+    snapshot_loop,
+    validate_mesh,
+    validate_policy,
+)
+
 
 @dataclass
 class Mesh:
@@ -79,6 +91,7 @@ class RepairParams:
     fill_holes: bool = True
     smooth: bool = True
     simplify: bool = True
+    policy: RepairPolicy | None = None
 
 
 @dataclass
@@ -92,6 +105,12 @@ class RepairReport:
     holes_closed: int = 0
     holes_left: int = 0
     hole_skips: dict[str, int] = field(default_factory=dict)
+    status: str = "unchanged"
+    goal_met: bool = False
+    remaining_target_defects: int = 0
+    protected_loops_preserved: int = 0
+    operations: list[dict] = field(default_factory=list)
+    reason: str = ""
 
 
 def _directed_edges(faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -1382,60 +1401,21 @@ def _from_ms(ms: ml.MeshSet, source: str | None) -> Mesh:
     )
 
 
-@dataclass
-class _LoopSnapshot:
-    center: np.ndarray
-    normal: np.ndarray
-    diameter: float
-    edges: int
-    perimeter: float
-    tol: float
-
-
-def _loop_snapshot(vertices: np.ndarray, loop: list[int]) -> _LoopSnapshot:
-    idx = np.asarray(loop, dtype=np.int64)
-    pts = np.asarray(vertices, dtype=np.float64)[idx]
-    center = pts.mean(axis=0)
-    _, _, vt = np.linalg.svd(pts - center, full_matrices=False)
-    diameter = loop_diameter(vertices, idx)
-    edges = np.roll(pts, -1, axis=0) - pts
-    perimeter = float(np.sum(np.linalg.norm(edges, axis=1)))
-    tol = max(1e-6, 0.03 * max(diameter, 1e-9))
-    return _LoopSnapshot(center, vt[2], diameter, len(loop), perimeter, tol)
-
-
-def _snap_matches(a: _LoopSnapshot, b: _LoopSnapshot) -> bool:
-    tol = max(a.tol, b.tol)
-    if float(np.linalg.norm(a.center - b.center)) > tol:
-        return False
-    if abs(a.diameter - b.diameter) > tol:
-        return False
-    if abs(a.perimeter - b.perimeter) > tol:
-        return False
-    return abs(float(a.normal @ b.normal)) >= float(np.cos(np.radians(10.0)))
+_LoopSnapshot = LoopSnapshot
+_loop_snapshot = snapshot_loop
+_snap_matches = snap_matches
 
 
 def _match_loops(
-    vertices: np.ndarray, loops: list[list[int]], snaps: list[_LoopSnapshot]
+    vertices: np.ndarray, loops: list[list[int]], snaps: list[LoopSnapshot]
 ) -> list[int | None]:
     if not snaps:
         return []
-    geoms = [_loop_snapshot(vertices, lp) for lp in loops]
-    used: set[int] = set()
-    out: list[int | None] = []
-    for snap in snaps:
-        found = None
-        for j, geom in enumerate(geoms):
-            if j not in used and _snap_matches(snap, geom):
-                found = j
-                break
-        if found is not None:
-            used.add(found)
-        out.append(found)
-    return out
+    geoms = [snapshot_loop(vertices, lp) for lp in loops]
+    return match_snapshots(geoms, snaps)
 
 
-def _protected_kept(mesh: Mesh, snaps: list[_LoopSnapshot]) -> bool:
+def _protected_kept(mesh: Mesh, snaps: list[LoopSnapshot]) -> bool:
     if not snaps:
         return True
     v = np.asarray(mesh.vertices, dtype=np.float64)
@@ -1444,8 +1424,8 @@ def _protected_kept(mesh: Mesh, snaps: list[_LoopSnapshot]) -> bool:
 
 
 def _fill_decision(
-    mesh: Mesh, max_diameter: float | None, snaps: list[_LoopSnapshot]
-) -> tuple[list[list[int]], list[_LoopSnapshot]]:
+    mesh: Mesh, max_diameter: float | None, snaps: list[LoopSnapshot]
+) -> tuple[list[list[int]], list[LoopSnapshot]]:
     v = np.asarray(mesh.vertices, dtype=np.float64)
     f = np.asarray(mesh.faces, dtype=np.int64)
     loops = boundary_loops(f, len(v))
@@ -1487,66 +1467,146 @@ def _check_limit(value: object, name: str) -> float:
     return out
 
 
+def _same_geometry(a: Mesh, b: Mesh) -> bool:
+    return geometrically_equal(a, b)
+
+
 def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, RepairReport]:
     params = params or RepairParams()
     limit = _check_limit(params.max_hole_diameter, "max_hole_diameter")
+    validate_mesh(mesh.vertices, mesh.faces)
+    if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
+        report = RepairReport(before=diagnose(mesh), reason="empty_mesh")
+        return mesh.copy(), report
     fill_enabled = bool(params.fill_holes) and limit > 0
+    policy = validate_policy(
+        params.policy or RepairPolicy(), len(mesh.vertices)
+    )
     report = RepairReport(before=diagnose(mesh))
     steps = report.steps
     skipped = report.skipped
-    work = mesh
-    snaps: list[_LoopSnapshot] = []
-    targets: list[_LoopSnapshot] = []
+    snaps: list[LoopSnapshot] = list(policy.protected_loops)
+    targets: list[LoopSnapshot] = []
 
-    def commit(candidate: Mesh, label: str) -> bool:
-        nonlocal work
-        if snaps and not _protected_kept(candidate, snaps):
-            skipped.append(f"{label}: rolled back, protected boundary changed")
-            return False
-        work = candidate
-        return True
+    def boundaries(m: Mesh) -> list[tuple[LoopSnapshot, str]]:
+        v = np.asarray(m.vertices, dtype=np.float64)
+        f = np.asarray(m.faces, dtype=np.int64)
+        loops = real_loops(f, len(v))
+        info = classify_holes(v, f, loops, max_diameter=limit)
+        return [
+            (snapshot_loop(v, lp), h.decision)
+            for lp, h in zip(loops, info)
+        ]
 
-    def remember(fresh: list[_LoopSnapshot]) -> None:
+    def intersection_mask(m: Mesh) -> np.ndarray:
+        return self_intersection_mask(m)
+
+    def component_count(m: Mesh) -> int:
+        _, sizes = components(np.asarray(m.faces, dtype=np.int64), len(m.vertices))
+        return int(len(sizes))
+
+    executor = StepExecutor(
+        mesh,
+        policy=policy,
+        hooks={
+            "boundaries": boundaries,
+            "intersection_mask": intersection_mask,
+            "components": component_count,
+        },
+    )
+    executor.set_protected(snaps)
+
+    def run_step(
+        name: str,
+        fn,
+        *,
+        local: bool = False,
+        allow_closed_loops: bool = False,
+        allow_component_loss: bool = False,
+        allow_new_loops: bool = False,
+        params_used: dict | None = None,
+        reason: str = "",
+    ) -> bool:
+        ok = executor.run(
+            name,
+            fn,
+            params=params_used,
+            reason=reason,
+            local=local,
+            allow_closed_loops=allow_closed_loops,
+            allow_component_loss=allow_component_loss,
+            allow_new_loops=allow_new_loops,
+        )
+        last = executor.records[-1] if executor.records else {}
+        if last.get("status") == "rolled_back":
+            skipped.append(f"{name}: rolled back, {last['reason']}")
+        return ok and last.get("status") == "applied"
+
+    def remember(fresh: list[LoopSnapshot]) -> None:
         for snap in fresh:
             if not any(_snap_matches(snap, known) for known in snaps):
                 snaps.append(snap)
+        executor.set_protected(snaps)
 
     def fill_pass(attempts: int) -> None:
         for _ in range(attempts):
-            allowed, fresh = _fill_decision(work, limit, snaps)
+            allowed, fresh = _fill_decision(executor.current, limit, snaps)
             remember(fresh)
             if not allowed:
                 return
-            v_before = np.asarray(work.vertices, dtype=np.float64)
+            v_before = np.asarray(executor.current.vertices, dtype=np.float64)
             for lp in allowed:
                 snap = _loop_snapshot(v_before, lp)
                 if not any(_snap_matches(snap, known) for known in targets):
                     targets.append(snap)
-            candidate, filled = fill_holes(work, allowed_loops=allowed)
-            if not commit(candidate, "Fill holes"):
+            filled_box = {"filled": 0}
+
+            def _fill(m: Mesh, allowed=allowed, box=filled_box) -> Mesh:
+                cand, count = fill_holes(m, allowed_loops=allowed)
+                box["filled"] = int(count)
+                return cand
+
+            if not run_step(
+                "Fill holes",
+                _fill,
+                allow_closed_loops=True,
+                params_used={"allowed_loops": len(allowed), "limit": limit},
+                reason="fill_defects",
+            ):
                 return
-            if filled == 0:
+            if filled_box["filled"] == 0:
                 return
 
     if params.weld:
-        ms = _to_ms(mesh)
-        ms.meshing_merge_close_vertices(threshold=ml.PercentageValue(params.weld_percent))
-        ms.meshing_remove_duplicate_vertices()
-        ms.meshing_remove_null_faces()
-        ms.meshing_remove_duplicate_faces()
-        ms.meshing_remove_unreferenced_vertices()
-        candidate = _from_ms(ms, mesh.source)
-        if commit(candidate, "Clean up"):
-            if len(work.faces) < len(mesh.faces):
-                steps.append(f"Removed extra faces: {len(mesh.faces) - len(work.faces)}")
-        else:
-            work = mesh.copy()
+        def _clean(m: Mesh) -> Mesh:
+            ms = _to_ms(m)
+            ms.meshing_merge_close_vertices(
+                threshold=ml.PercentageValue(params.weld_percent)
+            )
+            ms.meshing_remove_duplicate_vertices()
+            ms.meshing_remove_null_faces()
+            ms.meshing_remove_duplicate_faces()
+            ms.meshing_remove_unreferenced_vertices()
+            return _from_ms(ms, mesh.source)
+
+        before_faces = len(mesh.faces)
+        if run_step(
+            "Clean up",
+            _clean,
+            params_used={"weld_percent": params.weld_percent},
+        ):
+            if len(executor.current.faces) < before_faces:
+                steps.append(
+                    f"Removed extra faces: {before_faces - len(executor.current.faces)}"
+                )
     else:
+        executor.skip("Clean up", "disabled")
         skipped.append("Clean up")
-        work = mesh.copy()
 
     if params.remove_fragments:
-        comp, sizes = components(work.faces, len(work.vertices))
+        comp, sizes = components(
+            executor.current.faces, len(executor.current.vertices)
+        )
         if len(sizes) > 1:
             threshold = max(1, int(sizes[0] * params.min_component_fraction))
             keep = sizes >= threshold
@@ -1554,39 +1614,62 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
             removed = int((~keep).sum())
             if removed > 0:
                 mask = keep[comp]
-                faces_kept = work.faces[mask]
-                v, f = _compact(work.vertices, faces_kept)
-                if commit(Mesh(v, f, mesh.source), "Remove small fragments"):
+
+                def _remove(m: Mesh, mask=mask) -> Mesh:
+                    faces_kept = m.faces[mask]
+                    v, f = _compact(m.vertices, faces_kept)
+                    return Mesh(v, f, mesh.source)
+
+                if run_step(
+                    "Remove small fragments",
+                    _remove,
+                    allow_component_loss=True,
+                    params_used={"removed": removed},
+                ):
                     report.removed_components = removed
                     steps.append(f"Removed small fragments: {removed}")
             if len(report.large_components) > 1:
                 steps.append(f"Large shells: {len(report.large_components)}")
     else:
+        executor.skip("Remove small fragments", "disabled")
         skipped.append("Remove small fragments")
 
     if params.repair_non_manifold:
-        commit(orient_outward(work), "Orient outward")
+        run_step("Orient outward", orient_outward)
     else:
+        executor.skip("Repair topology", "disabled")
         skipped.append("Repair topology")
 
     if fill_enabled:
         fill_pass(2)
     else:
+        executor.skip("Fill holes", "disabled")
         skipped.append("Fill holes")
         report.holes_closed = 0
 
     if params.repair_non_manifold:
-        ms = _to_ms(work)
-        ms.meshing_repair_non_manifold_edges()
-        ms.meshing_repair_non_manifold_vertices()
-        candidate = orient_outward(_from_ms(ms, mesh.source))
-        if commit(candidate, "Repair topology"):
+        def _repair_topo(m: Mesh) -> Mesh:
+            ms = _to_ms(m)
+            ms.meshing_repair_non_manifold_edges()
+            ms.meshing_repair_non_manifold_vertices()
+            return orient_outward(_from_ms(ms, mesh.source))
+
+        if run_step(
+            "Repair topology",
+            _repair_topo,
+            allow_closed_loops=True,
+            allow_new_loops=True,
+        ):
             if fill_enabled:
                 fill_pass(1)
 
     if fill_enabled and targets:
-        final_loops = boundary_loops(work.faces, len(work.vertices))
-        geoms = [_loop_snapshot(work.vertices, lp) for lp in final_loops]
+        final_loops = boundary_loops(
+            executor.current.faces, len(executor.current.vertices)
+        )
+        geoms = [
+            _loop_snapshot(executor.current.vertices, lp) for lp in final_loops
+        ]
         closed = sum(
             1 for t in targets if not any(_snap_matches(t, g) for g in geoms)
         )
@@ -1595,19 +1678,55 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
             steps.append(f"Filled holes: {closed} (up to {limit:g} mm)")
 
     if params.smooth and params.smooth_iterations > 0:
-        candidate = taubin_smooth(work, iterations=int(params.smooth_iterations))
-        if commit(candidate, "Smooth"):
-            steps.append(f"Shape-preserving smoothing: {params.smooth_iterations} steps")
+        def _smooth(m: Mesh) -> Mesh:
+            return taubin_smooth(m, iterations=int(params.smooth_iterations))
+
+        run_step(
+            "Smooth",
+            _smooth,
+            params_used={"iterations": int(params.smooth_iterations)},
+        )
+        last = executor.records[-1] if executor.records else {}
+        if last.get("status") in ("applied", "skipped"):
+            steps.append(
+                f"Shape-preserving smoothing: {params.smooth_iterations} steps"
+            )
     elif not params.smooth:
+        executor.skip("Smooth", "disabled")
         skipped.append("Smooth")
 
-    if params.simplify and len(work.faces) > params.decimate_threshold:
-        before_faces = len(work.faces)
-        candidate = decimate(work, params.decimate_target)
-        if commit(candidate, "Simplify"):
-            steps.append(f"Simplified: {before_faces} → {len(work.faces)} triangles")
+    if params.simplify and len(executor.current.faces) > params.decimate_threshold:
+        before_faces = len(executor.current.faces)
+        target = int(params.decimate_target)
+
+        def _simplify(m: Mesh) -> Mesh:
+            return decimate(m, target)
+
+        if run_step("Simplify", _simplify, params_used={"target_faces": target}):
+            steps.append(
+                f"Simplified: {before_faces} → {len(executor.current.faces)} triangles"
+            )
     elif not params.simplify:
+        executor.skip("Simplify", "disabled")
         skipped.append("Simplify")
+
+    def _final_check(m: Mesh) -> str | None:
+        if len(m.vertices) == 0 or len(m.faces) == 0:
+            return "empty mesh"
+        if not np.isfinite(np.asarray(m.vertices, dtype=np.float64)).all():
+            return "non-finite coordinates"
+        if snaps and not _protected_kept(m, snaps):
+            return "protected boundary changed"
+        return None
+
+    work = executor.finish(_final_check)
+    final_rejected = bool(executor.final_reason)
+    if final_rejected:
+        skipped.append(f"Final check: rolled back, {executor.final_reason}")
+        report.removed_components = 0
+        report.large_components = []
+        report.holes_closed = 0
+        steps.clear()
 
     loops_left = _real_loops(
         boundary_loops(work.faces, len(work.vertices)),
@@ -1615,13 +1734,12 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         len(work.vertices),
     )
     report.holes_left = len(loops_left)
+    info_left = (
+        classify_holes(work.vertices, work.faces, loops_left, max_diameter=limit)
+        if loops_left
+        else []
+    )
     if fill_enabled and loops_left:
-        info_left = classify_holes(
-            work.vertices,
-            work.faces,
-            loops_left,
-            max_diameter=limit,
-        )
         skips: dict[str, int] = {}
         for h in info_left:
             key = _skip_reason(h)
@@ -1634,10 +1752,35 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
             f"Open boundaries remaining: {report.holes_left} ({shown} mm; {parts}) — "
             "select a boundary and fill it, or run Reconstruct"
         )
-
+    report.remaining_target_defects = sum(
+        1 for h in info_left if h.decision == "fill"
+    )
+    report.protected_loops_preserved = sum(
+        1 for m in _match_loops(work.vertices, loops_left, snaps) if m is not None
+    )
     report.after = diagnose(work)
+    protected_ok = report.protected_loops_preserved == len(snaps)
+    goal_met = report.remaining_target_defects == 0 and protected_ok
+    if policy.goal == "watertight":
+        goal_met = goal_met and bool(report.after.watertight)
+    report.goal_met = bool(goal_met and not final_rejected)
+    failed_steps = [r for r in executor.records if r["status"] == "failed"]
+    same_geom = _same_geometry(mesh, work)
+    if final_rejected:
+        report.status = "failed"
+        report.reason = executor.final_reason
+    elif not same_geom:
+        report.status = (
+            "success" if (report.goal_met and not failed_steps) else "partial"
+        )
+    elif failed_steps:
+        report.status = "failed"
+    else:
+        report.status = "unchanged"
+    report.operations = list(executor.records)
+    if report.status == "failed" and not report.reason and failed_steps:
+        report.reason = failed_steps[0]["reason"]
     return work, report
-
 
 def decimate(mesh: Mesh, target_faces: int) -> Mesh:
     if len(mesh.faces) <= target_faces:
