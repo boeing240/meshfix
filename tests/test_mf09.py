@@ -103,6 +103,44 @@ class SimplifyToleranceTests(unittest.TestCase):
             )
             print("DBG dev", steps.measure_rebuild_deviation(body, direct))
             print("DBG mask", int(core.self_intersection_mask(body).sum()), int(core.self_intersection_mask(direct).sum()))
+            mask = core.self_intersection_mask(direct)
+            idx = np.flatnonzero(mask)
+            print("DBG si_faces", idx.tolist())
+            dv = np.asarray(direct.vertices, dtype=np.float64)
+            df = np.asarray(direct.faces, dtype=np.int64)
+            for fi in idx[:8]:
+                tri = dv[df[fi]]
+                area = 0.5 * np.linalg.norm(np.cross(tri[1] - tri[0], tri[2] - tri[0]))
+                print("DBG face", int(fi), np.round(tri, 6).tolist(), "area", float(area))
+            print("DBG verts_sum", float(np.round(dv, 9).sum()), "faces_sum", int(df.sum()))
+            ms = core._to_ms(body)
+            ms.set_selection_none()
+            ms.meshing_decimation_quadric_edge_collapse(
+                targetfacenum=int(target), preserveboundary=True, preservetopology=True,
+                qualitythr=0.1, optimalplacement=False, autoclean=True,
+            )
+            plain = core._from_ms(ms, body.source)
+            print("DBG plain", len(plain.faces), int(core.self_intersection_mask(plain).sum()))
+            ms2 = core._to_ms(body)
+            ms2.set_selection_none()
+            ms2.meshing_decimation_quadric_edge_collapse(
+                targetfacenum=int(target), preserveboundary=True, preservetopology=True,
+                qualitythr=0.1, optimalplacement=True, autoclean=True,
+            )
+            opt = core._from_ms(ms2, body.source)
+            print("DBG opt", len(opt.faces), int(core.self_intersection_mask(opt).sum()))
+            ms3 = core._to_ms(body)
+            ms3.set_selection_none()
+            ms3.meshing_decimation_quadric_edge_collapse(
+                targetfacenum=int(target), preserveboundary=True, preservetopology=True,
+                qualitythr=0.1, optimalplacement=False, autoclean=True,
+            )
+            ms3.meshing_repair_non_manifold_edges()
+            ms3.meshing_repair_non_manifold_vertices()
+            ms3.meshing_remove_unreferenced_vertices()
+            ms3.compute_selection_by_self_intersections_per_face()
+            sel = np.asarray(ms3.current_mesh().face_selection_array(), dtype=bool)
+            print("DBG ms3", ms3.current_mesh().face_number(), int(sel.sum()), sel.shape, int(sel[:len(df)].sum()))
         self.assertEqual(len(fixed.faces), target)
         self.assertTrue(core.diagnose(fixed).watertight)
         self.assertTrue(any("Simplified:" in step for step in report.steps))
