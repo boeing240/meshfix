@@ -89,6 +89,20 @@ class SimplifyToleranceTests(unittest.TestCase):
             policy=steps.RepairPolicy(tolerance=0.05),
         )
         fixed, report = core.repair(body, params)
+        if len(fixed.faces) != target:
+            print("DBG skipped", report.skipped)
+            for o in report.operations:
+                print("DBG op", o["name"], o["status"], o.get("reason"), o.get("after"))
+            info = {}
+            direct = core.decimate(body, target, tolerance=0.05, info=info)
+            d = core.diagnose(direct)
+            print(
+                "DBG direct", len(direct.faces), info, d.watertight, d.components,
+                d.boundary_edges, d.self_intersections, d.non_manifold_edges,
+                d.non_manifold_vertices,
+            )
+            print("DBG dev", steps.measure_rebuild_deviation(body, direct))
+            print("DBG mask", int(core.self_intersection_mask(body).sum()), int(core.self_intersection_mask(direct).sum()))
         self.assertEqual(len(fixed.faces), target)
         self.assertTrue(core.diagnose(fixed).watertight)
         self.assertTrue(any("Simplified:" in step for step in report.steps))
