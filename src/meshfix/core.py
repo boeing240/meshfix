@@ -22,6 +22,7 @@ from .steps import (
     point_to_surface,
     snap_matches,
     snapshot_loop,
+    validate_mask,
     validate_mesh,
     validate_policy,
 )
@@ -1928,8 +1929,32 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
             steps.append(f"Filled holes: {closed} (up to {limit:g} mm)")
 
     if params.smooth and params.smooth_iterations > 0:
+        smooth_box = {"iterations": 0, "spikes": 0}
+        allowed = policy.allowed_vertex_mask
+
         def _smooth(m: Mesh) -> Mesh:
-            return taubin_smooth(m, iterations=int(params.smooth_iterations))
+            mask = (
+                allowed
+                if allowed is not None and len(allowed) == len(m.vertices)
+                else None
+            )
+            out, spikes = remove_spikes(
+                m,
+                face_mask=None if mask is None else np.all(mask[m.faces], axis=1),
+                factor=1.5,
+            )
+            out, used = denoise_mesh(
+                out,
+                iterations=int(params.smooth_iterations),
+                allowed_vertex_mask=mask,
+            )
+            face_sel = (
+                None if mask is None else np.all(mask[out.faces], axis=1)
+            )
+            out, more = remove_spikes(out, face_mask=face_sel, factor=1.5)
+            smooth_box["iterations"] = int(used)
+            smooth_box["spikes"] = int(spikes + more)
+            return out
 
         run_step(
             "Smooth",
@@ -1937,7 +1962,14 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
             params_used={"iterations": int(params.smooth_iterations)},
         )
         last = executor.records[-1] if executor.records else {}
-        if last.get("status") in ("applied", "skipped"):
+        if last.get("status") == "applied":
+            if smooth_box["spikes"]:
+                steps.append(f"Removed spikes: {smooth_box['spikes']}")
+            if smooth_box["iterations"]:
+                steps.append(
+                    f"Shape-preserving smoothing: {params.smooth_iterations} steps"
+                )
+        elif last.get("status") == "skipped":
             steps.append(
                 f"Shape-preserving smoothing: {params.smooth_iterations} steps"
             )
@@ -2220,6 +2252,112 @@ def taubin_smooth(
         avg = lap @ v
         v[idx] += mu * (avg[idx] - v[idx])
     return Mesh(v, mesh.faces.copy(), mesh.source)
+
+
+def denoise_mesh(
+    mesh: Mesh,
+    iterations: int = 10,
+    allowed_vertex_mask: np.ndarray | None = None,
+    group: int = 2,
+) -> tuple[Mesh, int]:
+    """Remove systematic surface noise locally while pinning sharp shape.
+
+    Spikes are handled separately by spike_vertex_mask/remove_spikes. Noise is
+    detected on free faces by local normal variation, including a statistical
+    tail for low-amplitude noise, then grown through face adjacency only so it
+    cannot jump across a narrow gap. Sharp creases, open boundaries, planar
+    landing patches and vertices outside allowed_vertex_mask stay fixed.
+    """
+    v, f = validate_mesh(mesh.vertices, mesh.faces)
+    v = np.asarray(v, dtype=np.float64)
+    f = np.asarray(f, dtype=np.int64)
+    limit = int(iterations)
+    allowed = validate_mask(allowed_vertex_mask, len(v), "allowed_vertex_mask")
+    if len(v) == 0 or len(f) == 0 or limit <= 0:
+        return mesh.copy(), 0
+    protected = _feature_vertex_mask(v, f)
+    flat = planar_face_mask(mesh)
+    if flat.any():
+        protected[np.unique(f[flat])] = True
+    if allowed is not None:
+        protected |= ~allowed
+    rough = rough_face_mask(mesh)
+    if not rough.any():
+        return mesh.copy(), 0
+    unit, _ = _face_normals(v, f)
+    fa, fb = _face_adjacency(f, len(v))
+    if not len(fa):
+        return mesh.copy(), 0
+    dots = np.clip(np.einsum("ij,ij->i", unit[fa], unit[fb]), -1.0, 1.0)
+    variation = _face_variation(
+        len(f), fa, fb, np.degrees(np.arccos(dots))
+    )
+    free = ~protected[f].any(axis=1)
+    if not free.any():
+        return mesh.copy(), 0
+    median = float(np.median(variation[free]))
+    widespread = median > 5.0 and float(rough.mean()) >= 0.05
+    if widespread:
+        selected = free.copy()
+    else:
+        noisy = rough.copy()
+        if median > 1e-9:
+            noisy |= variation > 2.0 * median
+        selected = noisy & free
+    add = np.zeros(len(f), dtype=bool)
+    touch = selected[fa] | selected[fb]
+    add[fa[touch]] = True
+    add[fb[touch]] = True
+    selected |= add & free
+    movable = np.zeros(len(v), dtype=bool)
+    movable[np.unique(f[selected])] = True
+    movable &= ~protected
+    if not movable.any():
+        return mesh.copy(), 0
+
+    def error(m: Mesh) -> float:
+        unit_now, _ = _face_normals(m.vertices, m.faces)
+        dots_now = np.clip(
+            np.einsum("ij,ij->i", unit_now[fa], unit_now[fb]), -1.0, 1.0
+        )
+        angles_now = np.degrees(np.arccos(dots_now))
+        variation_now = _face_variation(len(f), fa, fb, angles_now)
+        return float(variation_now[selected].mean())
+
+    current = mesh
+    best = mesh
+    best_error = error(current)
+    initial_rough = int(rough.sum())
+    used = 0
+    step_size = max(1, int(group))
+    while used < limit:
+        step = min(step_size, limit - used)
+        candidate = taubin_smooth(
+            current,
+            iterations=step,
+            vertex_mask=movable,
+            crease_deg=None,
+        )
+        candidate_error = error(candidate)
+        candidate_rough = int(rough_face_mask(candidate).sum())
+        if widespread:
+            gain = candidate_error < best_error * 0.999
+        else:
+            gain = candidate_error < best_error * 0.95
+        # Accept a modest gain only when the rough region is mostly cleared;
+        # otherwise demand a large gain so a repeated repair does not drift.
+        strong = (
+            candidate_rough <= initial_rough * 0.75
+            or candidate_error < best_error * 0.75
+        )
+        if gain and strong:
+            best = candidate
+            best_error = candidate_error
+            current = candidate
+            used += step
+        else:
+            break
+    return best, used
 
 
 def delete_faces(mesh: Mesh, face_mask: np.ndarray) -> Mesh:

@@ -1,7 +1,7 @@
 {
   "suite": "synthetic",
   "meta": {
-    "commit": "5833341103d02896eecfcf6894b838f495059383",
+    "commit": "3fe70877b3eb3eda55ad1ba5d3d01467558ece84",
     "dirty": true,
     "python": "3.14.3",
     "platform": "Windows-11-10.0.22631-SP0",
@@ -11,7 +11,7 @@
       "pymeshlab": ""
     },
     "seed": 42,
-    "timestamp": "2026-12-20T13:37:12.706728+00:00"
+    "timestamp": "2026-12-20T14:00:27.814344+00:00"
   },
   "scenarios": [
     {
@@ -89,7 +89,7 @@
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.055,
+      "seconds": 0.062,
       "peak_memory_mb": 0.0
     },
     {
@@ -167,7 +167,7 @@
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.053,
+      "seconds": 0.062,
       "peak_memory_mb": 0.0
     },
     {
@@ -212,7 +212,7 @@
         "hole_kinds": []
       },
       "report": null,
-      "seconds": 0.007,
+      "seconds": 0.008,
       "peak_memory_mb": 0.0
     },
     {
@@ -264,14 +264,14 @@
         "boundary_edges": 128,
         "watertight": false,
         "components": 1,
-        "volume": 8383.091719321263,
+        "volume": 8362.757243539112,
         "self_intersections": 0,
         "non_manifold_edges": 0,
         "non_manifold_vertices": 0,
         "inconsistent_edges": 0,
         "spikes": 0,
         "rough_faces": 6,
-        "median_edge": 2.500000000290925,
+        "median_edge": 2.5,
         "print_ready": false,
         "hole_kinds": [
           "opening",
@@ -292,7 +292,7 @@
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.881,
+      "seconds": 0.906,
       "peak_memory_mb": 0.0
     },
     {
@@ -342,14 +342,14 @@
         "boundary_edges": 0,
         "watertight": true,
         "components": 2,
-        "volume": 4.501515194466467,
+        "volume": 4.501204059736331,
         "self_intersections": 0,
         "non_manifold_edges": 0,
         "non_manifold_vertices": 0,
         "inconsistent_edges": 0,
         "spikes": 0,
-        "rough_faces": 48,
-        "median_edge": 0.07612561343004466,
+        "rough_faces": 52,
+        "median_edge": 0.0761528883598109,
         "print_ready": true,
         "hole_kinds": []
       },
@@ -360,12 +360,13 @@
         "steps": [
           "Removed extra faces: 3",
           "Filled holes: 1 (up to 3 mm)",
+          "Removed spikes: 4",
           "Shape-preserving smoothing: 10 steps"
         ],
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 1.908,
+      "seconds": 2.101,
       "peak_memory_mb": 0.0
     },
     {
@@ -413,14 +414,14 @@
         "boundary_edges": 0,
         "watertight": true,
         "components": 1,
-        "volume": 33468.76157102297,
+        "volume": 33469.10432536179,
         "self_intersections": 0,
         "non_manifold_edges": 0,
         "non_manifold_vertices": 0,
         "inconsistent_edges": 0,
         "spikes": 0,
         "rough_faces": 59,
-        "median_edge": 1.5348794968223498,
+        "median_edge": 1.5301993341292777,
         "print_ready": true,
         "hole_kinds": []
       },
@@ -439,13 +440,13 @@
         ],
         "removed_components": 0
       },
-      "seconds": 0.192,
+      "seconds": 0.333,
       "peak_memory_mb": 0.0,
       "extra_before": {
         "radial_rms": 0.15095018836932847
       },
       "extra_after": {
-        "radial_rms": 0.07418486300573399
+        "radial_rms": 0.07423613853433206
       },
       "noise_sigma": 0.15
     }
