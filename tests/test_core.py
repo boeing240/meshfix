@@ -40,14 +40,24 @@ class CoreTests(unittest.TestCase):
         fixed, report = core.repair(mesh)
         d = report.after
         self.assertTrue(d.watertight, d)
-        self.assertEqual(d.components, 1)
+        self.assertEqual(d.components, 2)
         self.assertEqual(d.holes, [])
         self.assertGreater(d.volume, 3.0)
         self.assertLess(d.volume, 5.0)
-        self.assertGreater(report.removed_components, 0)
+        self.assertEqual(report.removed_components, 0)
+        self.assertEqual(
+            [r["reason"] for r in report.component_decisions],
+            ["main", "closed"],
+        )
+        self.assertTrue(report.component_decisions[1]["closed"])
         self.assertGreater(report.holes_closed, 0)
         self.assertTrue(report.steps)
         self.assertEqual(report.skipped, [])
+        body = core.diagnose(core.keep_largest_component(fixed))
+        self.assertEqual(body.components, 1)
+        self.assertTrue(body.watertight)
+        self.assertGreater(body.volume, 3.0)
+        self.assertLess(body.volume, 5.0)
 
     def test_taubin_reduces_noise(self):
         mesh = trimesh.creation.icosphere(subdivisions=4)

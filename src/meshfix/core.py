@@ -19,6 +19,7 @@ from .steps import (
     StepExecutor,
     geometrically_equal,
     match_snapshots,
+    point_to_surface,
     snap_matches,
     snapshot_loop,
     validate_mesh,
@@ -102,6 +103,7 @@ class RepairReport:
     after: Diagnostics | None = None
     removed_components: int = 0
     large_components: list[int] = field(default_factory=list)
+    component_decisions: list[dict] = field(default_factory=list)
     holes_closed: int = 0
     holes_left: int = 0
     hole_skips: dict[str, int] = field(default_factory=dict)
@@ -145,6 +147,145 @@ def weld_exact(vertices: np.ndarray, faces: np.ndarray, source: str | None = Non
         & (new_faces[:, 0] != new_faces[:, 2])
     )
     return Mesh(new_vertices, new_faces[ok].astype(np.int32), source)
+
+
+def weld_distance(vertices: np.ndarray, weld_percent: float) -> float:
+    w = _check_limit(weld_percent, "weld_percent")
+    v = np.asarray(vertices, dtype=np.float64)
+    if len(v) == 0:
+        return 0.0
+    diag = float(np.linalg.norm(v.max(axis=0) - v.min(axis=0)))
+    return diag * w * 1e-4
+
+
+def clean_duplicates(mesh: Mesh) -> Mesh:
+    v = np.ascontiguousarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    if len(v) == 0 or len(f) == 0:
+        raise ValueError("Mesh has no triangles")
+    void = v.view(np.dtype((np.void, v.dtype.itemsize * 3))).ravel()
+    _, first, inverse = np.unique(void, return_index=True, return_inverse=True)
+    order = np.argsort(first)
+    u_to_new = np.empty(len(order), dtype=np.int64)
+    u_to_new[order] = np.arange(len(order))
+    v1 = v[first[order]]
+    f1 = u_to_new[inverse[f]]
+    tri = v1[f1]
+    area = np.linalg.norm(
+        np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1
+    )
+    ok = (
+        (f1[:, 0] != f1[:, 1])
+        & (f1[:, 1] != f1[:, 2])
+        & (f1[:, 0] != f1[:, 2])
+        & (area > 0.0)
+    )
+    f1 = f1[ok]
+    if len(f1) == 0:
+        raise ValueError("Mesh has no triangles")
+    keys = np.sort(f1, axis=1)
+    _, first_face = np.unique(keys, axis=0, return_index=True)
+    keep = np.zeros(len(f1), dtype=bool)
+    keep[first_face] = True
+    f1 = f1[keep]
+    used = np.unique(f1)
+    remap = np.full(len(v1), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    return Mesh(v1[used].copy(), remap[f1].astype(np.int32), mesh.source)
+
+
+def _vertex_normals(vertices: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    tri = vertices[faces]
+    fn = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    out = np.zeros_like(vertices)
+    for k in range(3):
+        np.add.at(out, faces[:, k], fn)
+    length = np.linalg.norm(out, axis=1)
+    length[length == 0.0] = 1.0
+    return out / length[:, None]
+
+
+def weld_seams(mesh: Mesh, distance: float) -> Mesh:
+    if distance <= 0.0:
+        return mesh.copy()
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    loops = boundary_loops(f, len(v))
+    if len(loops) < 2:
+        return mesh.copy()
+    owner = np.full(len(v), -1, dtype=np.int64)
+    shared = np.zeros(len(v), dtype=bool)
+    for i, lp in enumerate(loops):
+        for vid in lp:
+            if owner[vid] == -1:
+                owner[vid] = i
+            elif owner[vid] != i:
+                shared[vid] = True
+    normals = _vertex_normals(v, f)
+    usable = []
+    for lp in loops:
+        idx = np.asarray([x for x in lp if not shared[x]], dtype=np.int64)
+        usable.append(idx)
+    candidates: list[tuple[float, int, int]] = []
+    for i in range(len(usable)):
+        a = usable[i]
+        if len(a) < 3:
+            continue
+        pa = v[a]
+        na = normals[a]
+        edges_a = np.linalg.norm(pa - np.roll(pa, -1, axis=0), axis=1)
+        la = float(np.median(edges_a)) if len(edges_a) else 0.0
+        if la <= 0.0:
+            continue
+        for j in range(i + 1, len(usable)):
+            b = usable[j]
+            if len(b) < 3:
+                continue
+            pb = v[b]
+            nb = normals[b]
+            edges_b = np.linalg.norm(pb - np.roll(pb, -1, axis=0), axis=1)
+            lb = float(np.median(edges_b)) if len(edges_b) else 0.0
+            if lb <= 0.0:
+                continue
+            d_ab, j_ab = cKDTree(pb).query(pa, k=1)
+            _, i_ba = cKDTree(pa).query(pb, k=1)
+            pairs: list[tuple[float, int, int]] = []
+            for ia in range(len(a)):
+                ib = int(j_ab[ia])
+                if int(i_ba[ib]) != ia:
+                    continue
+                if float(d_ab[ia]) > distance:
+                    continue
+                if float(na[ia] @ nb[ib]) < 0.5:
+                    continue
+                pairs.append((float(d_ab[ia]), int(a[ia]), int(b[ib])))
+            if len(pairs) < 3:
+                continue
+            if len(pairs) < 0.5 * len(a) or len(pairs) < 0.5 * len(b):
+                continue
+            gaps = np.array([p[0] for p in pairs], dtype=np.float64)
+            if float(np.median(gaps)) > 0.1 * min(la, lb):
+                continue
+            candidates.extend(pairs)
+    if not candidates:
+        return mesh.copy()
+    candidates.sort(key=lambda item: item[0])
+    remap = np.arange(len(v), dtype=np.int64)
+    used = np.zeros(len(v), dtype=bool)
+    for _, va, vb in candidates:
+        if used[va] or used[vb]:
+            continue
+        remap[vb] = va
+        used[va] = True
+        used[vb] = True
+    f2 = remap[f]
+    ok = (
+        (f2[:, 0] != f2[:, 1])
+        & (f2[:, 1] != f2[:, 2])
+        & (f2[:, 0] != f2[:, 2])
+    )
+    out_v, out_f = _compact(v, f2[ok])
+    return Mesh(out_v, out_f.astype(np.int32), mesh.source)
 
 
 def load_mesh(path: str | Path) -> Mesh:
@@ -1471,9 +1612,79 @@ def _same_geometry(a: Mesh, b: Mesh) -> bool:
     return geometrically_equal(a, b)
 
 
+def _component_decisions(
+    mesh: Mesh,
+    min_fraction: float,
+    protected: list[int] | None = None,
+) -> list[dict]:
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    comp, sizes = components(f, len(v))
+    tri = v[f]
+    areas = 0.5 * np.linalg.norm(
+        np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1
+    )
+    main_faces = f[comp == 0]
+    main_area = float(areas[comp == 0].sum())
+    area_limit = main_area * min_fraction
+    threshold = max(1, int(sizes[0] * min_fraction))
+    protected_set = {int(c) for c in (protected or [])}
+    rows: list[dict] = []
+    for c in range(len(sizes)):
+        fi = np.flatnonzero(comp == c)
+        pts = v[np.unique(f[fi])]
+        lo = pts.min(axis=0)
+        hi = pts.max(axis=0)
+        bbox = hi - lo
+        diag = float(np.linalg.norm(bbox))
+        area = float(areas[fi].sum())
+        _, _, _, und_counts, _, _ = _unique_edges(f[fi], len(v))
+        closed = bool(not np.any(und_counts == 1))
+        if c == 0:
+            distance = 0.0
+        else:
+            distance = float(
+                point_to_surface(pts, v, main_faces, k=8).min()
+            )
+        if c == 0:
+            decision, reason = "keep", "main"
+        elif c in protected_set:
+            decision, reason = "keep", "protected"
+        elif closed:
+            decision, reason = "keep", "closed"
+        elif sizes[c] >= threshold or area >= area_limit:
+            decision, reason = "keep", "large"
+        elif distance > max(diag, 1e-9):
+            decision, reason = "remove", "debris"
+        else:
+            decision, reason = "keep", "ambiguous"
+        rows.append(
+            {
+                "index": int(c),
+                "faces": int(sizes[c]),
+                "area": area,
+                "bbox": [float(x) for x in bbox],
+                "bbox_diagonal": diag,
+                "closed": closed,
+                "distance": distance,
+                "decision": decision,
+                "reason": reason,
+            }
+        )
+    return rows
+
+
 def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, RepairReport]:
     params = params or RepairParams()
     limit = _check_limit(params.max_hole_diameter, "max_hole_diameter")
+    weld_percent = _check_limit(params.weld_percent, "weld_percent")
+    min_fraction = _check_limit(
+        params.min_component_fraction, "min_component_fraction"
+    )
+    if min_fraction > 1.0:
+        raise ValueError("min_component_fraction must be in [0, 1]")
+    if params.keep_components not in ("all", "largest"):
+        raise ValueError("keep_components must be 'all' or 'largest'")
     validate_mesh(mesh.vertices, mesh.faces)
     if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
         report = RepairReport(before=diagnose(mesh), reason="empty_mesh")
@@ -1578,22 +1789,22 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
                 return
 
     if params.weld:
+        weld_limit = weld_distance(mesh.vertices, weld_percent)
+
         def _clean(m: Mesh) -> Mesh:
-            ms = _to_ms(m)
-            ms.meshing_merge_close_vertices(
-                threshold=ml.PercentageValue(params.weld_percent)
-            )
-            ms.meshing_remove_duplicate_vertices()
-            ms.meshing_remove_null_faces()
-            ms.meshing_remove_duplicate_faces()
-            ms.meshing_remove_unreferenced_vertices()
-            return _from_ms(ms, mesh.source)
+            out = clean_duplicates(m)
+            if weld_limit > 0.0:
+                out = clean_duplicates(weld_seams(out, weld_limit))
+            return Mesh(out.vertices, out.faces, mesh.source)
 
         before_faces = len(mesh.faces)
         if run_step(
             "Clean up",
             _clean,
-            params_used={"weld_percent": params.weld_percent},
+            params_used={
+                "weld_percent": weld_percent,
+                "weld_distance": weld_limit,
+            },
         ):
             if len(executor.current.faces) < before_faces:
                 steps.append(
@@ -1607,10 +1818,19 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         comp, sizes = components(
             executor.current.faces, len(executor.current.vertices)
         )
+        decisions = _component_decisions(
+            executor.current, min_fraction, policy.protected_components
+        )
         if len(sizes) > 1:
-            threshold = max(1, int(sizes[0] * params.min_component_fraction))
-            keep = sizes >= threshold
-            report.large_components = [int(s) for s in sizes[keep]]
+            keep = np.array(
+                [d["decision"] == "keep" for d in decisions], dtype=bool
+            )
+            report.large_components = [
+                int(d["faces"])
+                for d in decisions
+                if d["decision"] == "keep"
+                and d["reason"] in ("main", "protected", "large")
+            ]
             removed = int((~keep).sum())
             if removed > 0:
                 mask = keep[comp]
@@ -1627,12 +1847,42 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
                     params_used={"removed": removed},
                 ):
                     report.removed_components = removed
+                    report.component_decisions = decisions
                     steps.append(f"Removed small fragments: {removed}")
+            else:
+                report.component_decisions = decisions
             if len(report.large_components) > 1:
                 steps.append(f"Large shells: {len(report.large_components)}")
+        else:
+            report.component_decisions = decisions
     else:
         executor.skip("Remove small fragments", "disabled")
         skipped.append("Remove small fragments")
+
+    if params.keep_components == "largest":
+        _, sizes_now = components(
+            executor.current.faces, len(executor.current.vertices)
+        )
+        if len(sizes_now) > 1:
+            shells_box = {"shells": 0}
+
+            def _keep_largest(m: Mesh, box=shells_box) -> Mesh:
+                out, shells, _ = remove_loose_parts(m)
+                box["shells"] = int(shells)
+                return out
+
+            if run_step(
+                "Keep largest component",
+                _keep_largest,
+                allow_component_loss=True,
+                params_used={"removed_shells": int(len(sizes_now) - 1)},
+                reason="keep_largest",
+            ):
+                report.removed_components += shells_box["shells"]
+                report.large_components = [int(sizes_now[0])]
+                steps.append(
+                    f"Kept largest component: removed {shells_box['shells']} shells"
+                )
 
     if params.repair_non_manifold:
         run_step("Orient outward", orient_outward)
@@ -1725,6 +1975,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         skipped.append(f"Final check: rolled back, {executor.final_reason}")
         report.removed_components = 0
         report.large_components = []
+        report.component_decisions = []
         report.holes_closed = 0
         steps.clear()
 

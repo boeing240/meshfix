@@ -1,7 +1,7 @@
 {
   "suite": "synthetic",
   "meta": {
-    "commit": "82b363404100226bb5ec514d7f5e4a80a6c8d6c6",
+    "commit": "5833341103d02896eecfcf6894b838f495059383",
     "dirty": true,
     "python": "3.14.3",
     "platform": "Windows-11-10.0.22631-SP0",
@@ -11,7 +11,7 @@
       "pymeshlab": ""
     },
     "seed": 42,
-    "timestamp": "2026-12-20T13:28:31.592513+00:00"
+    "timestamp": "2026-12-20T13:37:12.706728+00:00"
   },
   "scenarios": [
     {
@@ -89,7 +89,7 @@
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.053,
+      "seconds": 0.055,
       "peak_memory_mb": 0.0
     },
     {
@@ -167,7 +167,7 @@
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.052,
+      "seconds": 0.053,
       "peak_memory_mb": 0.0
     },
     {
@@ -292,7 +292,7 @@
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.894,
+      "seconds": 0.881,
       "peak_memory_mb": 0.0
     },
     {
@@ -336,20 +336,20 @@
         ]
       },
       "after": {
-        "vertices": 2463,
-        "faces": 4922,
+        "vertices": 2475,
+        "faces": 4942,
         "holes": 0,
         "boundary_edges": 0,
         "watertight": true,
-        "components": 1,
-        "volume": 4.157184201759648,
+        "components": 2,
+        "volume": 4.501515194466467,
         "self_intersections": 0,
         "non_manifold_edges": 0,
         "non_manifold_vertices": 0,
         "inconsistent_edges": 0,
         "spikes": 0,
-        "rough_faces": 28,
-        "median_edge": 0.07608791384899961,
+        "rough_faces": 48,
+        "median_edge": 0.07612561343004466,
         "print_ready": true,
         "hole_kinds": []
       },
@@ -359,14 +359,13 @@
         "hole_skips": {},
         "steps": [
           "Removed extra faces: 3",
-          "Removed small fragments: 1",
           "Filled holes: 1 (up to 3 mm)",
           "Shape-preserving smoothing: 10 steps"
         ],
         "skipped": [],
-        "removed_components": 1
+        "removed_components": 0
       },
-      "seconds": 2.651,
+      "seconds": 1.908,
       "peak_memory_mb": 0.0
     },
     {
@@ -440,7 +439,7 @@
         ],
         "removed_components": 0
       },
-      "seconds": 0.184,
+      "seconds": 0.192,
       "peak_memory_mb": 0.0,
       "extra_before": {
         "radial_rms": 0.15095018836932847
