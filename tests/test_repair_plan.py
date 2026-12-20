@@ -5,6 +5,7 @@ from unittest import mock
 
 import numpy as np
 import pymeshlab
+import trimesh
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -14,10 +15,15 @@ sys.path.insert(0, str(ROOT / "benchmarks"))
 from meshfix import core  # noqa: E402
 from fixtures import (  # noqa: E402
     box,
+    branched_boundary,
+    cup_with_ragged_recess,
+    folded_fan_with_twisted_rim,
     noisy_sphere,
     open_tube,
+    oval_tube,
     overlapping_boxes,
     pipe_wall_defect,
+    thick_ring_with_ragged_hole,
 )
 import repair as bench  # noqa: E402
 
@@ -221,6 +227,164 @@ class DiagnosticsReadinessTests(unittest.TestCase):
                 core.self_intersection_mask(mesh)
             with self.assertRaises(core.HealthCheckError):
                 core.non_manifold_vertex_mask(mesh)
+
+
+class HoleClassificationTests(unittest.TestCase):
+    def test_t04_tube_ends_are_openings_at_any_size_and_angle(self):
+        rot = trimesh.transformations.rotation_matrix(0.6, [0.3, 0.7, 0.2])
+        for radius in (1.0, 1.5, 2.0, 5.0, 10.0):
+            for sections in (32, 64):
+                for rotate in (False, True):
+                    mesh = open_tube(
+                        radius=radius, height=4.0 * radius, sections=sections
+                    )
+                    if rotate:
+                        mesh = core.Mesh(
+                            trimesh.transform_points(mesh.vertices, rot),
+                            mesh.faces.copy(),
+                        )
+                    loops = core.boundary_loops(mesh.faces, len(mesh.vertices))
+                    info = core.classify_holes(
+                        mesh.vertices,
+                        mesh.faces,
+                        loops,
+                        max_diameter=1.1 * 2.0 * radius,
+                    )
+                    self.assertEqual(len(loops), 2, (radius, sections, rotate))
+                    self.assertEqual(len(info), 2)
+                    for h in info:
+                        self.assertEqual(h.kind, "opening", h)
+                        self.assertFalse(h.ambiguous, h)
+                        self.assertTrue(h.valid, h)
+                        self.assertEqual(h.decision, "preserve", h)
+                        self.assertEqual(h.decision_reason, "opening", h)
+
+    def test_t05_ragged_side_cut_is_a_defect_while_ends_are_openings(self):
+        _, defect, _ = pipe_wall_defect(
+            radius=10.0, height=40.0, sections=64, rows=41, defect_radius=1.0
+        )
+        loops = core.boundary_loops(defect.faces, len(defect.vertices))
+        info = core.classify_holes(
+            defect.vertices, defect.faces, loops, max_diameter=3.0
+        )
+        self.assertEqual(len(loops), 3)
+        self.assertEqual(len(info), 3)
+        openings = [h for h in info if h.decision == "preserve"]
+        fills = [h for h in info if h.decision == "fill"]
+        self.assertEqual(len(openings), 2)
+        self.assertTrue(all(h.kind == "opening" for h in openings))
+        self.assertTrue(all(abs(h.diameter - 19.98) < 0.5 for h in openings))
+        self.assertEqual(len(fills), 1)
+        self.assertFalse(fills[0].ambiguous)
+        self.assertLess(fills[0].diameter, 3.0)
+        self.assertGreater(fills[0].tube, 0.8)
+
+    def test_t06_oval_branched_and_undefined_boundaries_are_not_auto_filled(self):
+        oval = oval_tube()
+        info = core.classify_holes(oval.vertices, oval.faces)
+        self.assertEqual(len(info), 2)
+        for h in info:
+            self.assertEqual(h.kind, "opening", h)
+            self.assertEqual(h.decision, "preserve", h)
+            self.assertFalse(h.ambiguous, h)
+            self.assertLess(h.ellipse, 0.1)
+            self.assertAlmostEqual(h.diameter, 14.14, delta=0.3)
+        fan = branched_boundary()
+        loops = core.boundary_loops(fan.faces, len(fan.vertices))
+        self.assertEqual(len(loops), 1)
+        counts: dict[tuple[int, int], int] = {}
+        for tri in fan.faces.tolist():
+            for a, b in ((0, 1), (1, 2), (2, 0)):
+                key = (min(tri[a], tri[b]), max(tri[a], tri[b]))
+                counts[key] = counts.get(key, 0) + 1
+        boundary = {k for k, c in counts.items() if c == 1}
+        for loop in loops:
+            for i in range(len(loop)):
+                a, b = loop[i], loop[(i + 1) % len(loop)]
+                self.assertIn((min(a, b), max(a, b)), boundary)
+        info = core.classify_holes(fan.vertices, fan.faces, loops)
+        self.assertTrue(info)
+        for h in info:
+            self.assertFalse(h.valid, h)
+            self.assertTrue(h.ambiguous, h)
+            self.assertEqual(h.decision, "review", h)
+            self.assertEqual(h.decision_reason, "invalid_boundary", h)
+            self.assertTrue(h.reason)
+        folded = folded_fan_with_twisted_rim()
+        info = core.classify_holes(folded.vertices, folded.faces)
+        self.assertEqual(len(info), 1)
+        self.assertFalse(info[0].measured)
+        self.assertLess(info[0].diameter, 1e-3)
+        self.assertEqual(info[0].decision, "review")
+        self.assertEqual(info[0].decision_reason, "invalid_boundary")
+        cup, _ = cup_with_ragged_recess()
+        info = core.classify_holes(cup.vertices, cup.faces)
+        self.assertTrue(info)
+        self.assertTrue(all(h.decision == "review" for h in info), info)
+        self.assertTrue(all(h.decision_reason for h in info), info)
+
+    def test_decision_order_protection_ambiguity_opening_limit_defect(self):
+        tube = open_tube(radius=10.0, height=40.0)
+        loops = core.boundary_loops(tube.faces, len(tube.vertices))
+        info = core.classify_holes(tube.vertices, tube.faces, loops, protected={0})
+        self.assertEqual(info[0].decision, "preserve")
+        self.assertEqual(info[0].decision_reason, "protected")
+        self.assertEqual(info[1].decision_reason, "opening")
+        ring, _ = thick_ring_with_ragged_hole()
+        loops = core.boundary_loops(ring.faces, len(ring.vertices))
+        info = core.classify_holes(
+            ring.vertices, ring.faces, loops, max_diameter=10.0
+        )
+        self.assertEqual(info[0].decision, "fill")
+        self.assertEqual(info[0].decision_reason, "defect")
+        info = core.classify_holes(
+            ring.vertices, ring.faces, loops, max_diameter=2.0
+        )
+        self.assertEqual(info[0].decision, "review")
+        self.assertEqual(info[0].decision_reason, "size_limit")
+        info = core.classify_holes(
+            ring.vertices, ring.faces, loops, max_diameter=10.0, protected={0}
+        )
+        self.assertEqual(info[0].decision, "preserve")
+        self.assertEqual(info[0].decision_reason, "protected")
+        cup, _ = cup_with_ragged_recess()
+        loops = core.boundary_loops(cup.faces, len(cup.vertices))
+        info = core.classify_holes(
+            cup.vertices, cup.faces, loops, max_diameter=100.0
+        )
+        self.assertEqual(info[0].decision, "review")
+        self.assertEqual(info[0].decision_reason, "invalid_boundary")
+
+    def test_pinched_boundary_with_shared_vertex_is_not_auto_filled(self):
+        mesh = trimesh.creation.box(extents=(2.0, 2.0, 2.0))
+        faces = mesh.faces.copy()
+        pair = None
+        for i in range(len(faces)):
+            for j in range(i + 1, len(faces)):
+                if len(set(faces[i]) & set(faces[j])) == 1:
+                    pair = (i, j)
+                    break
+            if pair:
+                break
+        keep = np.ones(len(faces), dtype=bool)
+        keep[list(pair)] = False
+        src = core.weld_exact(mesh.vertices, faces[keep])
+        loops = core.boundary_loops(src.faces, len(src.vertices))
+        self.assertEqual(len(loops), 1)
+        info = core.classify_holes(src.vertices, src.faces, loops)
+        self.assertFalse(info[0].valid)
+        self.assertTrue(info[0].ambiguous)
+        self.assertEqual(info[0].decision, "review")
+        self.assertEqual(info[0].decision_reason, "invalid_boundary")
+
+    def test_b1_classification_keeps_small_tube_ends_as_openings(self):
+        mesh = open_tube(1.0, 4.0)
+        d = core.diagnose(mesh)
+        self.assertEqual(len(d.hole_info), 2)
+        for h in d.hole_info:
+            self.assertEqual(h.kind, "opening", h)
+            self.assertEqual(h.decision, "preserve", h)
+            self.assertFalse(h.ambiguous, h)
 
 
 class FixturesTests(unittest.TestCase):

@@ -211,6 +211,26 @@ def open_tube(radius: float = 10.0, height: float = 40.0, sections: int = 64) ->
     return core.weld_exact(np.asarray(tube.vertices), np.asarray(tube.faces))
 
 
+def oval_tube(
+    radius: float = 10.0,
+    height: float = 20.0,
+    sections: int = 64,
+    flatten: float = 0.5,
+) -> core.Mesh:
+    tube = open_tube(radius=radius, height=height, sections=sections)
+    vertices = tube.vertices.copy()
+    vertices[:, 1] *= flatten
+    return core.Mesh(vertices, tube.faces.copy())
+
+
+def branched_boundary() -> core.Mesh:
+    vertices = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]]
+    )
+    faces = np.array([[0, 1, 2], [0, 1, 3], [0, 1, 4]], dtype=np.int32)
+    return core.Mesh(vertices, faces)
+
+
 def pipe_wall_defect(
     radius: float = 10.0,
     height: float = 40.0,

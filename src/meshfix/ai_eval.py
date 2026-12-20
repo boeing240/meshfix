@@ -330,6 +330,8 @@ def _selected_holes(
                     "index": i + 1,
                     "diameter": float(hole.diameter),
                     "kind": hole.kind,
+                    "ambiguous": bool(hole.ambiguous),
+                    "decision_reason": hole.decision_reason,
                 }
             )
     return out

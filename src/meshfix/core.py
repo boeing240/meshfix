@@ -198,7 +198,8 @@ def boundary_loops(faces: np.ndarray, n_vertices: int) -> list[list[int]]:
                     break
                 prev, cur = cur, candidates[0]
                 used.add((prev, cur) if prev < cur else (cur, prev))
-            loops.append(loop)
+            if cur == start:
+                loops.append(loop)
     loops.sort(key=len, reverse=True)
     return loops
 
@@ -232,12 +233,277 @@ class HoleInfo:
     kind: str
     reason: str
     ambiguous: bool = False
+    decision: str = "fill"
+    decision_reason: str = ""
+    valid: bool = True
+    measured: bool = True
+    convexity: float = 1.0
+    ellipse: float = 0.0
+    wall_continuation: float = 0.0
+    edge_ratio: float = 0.0
+    loop: tuple[int, ...] = ()
+    center: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    axis: tuple[float, float, float] = (0.0, 0.0, 1.0)
+
+
+def _boundary_degrees(faces: np.ndarray, n_vertices: int) -> dict[int, int]:
+    u, v, und_inv, und_counts, _, _ = _unique_edges(faces, n_vertices)
+    mask = und_counts[und_inv] == 1
+    deg: dict[int, int] = defaultdict(int)
+    for a, b in zip(u[mask].tolist(), v[mask].tolist()):
+        deg[a] += 1
+        deg[b] += 1
+    return deg
+
+
+def _vertex_face_index(faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    flat = faces.reshape(-1).astype(np.int64)
+    owners = np.repeat(np.arange(len(faces), dtype=np.int64), 3)
+    order = np.argsort(flat, kind="stable")
+    return flat[order], owners[order]
+
+
+def _faces_touching(
+    sorted_verts: np.ndarray, sorted_faces: np.ndarray, verts: np.ndarray
+) -> np.ndarray:
+    if len(verts) == 0:
+        return np.zeros(0, dtype=np.int64)
+    lo = np.searchsorted(sorted_verts, verts, side="left")
+    hi = np.searchsorted(sorted_verts, verts, side="right")
+    parts = [sorted_faces[a:b] for a, b in zip(lo.tolist(), hi.tolist()) if b > a]
+    if not parts:
+        return np.zeros(0, dtype=np.int64)
+    return np.unique(np.concatenate(parts))
+
+
+def _ring_wall_continuation(
+    v: np.ndarray,
+    pts: np.ndarray,
+    ring1: np.ndarray,
+    ring2: np.ndarray,
+    local_edge: float,
+) -> float:
+    if len(ring1) == 0 or local_edge <= 0:
+        return 0.0
+    center = pts.mean(axis=0)
+    _, _, vt = np.linalg.svd(pts - center, full_matrices=False)
+    e1, e2, axis = vt[0], vt[1], vt[2]
+    rim2 = np.column_stack([(pts - center) @ e1, (pts - center) @ e2])
+    if len(rim2) > 512:
+        step = int(np.ceil(len(rim2) / 512))
+        rim2 = rim2[::step]
+    ring = np.concatenate([ring1, ring2]) if len(ring2) else ring1
+    if len(ring) > 512:
+        ring = ring[:: int(np.ceil(len(ring) / 512))]
+    q = v[ring] - center
+    q2 = np.column_stack([q @ e1, q @ e2])
+    a = rim2
+    ab = np.roll(rim2, -1, axis=0) - a
+    denom = np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-18)
+    dist = np.empty(len(q2), dtype=np.float64)
+    for start in range(0, len(q2), 128):
+        block = q2[start : start + 128]
+        diff = block[:, None, :] - a[None, :, :]
+        t = np.clip(np.einsum("kij,ij->ki", diff, ab) / denom[None, :], 0.0, 1.0)
+        closest = a[None, :, :] + t[:, :, None] * ab[None, :, :]
+        d = np.linalg.norm(block[:, None, :] - closest, axis=2)
+        dist[start : start + len(block)] = d.min(axis=1)
+    inplane = float(np.median(dist)) / local_edge
+    axial = float(np.median(np.abs(q @ axis))) / local_edge
+    return float(np.clip(1.0 - inplane / 0.25, 0.0, 1.0) * np.clip(axial / 0.5, 0.0, 1.0))
+
+
+def _rim_shape(p2: np.ndarray) -> tuple[float, float, float]:
+    if len(p2) < 3:
+        return 0.0, 1.0, 1.0
+    area = 0.5 * abs(
+        float(
+            np.sum(
+                p2[:, 0] * np.roll(p2[:, 1], -1) - np.roll(p2[:, 0], -1) * p2[:, 1]
+            )
+        )
+    )
+    r = np.linalg.norm(p2, axis=1)
+    mean_r = float(r.mean())
+    if mean_r <= 0:
+        return area, 1.0, 0.0
+    u = p2[:, 0] - p2[:, 0].mean()
+    v = p2[:, 1] - p2[:, 1].mean()
+    a = float(np.sqrt(2.0 * np.mean(u * u)))
+    b = float(np.sqrt(2.0 * np.mean(v * v)))
+    if a <= 1e-12 or b <= 1e-12:
+        ellipse = 1.0
+    else:
+        rho = np.sqrt((u / a) ** 2 + (v / b) ** 2)
+        ellipse = float(np.std(rho) / max(float(np.mean(rho)), 1e-12))
+    convexity = 1.0
+    if area > 0 and len(p2) >= 3:
+        try:
+            from scipy.spatial import ConvexHull
+
+            hull = ConvexHull(p2)
+            hull_area = float(hull.volume)
+            if hull_area > 0:
+                convexity = float(min(1.0, area / hull_area))
+        except Exception:
+            convexity = 0.0
+    return area, convexity, ellipse
+
+
+def _classify_one(
+    v: np.ndarray,
+    f: np.ndarray,
+    n: int,
+    loop: list[int],
+    index: int,
+    edge_faces: dict[int, int],
+    normals: np.ndarray,
+    deg: dict[int, int],
+    sorted_verts: np.ndarray,
+    sorted_faces: np.ndarray,
+    max_diameter: float | None,
+    protected: set[int],
+) -> HoleInfo:
+    loop_t = tuple(int(x) for x in loop)
+    m = len(loop_t)
+    if m < 3:
+        return HoleInfo(
+            0.0, m, 0.0, 1.0, 1.0, "defect", "too few edges", True,
+            "review", "invalid_boundary", False, False, 0.0, 1.0, 0.0, 0.0, loop_t,
+        )
+    pts = v[np.asarray(loop_t, dtype=np.int64)]
+    center = pts.mean(axis=0)
+    _, _, vt = np.linalg.svd(pts - center, full_matrices=False)
+    normal = vt[2]
+    p2 = np.column_stack([(pts - center) @ vt[0], (pts - center) @ vt[1]])
+    area, convexity, ellipse = _rim_shape(p2)
+    e2 = np.roll(p2, -1, axis=0) - p2
+    perimeter = float(np.sum(np.linalg.norm(e2, axis=1)))
+    circularity = (
+        float(4.0 * np.pi * area / (perimeter * perimeter)) if perimeter > 0 else 0.0
+    )
+    diameter = float(2.0 * np.sqrt(max(area, 0.0) / np.pi))
+    planarity = float(np.abs((pts - center) @ normal).max() / max(diameter, 1e-9))
+    dots = []
+    adj_faces: list[int] = []
+    for i in range(m):
+        a = loop_t[i]
+        b = loop_t[(i + 1) % m]
+        face = edge_faces.get(min(a, b) * n + max(a, b))
+        if face is not None:
+            dots.append(abs(float(normals[face] @ normal)))
+            adj_faces.append(face)
+    tube = float(np.mean(dots)) if dots else 1.0
+    loop_set = np.asarray(sorted(set(loop_t)), dtype=np.int64)
+    shared = len(set(loop_t)) != m or any(deg.get(x, 0) != 2 for x in loop_t)
+    self_int = _polygon_self_intersects(p2) if not shared else False
+    local_edge = 0.0
+    wall = 0.0
+    edge_ratio = 0.0
+    if adj_faces:
+        tri = f[np.unique(np.asarray(adj_faces, dtype=np.int64))]
+        tp = v[tri]
+        lens = np.concatenate(
+            [
+                np.linalg.norm(tp[:, 0] - tp[:, 1], axis=1),
+                np.linalg.norm(tp[:, 1] - tp[:, 2], axis=1),
+                np.linalg.norm(tp[:, 2] - tp[:, 0], axis=1),
+            ]
+        )
+        lens = lens[lens > 0]
+        if len(lens):
+            local_edge = float(np.median(lens))
+            ring1 = np.setdiff1d(np.unique(tri), loop_set)
+            faces2 = _faces_touching(sorted_verts, sorted_faces, ring1)
+            ring2 = (
+                np.setdiff1d(np.unique(f[faces2]), np.concatenate([loop_set, ring1]))
+                if len(faces2)
+                else np.zeros(0, dtype=np.int64)
+            )
+            wall = _ring_wall_continuation(v, pts, ring1, ring2, local_edge)
+        loop_edges = np.linalg.norm(pts - np.roll(pts, -1, axis=0), axis=1)
+        if local_edge > 0 and len(loop_edges):
+            edge_ratio = float(np.median(loop_edges)) / local_edge
+    measured = area > 1e-12 and diameter > 1e-9
+    valid = measured and not shared and not self_int
+    info = HoleInfo(
+        diameter=diameter,
+        edges=m,
+        circularity=circularity,
+        planarity=planarity,
+        tube=tube,
+        kind="defect",
+        reason="",
+        ambiguous=True,
+        decision="review",
+        decision_reason="invalid_boundary",
+        valid=valid,
+        measured=measured,
+        convexity=convexity,
+        ellipse=ellipse,
+        wall_continuation=wall,
+        edge_ratio=edge_ratio,
+        loop=loop_t,
+        center=tuple(float(x) for x in center),
+        axis=tuple(float(x) for x in normal),
+    )
+    if not measured:
+        info.reason = "zero-area rim: no reliable measurement"
+        return info
+    if not valid:
+        info.reason = (
+            "shared boundary vertices" if shared else "self-intersecting rim"
+        )
+        return info
+    planar = planarity <= 0.08
+    smooth = convexity >= 0.90 and ellipse <= 0.20 and circularity >= 0.55
+    clean_rim = planar and smooth
+    opening_confident = clean_rim and wall >= 0.5 and tube <= 0.35
+    defect_confident = tube >= 0.60
+    if index in protected:
+        info.kind = "opening" if opening_confident else info.kind
+        info.ambiguous = False
+        info.decision = "preserve"
+        info.decision_reason = "protected"
+        info.reason = "explicitly protected boundary"
+        return info
+    if opening_confident:
+        info.kind = "opening"
+        info.reason = "smooth rim with the wall continuing along the rim axis"
+        info.ambiguous = False
+        info.decision = "preserve"
+        info.decision_reason = "opening"
+        return info
+    if defect_confident:
+        info.kind = "defect"
+        info.ambiguous = False
+        if clean_rim:
+            info.reason = "planar hole in the wall, not a pipe end"
+        elif not planar:
+            info.reason = "non-planar ragged rim in the wall"
+        else:
+            info.reason = "irregular rim in the wall"
+        if max_diameter is not None and diameter > max_diameter:
+            info.decision = "review"
+            info.decision_reason = "size_limit"
+        else:
+            info.decision = "fill"
+            info.decision_reason = "defect"
+        return info
+    info.kind = "defect"
+    info.ambiguous = True
+    info.reason = "rim and wall do not clearly say opening or defect"
+    info.decision = "review"
+    info.decision_reason = "ambiguous"
+    return info
 
 
 def classify_holes(
     vertices: np.ndarray,
     faces: np.ndarray,
     loops: list[list[int]] | None = None,
+    max_diameter: float | None = None,
+    protected: set[int] | list[int] | None = None,
 ) -> list[HoleInfo]:
     """Tell real openings (pipe/duct ends) from ragged scan defects."""
     v = np.asarray(vertices, dtype=np.float64)
@@ -270,85 +536,16 @@ def classify_holes(
         if hit.any():
             owners = np.repeat(np.arange(len(f)), 3)[hit]
             edge_faces = dict(zip(flat[hit].tolist(), owners.tolist()))
-    result: list[HoleInfo] = []
-    for loop in loops:
-        pts = v[np.asarray(loop, dtype=np.int64)]
-        if len(pts) < 3:
-            result.append(
-                HoleInfo(0.0, len(pts), 0.0, 1.0, 1.0, "defect", "too few edges")
-            )
-            continue
-        center = pts.mean(axis=0)
-        _, _, vt = np.linalg.svd(pts - center, full_matrices=False)
-        normal = vt[2]
-        p2 = np.column_stack([(pts - center) @ vt[0], (pts - center) @ vt[1]])
-        area = 0.5 * abs(
-            float(
-                np.sum(
-                    p2[:, 0] * np.roll(p2[:, 1], -1)
-                    - np.roll(p2[:, 0], -1) * p2[:, 1]
-                )
-            )
+    deg = _boundary_degrees(f, n)
+    sorted_verts, sorted_faces = _vertex_face_index(f)
+    prot = set(int(x) for x in (protected or ()))
+    return [
+        _classify_one(
+            v, f, n, loop, i, edge_faces, normals, deg,
+            sorted_verts, sorted_faces, max_diameter, prot,
         )
-        e2 = np.roll(p2, -1, axis=0) - p2
-        perimeter = float(np.sum(np.linalg.norm(e2, axis=1)))
-        circularity = (
-            float(4.0 * np.pi * area / (perimeter * perimeter))
-            if perimeter > 0
-            else 0.0
-        )
-        diameter = float(2.0 * np.sqrt(area / np.pi))
-        planarity = float(
-            np.abs((pts - center) @ normal).max() / max(diameter, 1e-9)
-        )
-        dots = []
-        m = len(loop)
-        for i in range(m):
-            a = int(loop[i])
-            b = int(loop[(i + 1) % m])
-            face = edge_faces.get(min(a, b) * n + max(a, b))
-            if face is not None:
-                dots.append(abs(float(normals[face] @ normal)))
-        tube = float(np.mean(dots)) if dots else 1.0
-        if (
-            diameter >= 8.0
-            and circularity >= 0.70
-            and planarity <= 0.08
-            and tube <= 0.6
-        ):
-            kind = "opening"
-            reason = "large round planar rim with tubular wall"
-        elif diameter < 8.0:
-            kind = "defect"
-            reason = "small hole"
-        elif planarity > 0.08:
-            kind = "defect"
-            reason = "non-planar rim"
-        elif circularity < 0.70:
-            kind = "defect"
-            reason = "irregular rim"
-        else:
-            kind = "defect"
-            reason = "planar hole in the wall, not a pipe end"
-        near = (
-            6.0 <= diameter <= 12.0
-            and 0.55 <= circularity <= 0.85
-            and 0.04 <= planarity <= 0.14
-            and 0.40 <= tube <= 0.85
-        )
-        result.append(
-            HoleInfo(
-                diameter=diameter,
-                edges=len(loop),
-                circularity=circularity,
-                planarity=planarity,
-                tube=tube,
-                kind=kind,
-                reason=reason,
-                ambiguous=near,
-            )
-        )
-    return result
+        for i, loop in enumerate(loops)
+    ]
 
 
 def components(faces: np.ndarray, n_vertices: int) -> tuple[np.ndarray, np.ndarray]:

@@ -21,6 +21,9 @@ def diag_state(d: core.Diagnostics) -> dict:
                 "kind": h.kind,
                 "reason": h.reason,
                 "ambiguous": bool(getattr(h, "ambiguous", False)),
+                "decision": str(getattr(h, "decision", "fill")),
+                "decision_reason": str(getattr(h, "decision_reason", "")),
+                "valid": bool(getattr(h, "valid", True)),
             }
             for h in d.hole_info
         ],
@@ -103,7 +106,11 @@ def select_mask(
             idxs = [idx] if 0 <= idx < len(loops) else []
         elif key == "defects":
             info = core.classify_holes(mesh.vertices, f, loops)
-            idxs = [i for i, h in enumerate(info) if h.kind == "defect"]
+            idxs = [
+                i
+                for i, h in enumerate(info)
+                if h.kind == "defect" and not h.ambiguous
+            ]
         else:
             idxs = list(range(len(loops)))
         mask = np.zeros(len(f), dtype=bool)

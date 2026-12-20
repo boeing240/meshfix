@@ -636,7 +636,14 @@ def build_state_text(state: dict) -> str:
             defects = [
                 (i + 1, h)
                 for i, h in enumerate(info)
-                if isinstance(h, dict) and h.get("kind") == "defect"
+                if isinstance(h, dict)
+                and h.get("kind") == "defect"
+                and not h.get("ambiguous")
+            ]
+            uncertain = [
+                (i + 1, h)
+                for i, h in enumerate(info)
+                if isinstance(h, dict) and h.get("ambiguous")
             ]
             if openings:
                 lines.append(
@@ -652,6 +659,15 @@ def build_state_text(state: dict) -> str:
                     + ", ".join(
                         f"#{i} {float(h.get('diameter', 0.0)):.1f} mm"
                         for i, h in defects[:8]
+                    )
+                )
+            if uncertain:
+                lines.append(
+                    "Uncertain boundaries (not auto-filled, ask the user): "
+                    + ", ".join(
+                        f"#{i} {float(h.get('diameter', 0.0)):.1f} mm "
+                        f"({h.get('decision_reason') or h.get('reason', '')})"
+                        for i, h in uncertain[:8]
                     )
                 )
             if info:
@@ -1054,7 +1070,7 @@ def _hole_lists(state: dict) -> tuple[list[float], list[float]]:
             continue
         if item.get("kind") == "opening":
             openings.append(diameter)
-        elif item.get("kind") == "defect":
+        elif item.get("kind") == "defect" and not item.get("ambiguous"):
             defects.append(diameter)
     return openings, defects
 
@@ -1401,7 +1417,9 @@ def safe_plan(state: dict) -> list[AISuggestion]:
         sel_holes = [
             h for h in (state.get("selected_holes") or []) if isinstance(h, dict)
         ]
-        if sel_holes and not any(h.get("kind") == "opening" for h in sel_holes):
+        if sel_holes and not any(
+            h.get("kind") == "opening" or h.get("ambiguous") for h in sel_holes
+        ):
             return [AISuggestion("fill_hole", ACTIONS["fill_hole"], {})]
         return []
     openings, _ = _hole_lists(state)
@@ -1421,13 +1439,17 @@ def safe_plan(state: dict) -> list[AISuggestion]:
 def state_summary(state: dict) -> dict:
     info = [h for h in (state.get("hole_info") or []) if isinstance(h, dict)]
     openings = sum(1 for h in info if h.get("kind") == "opening")
-    defects = sum(1 for h in info if h.get("kind") == "defect")
+    defects = sum(
+        1 for h in info if h.get("kind") == "defect" and not h.get("ambiguous")
+    )
+    uncertain = sum(1 for h in info if h.get("ambiguous"))
     return {
         "watertight": bool(state.get("watertight")),
         "print_ready": bool(state.get("print_ready")),
         "holes": int(state.get("hole_count", len(info)) or 0),
         "openings": openings,
         "defects": defects,
+        "uncertain": uncertain,
         "non_manifold_edges": int(state.get("non_manifold_edges", 0) or 0),
         "non_manifold_vertices": int(state.get("non_manifold_vertices", 0) or 0),
         "self_intersections": int(state.get("self_intersections", 0) or 0),
