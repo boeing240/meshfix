@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import struct
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,6 +17,7 @@ from .steps import (
     LoopSnapshot,
     RepairPolicy,
     StepExecutor,
+    array_signature,
     geometrically_equal,
     match_snapshots,
     measure_rebuild_deviation,
@@ -35,9 +36,60 @@ class Mesh:
     vertices: np.ndarray
     faces: np.ndarray
     source: str | None = None
+    _cache: dict = field(default_factory=dict, repr=False, compare=False)
 
     def copy(self) -> "Mesh":
         return Mesh(self.vertices.copy(), self.faces.copy(), self.source)
+
+
+def _mesh_key(mesh: Mesh) -> tuple:
+    return (array_signature(mesh.vertices), array_signature(mesh.faces))
+
+
+def _cache_get(mesh: Mesh, name: str, key: tuple) -> np.ndarray | None:
+    cache = getattr(mesh, "_cache", None)
+    if not cache:
+        return None
+    hit = cache.get(name)
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    return None
+
+
+def _cache_put(mesh: Mesh, name: str, key: tuple, value: np.ndarray) -> np.ndarray:
+    cache = getattr(mesh, "_cache", None)
+    if cache is None:
+        return value
+    if len(cache) >= 32:
+        cache.clear()
+    cache[name] = (key, value)
+    return value
+
+
+class _Memo:
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.data: OrderedDict[tuple, object] = OrderedDict()
+
+    def get(self, key: tuple) -> object | None:
+        hit = self.data.get(key)
+        if hit is None:
+            return None
+        self.data.move_to_end(key)
+        return hit
+
+    def put(self, key: tuple, value: object) -> object:
+        self.data[key] = value
+        self.data.move_to_end(key)
+        while len(self.data) > self.limit:
+            self.data.popitem(last=False)
+        return value
+
+
+_EDGE_CACHE = _Memo(2)
+_ADJ_CACHE = _Memo(2)
+_NORMAL_CACHE = _Memo(2)
+_VFI_CACHE = _Memo(2)
 
 
 @dataclass
@@ -174,14 +226,37 @@ def _directed_edges(faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return u, v
 
 
+def _sorted_unique(keys: np.ndarray) -> np.ndarray:
+    if len(keys) == 0:
+        return keys
+    s = np.sort(keys)
+    return s[np.r_[True, s[1:] != s[:-1]]]
+
+
+def _group_keys(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    if len(keys) == 0:
+        empty = np.zeros(0, dtype=np.int64)
+        return empty, empty, empty
+    order = np.argsort(keys)
+    sk = keys[order]
+    first = np.empty(len(sk), dtype=bool)
+    first[0] = True
+    np.not_equal(sk[1:], sk[:-1], out=first[1:])
+    starts = np.flatnonzero(first)
+    counts = np.diff(np.r_[starts, len(sk)])
+    inverse = np.empty(len(keys), dtype=np.int64)
+    inverse[order] = np.cumsum(first) - 1
+    return sk[starts], counts, inverse
+
+
 def _unique_edges(faces: np.ndarray, n_vertices: int):
     u, v = _directed_edges(faces)
     lo = np.minimum(u, v)
     hi = np.maximum(u, v)
     und = lo * n_vertices + hi
-    _, und_inv, und_counts = np.unique(und, return_inverse=True, return_counts=True)
+    _, und_counts, und_inv = _group_keys(und)
     dir_key = u * n_vertices + v
-    _, dir_inv, dir_counts = np.unique(dir_key, return_inverse=True, return_counts=True)
+    _, dir_counts, dir_inv = _group_keys(dir_key)
     return u, v, und_inv, und_counts, dir_inv, dir_counts
 
 
@@ -461,20 +536,32 @@ class HoleInfo:
 
 
 def _boundary_degrees(faces: np.ndarray, n_vertices: int) -> dict[int, int]:
-    u, v, und_inv, und_counts, _, _ = _unique_edges(faces, n_vertices)
-    mask = und_counts[und_inv] == 1
-    deg: dict[int, int] = defaultdict(int)
-    for a, b in zip(u[mask].tolist(), v[mask].tolist()):
-        deg[a] += 1
-        deg[b] += 1
-    return deg
+    keys, _ = _edge_neighbors(faces, n_vertices)
+    if not len(keys):
+        return {}
+    starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+    counts = np.diff(np.r_[starts, len(keys)])
+    open_keys = keys[starts[counts == 1]]
+    if not len(open_keys):
+        return {}
+    ends = np.concatenate([open_keys // n_vertices, open_keys % n_vertices])
+    deg = np.bincount(ends, minlength=n_vertices)
+    ids = np.flatnonzero(deg)
+    return {int(i): int(deg[i]) for i in ids}
 
 
 def _vertex_face_index(faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    key = array_signature(faces)
+    hit = _VFI_CACHE.get(key)
+    if hit is not None:
+        flat, owners = hit
+        return flat.copy(), owners.copy()
     flat = faces.reshape(-1).astype(np.int64)
     owners = np.repeat(np.arange(len(faces), dtype=np.int64), 3)
-    order = np.argsort(flat, kind="stable")
-    return flat[order], owners[order]
+    order = np.argsort(flat)
+    flat, owners = flat[order], owners[order]
+    _VFI_CACHE.put(key, (flat, owners))
+    return flat.copy(), owners.copy()
 
 
 def _faces_touching(
@@ -772,8 +859,7 @@ def components(faces: np.ndarray, n_vertices: int) -> tuple[np.ndarray, np.ndarr
     ).tocsr()
     _, labels = connected_components(graph, directed=False)
     face_labels = labels[faces[:, 0]]
-    uniq, inverse = np.unique(face_labels, return_inverse=True)
-    sizes = np.bincount(inverse)
+    uniq, sizes, inverse = _group_keys(face_labels)
     order = np.argsort(sizes)[::-1]
     remap = np.empty(len(uniq), dtype=np.int64)
     remap[order] = np.arange(len(uniq))
@@ -787,24 +873,31 @@ def _vertex_neighbor_stats(
     keys, _ = _edge_neighbors(faces, n)
     if not len(keys):
         return None
-    uniq = np.unique(keys)
+    starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+    uniq = keys[starts]
     a = uniq // n
     b = uniq % n
-    counts = np.zeros(n, dtype=np.float64)
-    sums = np.zeros((n, 3), dtype=np.float64)
-    lsum = np.zeros(n, dtype=np.float64)
-    np.add.at(counts, a, 1)
-    np.add.at(counts, b, 1)
-    np.add.at(sums, a, vertices[b])
-    np.add.at(sums, b, vertices[a])
+    counts = (np.bincount(a, minlength=n) + np.bincount(b, minlength=n)).astype(
+        np.float64
+    )
+    sums = np.empty((n, 3), dtype=np.float64)
+    for axis in range(3):
+        sums[:, axis] = np.bincount(
+            a, weights=vertices[b, axis], minlength=n
+        ) + np.bincount(b, weights=vertices[a, axis], minlength=n)
     lengths = np.linalg.norm(vertices[a] - vertices[b], axis=1)
-    np.add.at(lsum, a, lengths)
-    np.add.at(lsum, b, lengths)
+    lsum = np.bincount(a, weights=lengths, minlength=n) + np.bincount(
+        b, weights=lengths, minlength=n
+    )
     return counts, sums, lsum
 
 
 def spike_vertex_mask(mesh: Mesh, factor: float = 1.5) -> np.ndarray:
     """Vertices far from the average of their edge neighbours (needles, flyers)."""
+    key = (_mesh_key(mesh), float(factor))
+    hit = _cache_get(mesh, "spike_mask", key)
+    if hit is not None:
+        return hit.copy()
     v = np.asarray(mesh.vertices, dtype=np.float64)
     f = np.asarray(mesh.faces, dtype=np.int64)
     stats = _vertex_neighbor_stats(v, f)
@@ -818,13 +911,15 @@ def spike_vertex_mask(mesh: Mesh, factor: float = 1.5) -> np.ndarray:
     lmean[valid] = lsum[valid] / counts[valid]
     dev = np.linalg.norm(v - mean, axis=1)
     keys, _ = _edge_neighbors(f, len(v))
-    uniq = np.unique(keys)
+    starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+    uniq = keys[starts]
     a = uniq // max(len(v), 1)
     b = uniq % max(len(v), 1)
     global_med = float(np.median(np.linalg.norm(v[a] - v[b], axis=1))) if len(a) else 0.0
     scale = np.maximum(0.6 * lmean, global_med)
     score = np.divide(dev, scale, out=np.zeros_like(dev), where=scale > 1e-12)
-    return valid & (scale > 1e-12) & (score > max(1.0, float(factor)))
+    mask = valid & (scale > 1e-12) & (score > max(1.0, float(factor)))
+    return _cache_put(mesh, "spike_mask", key, mask).copy()
 
 
 def spike_face_mask(mesh: Mesh, factor: float = 1.5) -> np.ndarray:
@@ -837,6 +932,10 @@ def spike_face_mask(mesh: Mesh, factor: float = 1.5) -> np.ndarray:
 
 def rough_face_mask(mesh: Mesh, angle_deg: float = 15.0) -> np.ndarray:
     """Noisy faces: high local normal variation, excluding clean sharp creases."""
+    key = (_mesh_key(mesh), float(angle_deg))
+    hit = _cache_get(mesh, "rough_mask", key)
+    if hit is not None:
+        return hit.copy()
     v = np.asarray(mesh.vertices, dtype=np.float64)
     f = np.asarray(mesh.faces, dtype=np.int64)
     if len(f) == 0:
@@ -850,7 +949,8 @@ def rough_face_mask(mesh: Mesh, angle_deg: float = 15.0) -> np.ndarray:
     variation = _face_variation(len(f), fa, fb, angles)
     mask = variation > float(angle_deg)
     flat = planar_face_mask(mesh)
-    return mask & ~flat
+    out = mask & ~flat
+    return _cache_put(mesh, "rough_mask", key, out).copy()
 
 
 class HealthCheckError(RuntimeError):
@@ -865,8 +965,16 @@ class HealthResult:
     errors: dict[str, str] = field(default_factory=dict)
 
 
+def _measure_ms(mesh: Mesh) -> ml.MeshSet:
+    key = _mesh_key(mesh)
+    hit = _cache_get(mesh, "measure_ms", key)
+    if hit is not None:
+        return hit
+    return _cache_put(mesh, "measure_ms", key, _to_ms(mesh))
+
+
 def _measure_non_manifold_vertices(mesh: Mesh) -> int:
-    ms = _to_ms(mesh)
+    ms = _measure_ms(mesh)
     ms.compute_selection_by_non_manifold_per_vertex()
     return int(
         np.asarray(ms.current_mesh().vertex_selection_array(), dtype=bool).sum()
@@ -874,10 +982,19 @@ def _measure_non_manifold_vertices(mesh: Mesh) -> int:
 
 
 def _measure_self_intersections(mesh: Mesh) -> int:
-    ms = _to_ms(mesh)
+    return int(_si_mask(mesh).sum())
+
+
+def _si_mask(mesh: Mesh) -> np.ndarray:
+    key = _mesh_key(mesh)
+    hit = _cache_get(mesh, "si_mask", key)
+    if hit is not None:
+        return hit
+    ms = _measure_ms(mesh)
     ms.compute_selection_by_self_intersections_per_face()
     mask = np.asarray(ms.current_mesh().face_selection_array(), dtype=bool)
-    return int(_refine_self_intersection_mask(mesh, mask).sum())
+    mask = _refine_self_intersection_mask(mesh, mask)
+    return _cache_put(mesh, "si_mask", key, mask)
 
 
 def _coplanar_overlap(a: np.ndarray, b: np.ndarray, normal: np.ndarray, eps: float) -> bool:
@@ -1033,12 +1150,10 @@ def _pymeshlab_health(mesh: Mesh) -> HealthResult:
 
 def self_intersection_mask(mesh: Mesh) -> np.ndarray:
     try:
-        ms = _to_ms(mesh)
-        ms.compute_selection_by_self_intersections_per_face()
-        mask = np.asarray(ms.current_mesh().face_selection_array(), dtype=bool)
+        mask = _si_mask(mesh)
     except Exception as exc:
         raise HealthCheckError(f"self-intersection check failed: {exc}") from exc
-    return _refine_self_intersection_mask(mesh, mask)
+    return mask.copy()
 
 
 def non_manifold_vertex_mask(mesh: Mesh) -> np.ndarray:
@@ -1108,6 +1223,15 @@ def planar_face_mask(
     min_area_fraction: float = 0.003,
 ) -> np.ndarray:
     """Connected nearly-flat patches: normal spread <= angle and low deviation."""
+    key = (
+        _mesh_key(mesh),
+        float(angle_deg),
+        bool(largest),
+        float(min_area_fraction),
+    )
+    hit = _cache_get(mesh, "planar_mask", key)
+    if hit is not None:
+        return hit.copy()
     v = np.asarray(mesh.vertices, dtype=np.float64)
     f = np.asarray(mesh.faces, dtype=np.int64)
     m = len(f)
@@ -1129,35 +1253,42 @@ def planar_face_mask(
     _, labels = connected_components(graph, directed=False)
     total_area = float(area.sum())
     min_area = max(float(min_area_fraction) * total_area, 1e-12)
-    order = np.argsort(labels, kind="stable")
-    sorted_labels = labels[order]
-    starts = np.flatnonzero(np.r_[True, sorted_labels[1:] != sorted_labels[:-1]])
-    counts = np.diff(np.r_[starts, m])
+    patch_area = np.bincount(labels, weights=area)
+    patch_count = np.bincount(labels)
+    candidates = np.flatnonzero((patch_count >= 2) & (patch_area >= min_area))
     patches: list[tuple[float, np.ndarray]] = []
-    for s, c in zip(starts, counts):
-        if c < 2:
-            continue
-        ids = order[s : s + c]
-        patch_area = float(area[ids].sum())
-        if patch_area < min_area:
-            continue
-        pts = v[np.unique(f[ids])]
-        if len(pts) < 3:
-            continue
-        ctr = pts.mean(axis=0)
-        _, _, vt = np.linalg.svd(pts - ctr, full_matrices=False)
-        nrm = vt[-1]
-        dev = np.abs((pts - ctr) @ nrm)
-        patch_diag = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
-        if float(dev.max()) <= 0.004 * max(patch_diag, 1e-9):
-            result[ids] = True
-            patches.append((patch_area, ids))
+    if len(candidates):
+        order = np.argsort(labels, kind="stable")
+        sorted_labels = labels[order]
+        starts = np.flatnonzero(np.r_[True, sorted_labels[1:] != sorted_labels[:-1]])
+        label_pos = np.full(len(patch_count), -1, dtype=np.int64)
+        label_pos[sorted_labels[starts]] = starts
+        for lab in candidates.tolist():
+            c = int(patch_count[lab])
+            ids = order[label_pos[lab] : label_pos[lab] + c]
+            patch_area_i = float(patch_area[lab])
+            if c * 3 > len(v):
+                pts = v[np.flatnonzero(np.bincount(f[ids].ravel(), minlength=len(v)))]
+            else:
+                pts = v[np.unique(f[ids])]
+            if len(pts) < 3:
+                continue
+            ctr = pts.mean(axis=0)
+            centered = pts - ctr
+            cov = centered.T @ centered
+            _, vecs = np.linalg.eigh(cov)
+            nrm = vecs[:, 0]
+            dev = np.abs(centered @ nrm)
+            patch_diag = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
+            if float(dev.max()) <= 0.004 * max(patch_diag, 1e-9):
+                result[ids] = True
+                patches.append((patch_area_i, ids))
     if largest and patches:
         best = max(patches, key=lambda item: item[0])[1]
         out = np.zeros(m, dtype=bool)
         out[best] = True
-        return out
-    return result
+        return _cache_put(mesh, "planar_mask", key, out).copy()
+    return _cache_put(mesh, "planar_mask", key, result).copy()
 
 
 def facing_mask(mesh: Mesh, direction, angle_deg: float = 45.0) -> np.ndarray:
@@ -1342,8 +1473,14 @@ def _degenerate_face_count(vertices: np.ndarray, faces: np.ndarray) -> int:
 def _duplicate_face_count(faces: np.ndarray) -> int:
     if len(faces) == 0:
         return 0
-    keys = np.sort(faces, axis=1)
-    return int(len(keys) - len(np.unique(keys, axis=0)))
+    keys = np.sort(faces, axis=1).astype(np.int64)
+    n = int(keys.max()) + 1
+    if n <= (1 << 20):
+        flat = (keys[:, 0] * n + keys[:, 1]) * n + keys[:, 2]
+        flat.sort()
+        return int(np.count_nonzero(flat[1:] == flat[:-1]))
+    view = np.ascontiguousarray(keys).view(np.dtype((np.void, keys.dtype.itemsize * 3))).ravel()
+    return int(len(keys) - len(np.unique(view)))
 
 
 def _component_closed(faces: np.ndarray, n_vertices: int) -> bool:
@@ -1353,10 +1490,10 @@ def _component_closed(faces: np.ndarray, n_vertices: int) -> bool:
     b = faces[:, [1, 2, 0]].reshape(-1)
     lo = np.minimum(a, b)
     hi = np.maximum(a, b)
-    _, und = np.unique(lo * n_vertices + hi, return_counts=True)
+    _, und = _group_keys(lo * n_vertices + hi)[:2]
     if not np.all(und == 2):
         return False
-    _, directed = np.unique(a * n_vertices + b, return_counts=True)
+    _, directed = _group_keys(a * n_vertices + b)[:2]
     return bool(np.all(directed == 1))
 
 
@@ -1440,7 +1577,7 @@ def diagnose(mesh: Mesh) -> Diagnostics:
     spikes = int(spike_vertex_mask(mesh).sum())
     rough = int(rough_face_mask(mesh).sum())
     und_keys = np.minimum(u, vv) * n + np.maximum(u, vv)
-    uniq_keys = np.unique(und_keys)
+    uniq_keys = _sorted_unique(und_keys)
     edge_len = np.linalg.norm(v[uniq_keys // n] - v[uniq_keys % n], axis=1)
     median_edge = float(np.median(edge_len)) if len(edge_len) else 0.0
     degenerate = _degenerate_face_count(v, f)
@@ -1584,6 +1721,11 @@ def front_facing(
 def _face_adjacency(
     faces: np.ndarray, n_vertices: int
 ) -> tuple[np.ndarray, np.ndarray]:
+    cache_key = (array_signature(faces), int(n_vertices))
+    hit = _ADJ_CACHE.get(cache_key)
+    if hit is not None:
+        a, b = hit
+        return a.copy(), b.copy()
     keys, fids = _edge_neighbors(faces, n_vertices)
     if not len(keys):
         return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
@@ -1596,7 +1738,10 @@ def _face_adjacency(
         ids = fids[s : s + c]
         a_parts.append(np.full(c - 1, ids[0], dtype=np.int64))
         b_parts.append(ids[1:])
-    return np.concatenate(a_parts), np.concatenate(b_parts)
+    a = np.concatenate(a_parts)
+    b = np.concatenate(b_parts)
+    _ADJ_CACHE.put(cache_key, (a, b))
+    return a.copy(), b.copy()
 
 
 class PartIndex:
@@ -1879,22 +2024,37 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
     snaps: list[LoopSnapshot] = list(policy.protected_loops)
     targets: list[LoopSnapshot] = []
 
+    boundary_cache: dict[tuple, list[tuple[LoopSnapshot, str]]] = {}
+    component_cache: dict[tuple, int] = {}
+
     def boundaries(m: Mesh) -> list[tuple[LoopSnapshot, str]]:
+        key = _mesh_key(m)
+        hit = boundary_cache.get(key)
+        if hit is not None:
+            return hit
         v = np.asarray(m.vertices, dtype=np.float64)
         f = np.asarray(m.faces, dtype=np.int64)
         loops = real_loops(f, len(v))
         info = classify_holes(v, f, loops, max_diameter=limit)
-        return [
-            (snapshot_loop(v, lp), h.decision)
-            for lp, h in zip(loops, info)
-        ]
+        out = [(snapshot_loop(v, lp), h.decision) for lp, h in zip(loops, info)]
+        if len(boundary_cache) >= 8:
+            boundary_cache.clear()
+        boundary_cache[key] = out
+        return out
 
     def intersection_mask(m: Mesh) -> np.ndarray:
         return self_intersection_mask(m)
 
     def component_count(m: Mesh) -> int:
+        key = array_signature(m.faces)
+        hit = component_cache.get(key)
+        if hit is not None:
+            return hit
         _, sizes = components(np.asarray(m.faces, dtype=np.int64), len(m.vertices))
-        return int(len(sizes))
+        if len(component_cache) >= 8:
+            component_cache.clear()
+        component_cache[key] = int(len(sizes))
+        return component_cache[key]
 
     executor = StepExecutor(
         mesh,
@@ -3090,11 +3250,18 @@ def _boundary_directed_edges(faces: np.ndarray, n_vertices: int) -> set[tuple[in
 
 
 def _face_normals(vertices: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    cache_key = (array_signature(vertices), array_signature(faces))
+    hit = _NORMAL_CACHE.get(cache_key)
+    if hit is not None:
+        unit, area = hit
+        return unit.copy(), area.copy()
     tri = vertices[faces]
     cross = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     length = np.linalg.norm(cross, axis=1)
     unit = np.divide(cross, np.where(length[:, None] > 0, length[:, None], 1.0))
-    return unit, 0.5 * length
+    area = 0.5 * length
+    _NORMAL_CACHE.put(cache_key, (unit, area))
+    return unit, area
 
 
 def _edge_faces(faces: np.ndarray, n_vertices: int) -> tuple[np.ndarray, np.ndarray]:
@@ -3107,12 +3274,19 @@ def _edge_faces(faces: np.ndarray, n_vertices: int) -> tuple[np.ndarray, np.ndar
 
 
 def _edge_neighbors(faces: np.ndarray, n_vertices: int) -> tuple[np.ndarray, np.ndarray]:
+    cache_key = (array_signature(faces), int(n_vertices))
+    hit = _EDGE_CACHE.get(cache_key)
+    if hit is not None:
+        keys, fids = hit
+        return keys.copy(), fids.copy()
     e0 = faces[:, [0, 1, 2]].ravel()
     e1 = faces[:, [1, 2, 0]].ravel()
     keys = np.minimum(e0, e1).astype(np.int64) * n_vertices + np.maximum(e0, e1)
     order = np.argsort(keys)
     fids = np.repeat(np.arange(len(faces), dtype=np.int64), 3)
-    return keys[order], fids[order]
+    keys, fids = keys[order], fids[order]
+    _EDGE_CACHE.put(cache_key, (keys, fids))
+    return keys.copy(), fids.copy()
 
 
 class _FillIndex:
@@ -4302,7 +4476,7 @@ def _forbidden_diagonals(
     ib = ib[mask]
     lo = np.minimum(ia, ib)
     hi = np.maximum(ia, ib)
-    keys = np.unique(lo * n + hi)
+    keys = _sorted_unique(lo * n + hi)
     return set(keys.tolist())
 
 
@@ -5040,7 +5214,7 @@ def make_wall(
     e0 = sel[:, [0, 1, 2]].ravel()
     e1 = sel[:, [1, 2, 0]].ravel()
     und = np.minimum(e0, e1) * len(v) + np.maximum(e0, e1)
-    _, inv, counts = np.unique(und, return_inverse=True, return_counts=True)
+    _, counts, inv = _group_keys(und)
     boundary = counts[inv] == 1
     b_edges = list(zip(e0[boundary].tolist(), e1[boundary].tolist()))
     mesh_bnd = _boundary_directed_edges(faces, len(v))

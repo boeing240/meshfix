@@ -1,12 +1,25 @@
 from __future__ import annotations
 
 import time
+import zlib
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 import numpy as np
 from scipy.spatial import cKDTree
 from trimesh import triangles as _triangles
+
+_INDEX_CACHE: OrderedDict[tuple, _SurfaceIndex] = OrderedDict()
+_POINTS_CACHE: OrderedDict[tuple, np.ndarray] = OrderedDict()
+_CACHE_LIMIT = 3
+_REFINE_CAP = 2048
+_OUTLIER_CAP = 1024
+
+
+def array_signature(array: object) -> tuple:
+    a = np.ascontiguousarray(np.asarray(array))
+    return (a.shape, str(a.dtype), zlib.crc32(memoryview(a)))
 
 
 @dataclass
@@ -202,6 +215,114 @@ def _eps(vertices: np.ndarray) -> float:
     return 1e-8 * max(d, 1.0)
 
 
+class _SurfaceIndex:
+    __slots__ = (
+        "signature",
+        "tri",
+        "centroids",
+        "radii",
+        "tree",
+        "diag",
+        "r_cut",
+        "r_max",
+        "outlier_ids",
+        "outlier_tree",
+    )
+
+    def __init__(
+        self, vertices: np.ndarray, faces: np.ndarray, signature: tuple
+    ) -> None:
+        v = np.asarray(vertices, dtype=np.float64)
+        f = np.asarray(faces, dtype=np.int64)
+        tri = v[f]
+        centroids = tri.mean(axis=1)
+        radii = np.linalg.norm(tri - centroids[:, None, :], axis=2).max(axis=1)
+        self.signature = signature
+        self.tri = tri
+        self.centroids = centroids
+        self.radii = radii
+        self.tree = cKDTree(centroids)
+        self.diag = (
+            float(np.linalg.norm(v.max(axis=0) - v.min(axis=0))) if len(v) else 0.0
+        )
+        median = float(np.median(radii)) if len(radii) else 0.0
+        self.r_cut = 1.5 * median
+        self.r_max = float(radii.max()) if len(radii) else 0.0
+        if self.r_max > self.r_cut:
+            self.outlier_ids = np.flatnonzero(radii > self.r_cut)
+            self.outlier_tree = cKDTree(centroids[self.outlier_ids])
+        else:
+            self.outlier_ids = np.zeros(0, dtype=np.int64)
+            self.outlier_tree = None
+
+
+def _surface_index(vertices: object, faces: object) -> _SurfaceIndex | None:
+    raw_v = np.asarray(vertices)
+    raw_f = np.asarray(faces)
+    if len(raw_f) == 0:
+        return None
+    key = (array_signature(raw_v), array_signature(raw_f))
+    hit = _INDEX_CACHE.get(key)
+    if hit is not None:
+        _INDEX_CACHE.move_to_end(key)
+        return hit
+    idx = _SurfaceIndex(raw_v, raw_f, key)
+    _INDEX_CACHE[key] = idx
+    while len(_INDEX_CACHE) > _CACHE_LIMIT:
+        _INDEX_CACHE.popitem(last=False)
+    return idx
+
+
+def _refine_points(
+    dist: np.ndarray,
+    need_ids: np.ndarray,
+    pts_need: np.ndarray,
+    d_need: np.ndarray,
+    index: _SurfaceIndex,
+    tree: cKDTree,
+    subset: np.ndarray | None,
+    r_lim: float,
+    cap: int,
+) -> None:
+    radii = index.radii
+    counts = np.asarray(
+        tree.query_ball_point(pts_need, d_need + r_lim, return_length=True),
+        dtype=np.int64,
+    )
+    take = np.flatnonzero((counts > 0) & (counts <= _REFINE_CAP))
+    if len(take) == 0:
+        return
+    for start in range(0, len(take), 4096):
+        chunk = take[start : start + 4096]
+        lists = tree.query_ball_point(pts_need[chunk], d_need[chunk] + r_lim)
+        lens = np.fromiter((len(x) for x in lists), dtype=np.int64, count=len(lists))
+        if not int(lens.sum()):
+            continue
+        flat = np.concatenate([np.asarray(x, dtype=np.int64) for x in lists])
+        if subset is not None:
+            flat = subset[flat]
+        owner = np.repeat(chunk, lens)
+        pdist = np.linalg.norm(index.centroids[flat] - pts_need[owner], axis=1)
+        ok = (pdist - radii[flat]) < d_need[owner]
+        flat = flat[ok]
+        if len(flat) == 0:
+            continue
+        owner = owner[ok]
+        pdist = pdist[ok]
+        groups, inverse, surv = np.unique(owner, return_inverse=True, return_counts=True)
+        if int(surv.max()) > cap:
+            order = np.lexsort((pdist, inverse))
+            first = np.r_[0, np.cumsum(surv)[:-1]]
+            rank = np.arange(len(order)) - np.repeat(first, surv)
+            keep = rank < cap
+            order = order[keep]
+            flat = flat[order]
+            owner = owner[order]
+        closest = _triangles.closest_point(index.tri[flat], pts_need[owner])
+        refined = np.linalg.norm(closest - pts_need[owner], axis=1)
+        np.minimum.at(dist, need_ids[owner], refined)
+
+
 def point_to_surface(
     points: np.ndarray,
     vertices: np.ndarray,
@@ -212,51 +333,82 @@ def point_to_surface(
     pts = np.asarray(points, dtype=np.float64)
     if len(pts) == 0:
         return np.zeros(0)
-    v = np.asarray(vertices, dtype=np.float64)
-    f = np.asarray(faces, dtype=np.int64)
-    if len(f) == 0:
+    index = _surface_index(vertices, faces)
+    if index is None:
         return np.full(len(pts), np.inf)
-    tri = v[f]
-    centroids = tri.mean(axis=1)
-    kk = min(int(k), len(f))
-    tree = cKDTree(centroids)
-    _, idx = tree.query(pts, k=kk)
+    n = len(index.tri)
+    kk = min(int(k), n)
+    kd_dist, ids = index.tree.query(pts, k=kk)
     if kk == 1:
-        idx = idx[:, None]
-    flat_tri = tri[idx.reshape(-1)]
+        kd_dist = kd_dist[:, None]
+        ids = ids[:, None]
+    flat_tri = index.tri[ids.reshape(-1)]
     flat_pts = np.repeat(pts, kk, axis=0)
     closest = _triangles.closest_point(flat_tri, flat_pts)
     dist = np.linalg.norm(closest - flat_pts, axis=1).reshape(len(pts), kk).min(axis=1)
-    if not refine or len(f) <= kk:
+    if not refine or n <= kk:
         return dist
-    radii = np.linalg.norm(tri - centroids[:, None, :], axis=2).max(axis=1)
-    diag = float(np.linalg.norm(v.max(axis=0) - v.min(axis=0)))
-    eps = 1e-11 * max(diag, 1.0)
-    if radii.max() <= 2.5 * max(float(np.median(radii)), 1e-300):
+    eps = 1e-11 * max(index.diag, 1.0)
+    gap = kd_dist[:, -1] - dist
+    need = (gap > eps) & (dist > eps)
+    if not need.any():
         return dist
-    mask = dist > eps
-    if not mask.any():
-        return dist
-    try:
-        import trimesh
-
-        rtree = trimesh.Trimesh(v, f, process=False).triangles_tree
-        sub = pts[mask]
-        half = dist[mask, None] + eps
-        ids, counts = rtree.intersection_v(sub - half, sub + half)
-        counts = np.asarray(counts, dtype=np.int64)
-        if len(ids):
-            tile = np.repeat(np.arange(len(sub)), counts)
-            closest = _triangles.closest_point(tri[ids], sub[tile])
-            refined = np.linalg.norm(closest - sub[tile], axis=1)
-            np.minimum.at(dist, np.nonzero(mask)[0][tile], refined)
-    except Exception:
-        pass
+    need_ids = np.flatnonzero(need)
+    gap_need = gap[need_ids]
+    main_ids = need_ids[gap_need < index.r_cut]
+    if len(main_ids):
+        _refine_points(
+            dist,
+            main_ids,
+            pts[main_ids],
+            dist[main_ids],
+            index,
+            index.tree,
+            None,
+            index.r_cut,
+            _REFINE_CAP,
+        )
+    if index.outlier_tree is not None:
+        out_ids = need_ids[gap_need < index.r_max]
+        if len(out_ids):
+            _refine_points(
+                dist,
+                out_ids,
+                pts[out_ids],
+                dist[out_ids],
+                index,
+                index.outlier_tree,
+                index.outlier_ids,
+                index.r_max,
+                _OUTLIER_CAP,
+            )
     return dist
 
 
 def deviation_points(
     vertices: np.ndarray, faces: np.ndarray, max_points: int = 20000, seed: int = 42
+) -> np.ndarray:
+    raw_v = np.asarray(vertices)
+    raw_f = np.asarray(faces)
+    key = (
+        array_signature(raw_v),
+        array_signature(raw_f),
+        int(max_points),
+        int(seed),
+    )
+    hit = _POINTS_CACHE.get(key)
+    if hit is not None:
+        _POINTS_CACHE.move_to_end(key)
+        return hit
+    pts = _sample_deviation_points(raw_v, raw_f, max_points, seed)
+    _POINTS_CACHE[key] = pts
+    while len(_POINTS_CACHE) > _CACHE_LIMIT:
+        _POINTS_CACHE.popitem(last=False)
+    return pts
+
+
+def _sample_deviation_points(
+    vertices: np.ndarray, faces: np.ndarray, max_points: int, seed: int
 ) -> np.ndarray:
     v = np.asarray(vertices, dtype=np.float64)
     f = np.asarray(faces, dtype=np.int64)
@@ -356,8 +508,10 @@ def measure_rebuild_deviation(
     max_points: int = 20000,
     seed: int = 42,
 ) -> dict[str, float]:
-    pv, pf = _mesh_arrays(prev)
-    cv, cf = _mesh_arrays(cand)
+    pv = np.asarray(prev.vertices)
+    pf = np.asarray(prev.faces)
+    cv = np.asarray(cand.vertices)
+    cf = np.asarray(cand.faces)
     src_pts = deviation_points(pv, pf, max_points, seed)
     cand_pts = deviation_points(cv, cf, max_points, seed)
     if filled_loops:
