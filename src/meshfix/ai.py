@@ -26,8 +26,9 @@ What the controls do:
 - "Valid watertight mesh" in the state means watertight (every edge belongs to exactly two faces), at least one shell and positive volume.
 
 Real openings vs defects (very important):
-- A real opening is an intentional hole: a pipe/duct/nozzle end, port or mounting hole. It is usually large, round or rectangular, planar, with a smooth rim, and the wall runs along the opening (tubular rim). NEVER fill or close a real opening. Never suggest Reconstruct Surface (Poisson) while a real opening exists, because Poisson closes every opening. Never suggest Fix with MeshFix (meshfix) while a real opening exists, because MeshFix closes every hole including real openings. Never suggest Auto Repair with a hole limit at or above a real opening.
+- A real opening is an intentional hole: a pipe/duct/nozzle end, port or mounting hole. It is usually large, round or rectangular, planar, with a smooth rim, and the wall runs along the opening (tubular rim). NEVER fill or close a real opening. Never suggest Reconstruct Surface (Poisson) while a real opening exists, because Poisson closes every opening. Never suggest Fix with MeshFix (meshfix) while a real opening exists, because MeshFix closes every hole including real openings. Never suggest Close Ends or Make Wall (whole model) while a real opening exists, because they cap every opening. Never suggest Auto Repair with a hole limit at or above a real opening.
 - A defect is a small hole or a ragged/non-planar torn patch. Repair defects with Fill Hole, Auto Repair with a limit below the smallest real opening, or the fill_defects action.
+- If a hole is marked ambiguous, do not decide alone: explain why and ask the user to confirm whether it is a real opening or a defect before filling or closing it.
 - If the model is a pipe/duct with open ends, say clearly that the opening must stay open (it is part of the part). If the shell needs thickness, suggest Make Wall on the selected shell; suggest Close End only if the user explicitly wants a cap.
 
 Working on selections (very important):
@@ -60,7 +61,7 @@ ACTION: <action> key=value
 IMPORTANT: If the user explicitly asks for an action (cut by plane, remesh, fix normals, remove spikes, fix self-intersections, select a region), you MUST write the matching ACTION line(s); never answer that the model needs no work instead. When the user asks to select a region and do something with it, write the select_* ACTION first, then the action (for example ACTION: select_outer then ACTION: make_wall thickness=2 direction=outward). When the user only asks to select/highlight a region, write only the select_* ACTION and stop.
 Allowed actions: auto_repair (optional hole_size=<mm>), fill_defects, poisson, smooth, simplify, place, loose_parts, fill_hole (optional trim_mm=<mm> — small rim cleanup, ≤1, default 0; smooth_edge=0|1; fair=0|1), close_end (optional length=<mm> smooth_edge=0|1), make_wall (thickness=<mm> direction=outward|inward|both), fill_holes (whole model; optional max_mm=<mm> — 0 = all holes, trim_mm=<mm>, smooth_edge=0|1, fair=0|1), close_ends (whole model; optional length=<mm> smooth_edge=0|1), make_wall_all (whole model; thickness=<mm> direction=outward|inward|both), smooth_selected (optional steps=<n>), delete_selected, select_defects, select_holes, select_hole index=<n>, select_boundary, select_sharp angle=<deg>, select_planar angle=<deg> largest=0|1, select_facing direction=front|back|top|bottom|left|right angle=<deg>, select_outer depth=<mm>, select_inner depth=<mm>, select_rough angle=<deg>, select_spikes, select_selfint, select_nonmanifold, select_shell which=largest|others|smallest|index=<n>, grow_selection rings=<n>, shrink_selection rings=<n>, select_clear, plane_cut axis=x|y|z at=<mm> keep=below|above, remesh target_mm=<mm>, fix_normals, meshfix (join=0|1 drop_small=0|1), remove_spikes.
 The app executes the ACTION lines in order and sends you the results; then you may run more actions or give the final answer without ACTION lines. In agent mode write ACTION: lines, not SUGGEST:. Rules:
-- Never close real openings with fill_hole or fill_holes (keep max_mm below the smallest opening). Do not use poisson or meshfix while a real opening exists.
+- Never close real openings with fill_hole or fill_holes (keep max_mm below the smallest opening). Do not use poisson or meshfix while a real opening exists. Never use close_ends or make_wall_all while a real opening exists — they cap the real openings (the app rejects that); use fill_defects or select_defects then fill_hole instead.
 - If faces are already selected (Selected faces: N) and the user asks to fix or change them, use selection actions on that selection instead of whole-model actions. Use delete_selected only if the user explicitly asked to delete them.
 - Selection actions that change the mesh clear the selection; select again before another selection action. select_* / grow_selection / shrink_selection / select_clear only change the selection and do NOT clear it.
 - To fix only defect holes or one piece, select them first (select_defects, or select_hole index=N) and then use fill_hole (or smooth_selected) on the selection.
@@ -68,6 +69,15 @@ The app executes the ACTION lines in order and sends you the results; then you m
 - Use fill_defects (or auto_repair with hole_size below the smallest real opening) to repair defect holes across the whole model.
 - Whole-model actions fill_holes, close_ends and make_wall_all need no selection: "зашей все дыры" -> fill_holes, "закрой торцы" -> close_ends, "сделай стенку по всей модели" -> make_wall_all. Do not skip a whole-model request because nothing is selected.
 - Keep the plan short: only steps that help the current model. If the model is already watertight and valid or only real openings remain, write no ACTION lines and explain that.
+- Action results include a metric delta like "(self-intersections 28→476)" or "rolled back — reason". Trust the numbers: if a delta got worse (more self-intersections, more spikes, more holes) say so honestly and try another step; never claim a metric was fixed when the delta shows it increased.
+"""
+
+STRUCTURED_PROMPT = """
+Response format: reply with ONE JSON object and nothing else (no markdown, no code fences):
+{"answer": "<short answer to the user>", "actions": [{"action": "<name>", "params": {"<key>": <number or string>}}]}
+- "answer" is required: 1-4 sentences, same language as the question, same rules as above (never invent facts beyond the state).
+- "actions": [] when no action is needed. In normal mode use at most one action (the suggestion the user can Apply). In agent mode list the ordered steps to run now (0-6 actions); after they run you will receive their results.
+- Use only action names from the Allowed actions list; params must use the keys listed for that action (numbers or strings). Omit params that are not needed.
 """
 
 ACTIONS = {
@@ -258,6 +268,13 @@ class AISuggestion:
     params: dict[str, float | str] = field(default_factory=dict)
 
 
+@dataclass
+class AIReply:
+    answer: str
+    actions: list[AISuggestion] = field(default_factory=list)
+    structured: bool = False
+
+
 def _base(base_url: str) -> str:
     url = (base_url or "").strip().rstrip("/")
     if not url:
@@ -375,7 +392,19 @@ def list_models(config: AIConfig) -> list[str]:
     return models
 
 
-def chat(config: AIConfig, messages: list[dict]) -> str:
+def _content_text(content) -> str:
+    if isinstance(content, list):
+        content = "".join(
+            str(part.get("text", ""))
+            for part in content
+            if isinstance(part, dict)
+        )
+    return content.strip() if isinstance(content, str) else ""
+
+
+def _complete(
+    config: AIConfig, messages: list[dict], extra: dict | None = None
+) -> tuple[str, dict]:
     model = (config.model or "").strip()
     if not model:
         models = list_models(config)
@@ -383,6 +412,7 @@ def chat(config: AIConfig, messages: list[dict]) -> str:
             raise AIError("No model is set and the server did not list any models")
         model = models[0]
     is_gpt_oss = "gpt-oss" in model.lower()
+    is_glm = "glm" in model.lower()
     payload = {
         "model": model,
         "messages": messages,
@@ -395,16 +425,29 @@ def chat(config: AIConfig, messages: list[dict]) -> str:
         payload["top_p"] = 1.0
         payload["reasoning_effort"] = "low"
         payload["max_tokens"] = min(MAX_TOKENS, 1024)
-    elif _is_local(config.base_url):
+    elif is_glm:
+        payload["temperature"] = 0.7
+        payload["top_p"] = 1.0
+        payload["min_p"] = 0.01
+        payload["repeat_penalty"] = 1.0
+    if _is_local(config.base_url) and not is_gpt_oss:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
+    if extra:
+        payload.update(extra)
     url = chat_endpoint(config.base_url)
-    attempts = 2 if is_gpt_oss else 1
+    attempts = 2
     request_messages = messages
     for attempt in range(attempts):
         payload["messages"] = request_messages
         optional = [
             key
-            for key in ("chat_template_kwargs", "reasoning_effort")
+            for key in (
+                "chat_template_kwargs",
+                "reasoning_effort",
+                "response_format",
+                "min_p",
+                "repeat_penalty",
+            )
             if key in payload
         ]
         while True:
@@ -413,22 +456,37 @@ def chat(config: AIConfig, messages: list[dict]) -> str:
                 break
             except AIError as exc:
                 if "HTTP 400" in str(exc) and optional:
-                    payload.pop(optional.pop(0))
+                    message = str(exc).lower()
+                    hints = {
+                        "chat_template_kwargs": ("chat_template_kwargs", "chat_template"),
+                        "reasoning_effort": ("reasoning_effort",),
+                        "response_format": (
+                            "response_format",
+                            "json_schema",
+                            "grammar",
+                            "schema",
+                        ),
+                        "min_p": ("min_p",),
+                        "repeat_penalty": ("repeat_penalty",),
+                    }
+                    pick = None
+                    for key in optional:
+                        if any(hint in message for hint in hints[key]):
+                            pick = key
+                            break
+                    if pick is None:
+                        pick = optional[0]
+                    optional.remove(pick)
+                    payload.pop(pick)
                     continue
                 raise
         try:
             message = data["choices"][0]["message"]
-            content = message.get("content")
         except (KeyError, IndexError, TypeError, AttributeError):
             raise AIError("Unexpected response format from the server") from None
-        if isinstance(content, list):
-            content = "".join(
-                str(part.get("text", ""))
-                for part in content
-                if isinstance(part, dict)
-            )
-        if isinstance(content, str) and content.strip():
-            return content.strip()
+        content = _content_text(message.get("content"))
+        if content:
+            return content, message
         reasoning = message.get("reasoning_content") or message.get("reasoning")
         if reasoning and attempt + 1 < attempts:
             request_messages = list(messages) + [
@@ -447,6 +505,105 @@ def chat(config: AIConfig, messages: list[dict]) -> str:
                 "answer; lower its reasoning effort or raise max_tokens"
             )
         raise AIError("The server returned an empty answer")
+
+
+def chat(config: AIConfig, messages: list[dict], extra: dict | None = None) -> str:
+    content, _ = _complete(config, messages, extra)
+    return content
+
+
+def response_schema(agent: bool = False) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "answer": {"type": "string"},
+            "actions": {
+                "type": "array",
+                "maxItems": 6 if agent else 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": sorted(ACTIONS)},
+                        "params": {"type": "object"},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
+        "required": ["answer", "actions"],
+    }
+
+
+def response_format(agent: bool = False) -> dict:
+    return {
+        "type": "json_schema",
+        "json_schema": {"name": "meshfix_reply", "schema": response_schema(agent)},
+    }
+
+
+def _json_object(text: str) -> dict | None:
+    raw = (text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(raw[start : end + 1])
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def suggestions_from_json(
+    data: dict, agent: bool = False
+) -> tuple[str, list[AISuggestion]]:
+    answer = str(data.get("answer") or "").strip()
+    actions: list[AISuggestion] = []
+    raw = data.get("actions")
+    if isinstance(raw, dict):
+        raw = [raw]
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("action") or "")
+            params = item.get("params")
+            if not isinstance(params, dict):
+                params = {}
+            sug = _suggestion_from_dict(name, params)
+            if sug is not None:
+                actions.append(sug)
+    if not agent:
+        actions = actions[:1]
+    return answer, actions
+
+
+def chat_reply(
+    config: AIConfig,
+    messages: list[dict],
+    agent: bool = False,
+    structured: bool = True,
+) -> AIReply:
+    if structured:
+        content, _ = _complete(
+            config, messages, {"response_format": response_format(agent)}
+        )
+        data = _json_object(content)
+        if data is not None and ("answer" in data or "actions" in data):
+            answer, actions = suggestions_from_json(data, agent)
+            return AIReply(answer, actions, True)
+        text = content
+    else:
+        text = chat(config, messages)
+    if agent:
+        answer, actions = parse_actions(text)
+    else:
+        answer, suggestion = split_suggestion(text)
+        actions = [suggestion] if suggestion is not None else []
+    return AIReply(answer, actions, False)
 
 
 def build_state_text(state: dict) -> str:
@@ -500,13 +657,19 @@ def build_state_text(state: dict) -> str:
             if info:
                 details = []
                 for i, h in enumerate(info[:8]):
+                    amb = " ambiguous" if h.get("ambiguous") else ""
                     details.append(
-                        f"#{i + 1} {float(h.get('diameter', 0.0)):.1f} mm {h.get('kind', '?')} "
+                        f"#{i + 1} {float(h.get('diameter', 0.0)):.1f} mm {h.get('kind', '?')}{amb} "
                         f"(circularity {float(h.get('circularity', 0.0)):.2f}, "
                         f"planarity {float(h.get('planarity', 0.0)):.2f}, "
                         f"tube {float(h.get('tube', 0.0)):.2f})"
                     )
                 lines.append("Hole features: " + "; ".join(details))
+                if any(h.get("ambiguous") for h in info[:8]):
+                    lines.append(
+                        "Ambiguous holes: ask the user to confirm whether they are "
+                        "real openings or defects before filling or closing them."
+                    )
             lines.append(
                 f"Non-manifold edges: {state.get('non_manifold_edges')}"
             )
@@ -535,6 +698,9 @@ def build_state_text(state: dict) -> str:
                 lines.append(
                     "Size: {:.1f} × {:.1f} × {:.1f} mm".format(*size)
                 )
+            median_edge = state.get("median_edge_mm")
+            if median_edge:
+                lines.append(f"Median edge: {float(median_edge):.2f} mm")
             lines.append(f"Valid watertight mesh: {'yes' if state.get('print_ready') else 'no'}")
     settings = state.get("settings") or {}
     if settings:
@@ -589,13 +755,26 @@ def build_state_text(state: dict) -> str:
     if log_tail:
         lines.append("Recent log:")
         lines.extend("  " + str(line) for line in log_tail[-12:])
+    if state.get("loaded") and state.get("watertight") is not None:
+        plan = safe_plan(state)
+        if plan:
+            lines.append(
+                "Deterministic safe plan (if a repair is needed): "
+                + ", ".join(p.label for p in plan)
+            )
     return "\n".join(lines)
 
 
 def build_messages(
-    state_text: str, history: list[dict], question: str, agent: bool = False
+    state_text: str,
+    history: list[dict],
+    question: str,
+    agent: bool = False,
+    structured: bool = False,
 ) -> list[dict]:
     system = SYSTEM_PROMPT + (AGENT_PROMPT if agent else "")
+    if structured:
+        system += STRUCTURED_PROMPT
     messages = [
         {
             "role": "system",
@@ -873,6 +1052,39 @@ def _fmt_mm(values: list[float]) -> str:
     return ", ".join(f"{v:.1f}" for v in sorted(values, reverse=True))
 
 
+def _median_edge(state: dict) -> float:
+    try:
+        return float(state.get("median_edge_mm") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _max_dim(state: dict) -> float:
+    size = state.get("size")
+    if size is not None:
+        try:
+            return float(max(float(x) for x in size))
+        except (TypeError, ValueError):
+            return 0.0
+    bmin = state.get("bbox_min")
+    bmax = state.get("bbox_max")
+    if bmin is not None and bmax is not None:
+        try:
+            return float(
+                max(float(hi) - float(lo) for lo, hi in zip(bmin, bmax))
+            )
+        except (TypeError, ValueError):
+            return 0.0
+    return 0.0
+
+
+def _trim_cap(state: dict) -> float:
+    med = _median_edge(state)
+    if med <= 0:
+        return 1.0
+    return round(max(0.1, min(1.0, 2.0 * med)), 2)
+
+
 def _auto_repair_with(limit: float) -> AISuggestion:
     limit = max(0.1, round(float(limit), 1))
     return AISuggestion(
@@ -899,6 +1111,24 @@ def sanitize_action(
         return None, None
     openings, defects = _hole_lists(state)
     action = suggestion.action
+    params = dict(suggestion.params)
+    if action == "remesh" and "target_mm" not in params:
+        med = _median_edge(state)
+        if med > 0:
+            params["target_mm"] = round(max(0.05, min(100.0, med)), 2)
+    if action in ("make_wall", "make_wall_all") and "thickness" not in params:
+        dim = _max_dim(state)
+        if dim > 0:
+            params["thickness"] = round(max(0.5, min(5.0, 0.02 * dim)), 1)
+    if action == "plane_cut" and "at" not in params:
+        axis = str(params.get("axis", "z")).lower()
+        bmin = state.get("bbox_min")
+        bmax = state.get("bbox_max")
+        if axis in ("x", "y", "z") and bmin is not None and bmax is not None:
+            idx = {"x": 0, "y": 1, "z": 2}[axis]
+            params["at"] = round((float(bmin[idx]) + float(bmax[idx])) / 2.0, 1)
+    if params != suggestion.params:
+        suggestion = _make_suggestion(action, params)
     if action in ("fill_holes", "close_ends", "make_wall_all"):
         boundary = state.get("boundary_edges")
         if boundary is None:
@@ -910,10 +1140,11 @@ def sanitize_action(
                 return None, "skipped Fill Holes: the model has no holes"
             params = dict(suggestion.params)
             notes: list[str] = []
+            trim_cap = _trim_cap(state)
             trim = params.get("trim_mm")
-            if trim is not None and float(trim) > 1.0:
-                params["trim_mm"] = 1.0
-                notes.append("limited Fill Holes trim to 1 mm")
+            if trim is not None and float(trim) > trim_cap:
+                params["trim_mm"] = trim_cap
+                notes.append(f"limited Fill Holes trim to {trim_cap:g} mm")
             if openings:
                 safe = max(0.1, round(min(openings) - 0.1, 1))
                 max_mm = float(params.get("max_mm", 0.0) or 0.0)
@@ -942,7 +1173,18 @@ def sanitize_action(
     if action in SELECTION_ACTIONS:
         selected = int(state.get("selected_faces", 0) or 0)
         if selected <= 0:
-            return None, f"skipped {suggestion.label}: no faces are selected"
+            hint = ""
+            if action == "fill_hole":
+                if defects:
+                    hint = (
+                        " — select the hole first (select_hole/select_defects) "
+                        "or use fill_defects for all defect holes"
+                    )
+                else:
+                    hint = " — select the hole first (select_hole/select_holes)"
+            return None, (
+                f"skipped {suggestion.label}: no faces are selected{hint}"
+            )
         sel_holes = [
             h for h in (state.get("selected_holes") or []) if isinstance(h, dict)
         ]
@@ -963,14 +1205,15 @@ def sanitize_action(
                     "skipped Fill Selected Hole: the selection does not touch "
                     "a hole boundary"
                 )
+            trim_cap = _trim_cap(state)
             trim = suggestion.params.get("trim_mm")
-            if trim is not None and float(trim) > 1.0:
+            if trim is not None and float(trim) > trim_cap:
                 params = dict(suggestion.params)
-                params["trim_mm"] = 1.0
+                params["trim_mm"] = trim_cap
                 return (
-                    AISuggestion(suggestion.action, suggestion.label, params),
-                    "limited Fill Selected Hole trim to 1 mm (rim trim is a small "
-                    "edge cleanup, not the hole diameter)",
+                    _make_suggestion(action, params),
+                    f"limited Fill Selected Hole trim to {trim_cap:g} mm (rim trim "
+                    "is a small edge cleanup, not the hole diameter)",
                 )
         elif action == "close_end" and not sel_holes:
             return None, (
@@ -1164,6 +1407,208 @@ def safe_plan(state: dict) -> list[AISuggestion]:
     return []
 
 
+def state_summary(state: dict) -> dict:
+    info = [h for h in (state.get("hole_info") or []) if isinstance(h, dict)]
+    openings = sum(1 for h in info if h.get("kind") == "opening")
+    defects = sum(1 for h in info if h.get("kind") == "defect")
+    return {
+        "watertight": bool(state.get("watertight")),
+        "print_ready": bool(state.get("print_ready")),
+        "holes": int(state.get("hole_count", len(info)) or 0),
+        "openings": openings,
+        "defects": defects,
+        "non_manifold_edges": int(state.get("non_manifold_edges", 0) or 0),
+        "non_manifold_vertices": int(state.get("non_manifold_vertices", 0) or 0),
+        "self_intersections": int(state.get("self_intersections", 0) or 0),
+        "spikes": int(state.get("spikes", 0) or 0),
+        "rough_faces": int(state.get("rough_faces", 0) or 0),
+        "volume": float(state.get("volume", 0.0) or 0.0),
+        "triangles": int(state.get("triangles", 0) or 0),
+    }
+
+
+def state_delta(before: dict, after: dict) -> str:
+    a = state_summary(before)
+    b = state_summary(after)
+    parts: list[str] = []
+    if a["holes"] != b["holes"]:
+        parts.append(f"holes {a['holes']}→{b['holes']}")
+    if a["openings"] != b["openings"]:
+        parts.append(f"openings {a['openings']}→{b['openings']}")
+    if a["watertight"] != b["watertight"]:
+        parts.append(
+            f"watertight {'yes' if a['watertight'] else 'no'}"
+            f"→{'yes' if b['watertight'] else 'no'}"
+        )
+    if abs(a["volume"]) > 1e-9:
+        pct = (b["volume"] - a["volume"]) / abs(a["volume"]) * 100.0
+        if abs(pct) >= 0.05:
+            parts.append(
+                f"volume {a['volume']:.1f}→{b['volume']:.1f} mm³ ({pct:+.1f}%)"
+            )
+    for key, label in (
+        ("self_intersections", "self-intersections"),
+        ("non_manifold_edges", "non-manifold edges"),
+        ("spikes", "spikes"),
+        ("rough_faces", "rough faces"),
+        ("triangles", "triangles"),
+    ):
+        if a[key] != b[key]:
+            parts.append(f"{label} {a[key]}→{b[key]}")
+    return ", ".join(parts) if parts else "no metric change"
+
+
+_FILL_VERIFY = frozenset({"auto_repair", "fill_defects", "fill_hole", "fill_holes"})
+_SMOOTH_VERIFY = frozenset({"smooth", "smooth_selected"})
+_REBUILD_VERIFY = frozenset({"remesh", "simplify"})
+
+
+_CLOSE_REQUEST_RE = re.compile(
+    r"закрой\w*\s+(?:все\s+)?(?:торц|конц|отверст)|заглуш\w*|"
+    r"закрыть\s+(?:все\s+)?(?:торц|конц|отверст)|закрыть\s+дыр\w*|"
+    r"close\s+(?:the\s+)?(?:ends?|openings?)|cap\s+(?:the\s+)?ends?|"
+    r"стенк|make\s+(?:a\s+)?wall|poisson|реконструир|reconstruct",
+    re.IGNORECASE,
+)
+_KEEP_OPEN_RE = re.compile(
+    r"не\s+(?:закрыва|зашива|закр\w*\s+настоящ|трога)|не\s+закрыть|"
+    r"остав\w*\s+[^.]*открыт|keep\s+[^.]*open|do\s+not\s+close|"
+    r"don't\s+close|without\s+closing|не\s+закрывая",
+    re.IGNORECASE,
+)
+
+
+def allows_closing_openings(question: str) -> bool:
+    text = question or ""
+    if _KEEP_OPEN_RE.search(text):
+        return False
+    return bool(_CLOSE_REQUEST_RE.search(text))
+
+
+def verify_action(
+    action: AISuggestion,
+    before: dict,
+    after: dict,
+    allow_openings: bool = False,
+) -> tuple[bool, str | None, str]:
+    """Check that an executed action improved or kept the mesh; else roll back."""
+    if not before or not after:
+        return True, None, "no baseline"
+    a = state_summary(before)
+    b = state_summary(after)
+    name = action.action
+    delta = state_delta(before, after)
+    if name in SELECT_ACTIONS or name in ("place", "delete_selected"):
+        return True, None, delta
+    reasons: list[str] = []
+
+    def pct(abs_volume: bool = False) -> float:
+        base = abs(a["volume"]) if abs_volume else a["volume"]
+        if abs(base) <= 1e-9:
+            return 0.0
+        value = abs(b["volume"]) if abs_volume else b["volume"]
+        return (value - base) / abs(base) * 100.0
+
+    if a["print_ready"] and not b["print_ready"]:
+        reasons.append("the mesh stopped being watertight")
+    if name in _FILL_VERIFY:
+        if b["openings"] < a["openings"]:
+            reasons.append(f"closed {a['openings'] - b['openings']} real opening(s)")
+        if b["holes"] > a["holes"]:
+            reasons.append("hole count increased")
+        if abs(pct()) > 15.0:
+            reasons.append(f"volume changed by {pct():+.1f}%")
+        self_limit = max(
+            20,
+            int(a["self_intersections"] * 0.1),
+            int(a["triangles"] * 0.001),
+        )
+        if b["self_intersections"] - a["self_intersections"] > self_limit:
+            reasons.append("self-intersections increased")
+        nm_limit = max(
+            3,
+            int(max(a["non_manifold_edges"], a["non_manifold_vertices"]) * 0.1),
+        )
+        if (
+            b["non_manifold_edges"] - a["non_manifold_edges"] > nm_limit
+            or b["non_manifold_vertices"] - a["non_manifold_vertices"] > nm_limit
+        ):
+            reasons.append("non-manifold topology increased")
+    elif name == "poisson":
+        if b["openings"] < a["openings"]:
+            reasons.append("closed real opening(s)")
+        if not b["watertight"]:
+            reasons.append("result is not watertight")
+        if abs(pct()) > 50.0:
+            reasons.append(f"volume changed by {pct():+.1f}%")
+    elif name == "meshfix":
+        if b["openings"] < a["openings"]:
+            reasons.append("closed real opening(s)")
+        if not b["watertight"]:
+            reasons.append("result is not watertight")
+        if (
+            a["self_intersections"] > 0
+            and b["self_intersections"] >= a["self_intersections"]
+        ):
+            reasons.append("self-intersections were not reduced")
+        nm_limit = max(
+            3,
+            int(max(a["non_manifold_edges"], a["non_manifold_vertices"]) * 0.1),
+        )
+        if (
+            b["non_manifold_edges"] - a["non_manifold_edges"] > nm_limit
+            or b["non_manifold_vertices"] - a["non_manifold_vertices"] > nm_limit
+        ):
+            reasons.append("non-manifold topology increased")
+    elif name in _SMOOTH_VERIFY:
+        if b["holes"] > a["holes"]:
+            reasons.append("hole count increased")
+        if abs(pct()) > 5.0:
+            reasons.append(f"volume changed by {pct():+.1f}%")
+        if b["spikes"] > a["spikes"]:
+            reasons.append("spikes increased")
+        if b["rough_faces"] > a["rough_faces"]:
+            reasons.append("roughness increased")
+    elif name == "remove_spikes":
+        if b["holes"] > a["holes"]:
+            reasons.append("hole count increased")
+        if a["spikes"] > 0 and b["spikes"] >= a["spikes"]:
+            reasons.append("spikes were not reduced")
+    elif name in _REBUILD_VERIFY:
+        if b["holes"] > a["holes"]:
+            reasons.append("hole count increased")
+        change = pct()
+        if abs(change) > 10.0:
+            reasons.append(f"volume changed by {change:+.1f}%")
+    elif name == "fix_normals":
+        if b["holes"] > a["holes"]:
+            reasons.append("hole count increased")
+    elif name == "plane_cut":
+        if abs(b["volume"]) > abs(a["volume"]) * 1.01 + 1e-6:
+            reasons.append("volume grew after the cut")
+    elif name in ("make_wall", "make_wall_all"):
+        if not allow_openings and b["openings"] < a["openings"]:
+            reasons.append(
+                f"closed {a['openings'] - b['openings']} real opening(s)"
+            )
+        if a["watertight"] and b["volume"] < a["volume"] * 0.99:
+            reasons.append("volume did not grow with the wall")
+        if b["volume"] <= 0.0:
+            reasons.append("the wall has no positive volume")
+        if b["triangles"] <= a["triangles"]:
+            reasons.append("the wall did not add faces")
+    elif name in ("close_end", "close_ends"):
+        if b["holes"] > a["holes"]:
+            reasons.append("hole count increased")
+        if not allow_openings and b["openings"] < a["openings"]:
+            reasons.append(
+                f"closed {a['openings'] - b['openings']} real opening(s)"
+            )
+    if reasons:
+        return False, "; ".join(reasons), delta
+    return True, None, delta
+
+
 def split_suggestion(text: str) -> tuple[str, AISuggestion | None]:
     answer_lines: list[str] = []
     suggestion: AISuggestion | None = None
@@ -1238,6 +1683,45 @@ _STRING_PARAMS: dict[str, dict[str, set[str]]] = {
 }
 
 
+def _suggestion_from_dict(
+    action_name: str, raw_params: dict
+) -> AISuggestion | None:
+    action = str(action_name or "").strip("*_`.:; ").lower()
+    action = _ACTION_ALIASES.get(action, action)
+    if action not in ACTIONS:
+        return None
+    params = _normalize_params(action, raw_params)
+    return _make_suggestion(action, params)
+
+
+def _normalize_params(action: str, raw: dict) -> dict[str, float | str]:
+    params: dict[str, float | str] = {}
+    ranges = _PARAM_RANGES.get(action, {})
+    string_rules = _STRING_PARAMS.get(action, {})
+    for key, value in raw.items():
+        key = str(key).strip().lower()
+        if key in string_rules:
+            val = str(value).strip().strip("`\"'").lower()
+            if val in string_rules[key]:
+                params[key] = val
+            continue
+        if key not in ranges:
+            continue
+        if isinstance(value, bool):
+            number = 1.0 if value else 0.0
+        else:
+            try:
+                number = float(str(value).strip().strip("`\"'"))
+            except (TypeError, ValueError):
+                continue
+        lo, hi = ranges[key]
+        if lo <= number <= hi:
+            params[key] = number
+    if action == "select_shell" and "index" in params and "which" not in params:
+        params["which"] = "index"
+    return params
+
+
 def _parse_suggestion(body: str) -> AISuggestion | None:
     tokens = body.replace(",", " ").split()
     if not tokens:
@@ -1246,31 +1730,17 @@ def _parse_suggestion(body: str) -> AISuggestion | None:
     action = _ACTION_ALIASES.get(action, action)
     if action not in ACTIONS:
         return None
-    params: dict[str, float | str] = {}
-    ranges = _PARAM_RANGES.get(action, {})
-    string_rules = _STRING_PARAMS.get(action, {})
+    raw: dict[str, str] = {}
     for token in tokens[1:]:
         key, sep, value = token.partition("=")
         if not sep:
             continue
-        key = key.strip().lower()
-        raw = value.strip().strip("`\"'")
-        if key in string_rules:
-            val = raw.lower()
-            if val in string_rules[key]:
-                params[key] = val
-            continue
-        if key not in ranges:
-            continue
-        try:
-            number = float(raw)
-        except ValueError:
-            continue
-        lo, hi = ranges[key]
-        if lo <= number <= hi:
-            params[key] = number
-    if action == "select_shell" and "index" in params and "which" not in params:
-        params["which"] = "index"
+        raw[key.strip().lower()] = value.strip().strip("`\"'")
+    params = _normalize_params(action, raw)
+    return _make_suggestion(action, params)
+
+
+def _make_suggestion(action: str, params: dict[str, float | str]) -> AISuggestion:
     label = ACTIONS[action]
     if action == "select_hole" and "index" in params:
         label += f" #{int(params['index'])}"

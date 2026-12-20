@@ -366,6 +366,46 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(d.watertight, d)
         self.assertAlmostEqual(d.volume, 4.18, delta=0.3)
 
+    def test_fill_holes_splits_pinched_boundary_loop(self):
+        mesh = trimesh.creation.box(extents=(2.0, 2.0, 2.0))
+        faces = mesh.faces.copy()
+        pair = None
+        for i in range(len(faces)):
+            for j in range(i + 1, len(faces)):
+                if len(set(faces[i]) & set(faces[j])) == 1:
+                    pair = (i, j)
+                    break
+            if pair:
+                break
+        self.assertIsNotNone(pair)
+        keep = np.ones(len(faces), dtype=bool)
+        keep[list(pair)] = False
+        src = core.weld_exact(mesh.vertices, faces[keep])
+        loops = core.boundary_loops(src.faces, len(src.vertices))
+        self.assertEqual(len(loops), 1)
+        self.assertEqual(len(loops[0]), 6)
+        self.assertEqual(len(set(loops[0])), 5)
+        filled, count = core.fill_holes(src)
+        self.assertEqual(count, 2)
+        d = core.diagnose(filled)
+        self.assertTrue(d.watertight, d)
+        self.assertEqual(d.non_manifold_edges, 0)
+        self.assertEqual(len(filled.faces), len(src.faces) + 2)
+        keys = {tuple(sorted(face)) for face in filled.faces.tolist()}
+        self.assertEqual(len(keys), len(filled.faces))
+
+    def test_diagnose_ignores_flap_triangle(self):
+        mesh = trimesh.creation.box(extents=(2.0, 2.0, 2.0))
+        vertices = np.vstack([mesh.vertices, [[0.0, 0.0, 3.0]]])
+        faces = np.vstack([mesh.faces, [[0, 6, 8]]])
+        src = core.Mesh(vertices, faces)
+        loops = core.boundary_loops(src.faces, len(vertices))
+        self.assertEqual(len(loops), 1)
+        self.assertEqual(len(loops[0]), 3)
+        d = core.diagnose(src)
+        self.assertEqual(d.holes, [])
+        self.assertEqual(d.hole_info, [])
+
     def test_fill_holes_nonplanar_loop_uses_3d_triangulation(self):
         src = folded_fan_with_twisted_rim()
         self.assertEqual(len(core.boundary_loops(src.faces, len(src.vertices))), 1)
@@ -768,6 +808,37 @@ class CoreTests(unittest.TestCase):
             self.assertLess(h.planarity, 0.02)
             self.assertLess(h.tube, 0.2)
 
+    def test_hole_info_exposes_ambiguous_flag(self):
+        d = core.diagnose(self._open_tube())
+        self.assertTrue(all(isinstance(h.ambiguous, bool) for h in d.hole_info))
+        self.assertTrue(all(not h.ambiguous for h in d.hole_info))
+
+    def test_wall_defect_in_pipe_is_not_ambiguous(self):
+        angles = np.linspace(0.0, 2.0 * np.pi, 32, endpoint=False)
+        zs = np.linspace(0.0, 40.0, 9)
+        verts = np.array(
+            [(10.0 * np.cos(a), 10.0 * np.sin(a), z) for z in zs for a in angles]
+        )
+        faces = []
+        for r in range(8):
+            for s in range(32):
+                a = r * 32 + s
+                b = r * 32 + (s + 1) % 32
+                c = (r + 1) * 32 + s
+                d = (r + 1) * 32 + (s + 1) % 32
+                faces.append((a, b, d))
+                faces.append((a, d, c))
+        faces = np.asarray(faces, dtype=np.int64)
+        centers = verts[faces].mean(axis=1)
+        dist = np.linalg.norm(centers - np.array([10.0, 0.0, 20.0]), axis=1)
+        m = core.Mesh(verts, faces[dist > 3.6].astype(np.int32))
+        d = core.diagnose(m)
+        defects = [h for h in d.hole_info if h.kind == "defect"]
+        self.assertEqual(len(defects), 1, d.hole_info)
+        self.assertAlmostEqual(defects[0].diameter, 7.85, delta=0.1)
+        self.assertGreater(defects[0].tube, 0.85)
+        self.assertFalse(defects[0].ambiguous)
+
     def test_classify_holes_pipe_wall_defect_is_not_opening(self):
         tube = self._open_tube()
         v, f = trimesh.remesh.subdivide_to_size(tube.vertices, tube.faces, max_edge=2.0)
@@ -948,6 +1019,12 @@ class NewToolsTests(unittest.TestCase):
         self.assertEqual(moved, 1)
         self.assertEqual(core.diagnose(fixed).spikes, 0)
         self.assertTrue(core.diagnose(fixed).watertight)
+
+    def test_diagnose_reports_median_edge(self):
+        cube = core.diagnose(self._box())
+        self.assertAlmostEqual(cube.median_edge, 20.0, places=3)
+        remeshed = core.remesh_isotropic(self._box(), target_edge=5.0)
+        self.assertLess(core.diagnose(remeshed).median_edge, 10.0)
 
     def test_remesh_isotropic(self):
         cube = self._box()

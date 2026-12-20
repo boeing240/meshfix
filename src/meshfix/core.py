@@ -44,6 +44,7 @@ class Diagnostics:
     self_intersections: int = 0
     spikes: int = 0
     rough_faces: int = 0
+    median_edge: float = 0.0
 
     @property
     def size(self) -> np.ndarray:
@@ -221,6 +222,7 @@ class HoleInfo:
     tube: float
     kind: str
     reason: str
+    ambiguous: bool = False
 
 
 def classify_holes(
@@ -319,6 +321,12 @@ def classify_holes(
         else:
             kind = "defect"
             reason = "planar hole in the wall, not a pipe end"
+        near = (
+            6.0 <= diameter <= 12.0
+            and 0.55 <= circularity <= 0.85
+            and 0.04 <= planarity <= 0.14
+            and 0.40 <= tube <= 0.85
+        )
         result.append(
             HoleInfo(
                 diameter=diameter,
@@ -328,6 +336,7 @@ def classify_holes(
                 tube=tube,
                 kind=kind,
                 reason=reason,
+                ambiguous=near,
             )
         )
     return result
@@ -695,6 +704,26 @@ def shrink_face_mask(mesh: Mesh, mask: np.ndarray, rings: int = 1) -> np.ndarray
     return m
 
 
+def _real_loops(loops: list[list[int]], faces: np.ndarray, n_vertices: int) -> list[list[int]]:
+    kept = [lp for lp in loops if len(lp) >= 3]
+    tri_loops = [lp for lp in kept if len(lp) == 3]
+    if not tri_loops or len(faces) == 0:
+        return kept
+    s = np.sort(faces, axis=1).astype(np.int64)
+    keys = np.sort((s[:, 0] * n_vertices + s[:, 1]) * n_vertices + s[:, 2])
+    bad: set[int] = set()
+    for lp in tri_loops:
+        a, b, c = sorted(int(x) for x in lp)
+        if a == b or b == c:
+            bad.add(id(lp))
+            continue
+        k = (a * n_vertices + b) * n_vertices + c
+        pos = int(np.searchsorted(keys, k))
+        if pos < len(keys) and keys[pos] == k:
+            bad.add(id(lp))
+    return [lp for lp in kept if id(lp) not in bad]
+
+
 def diagnose(mesh: Mesh) -> Diagnostics:
     v = np.asarray(mesh.vertices, dtype=np.float64)
     f = np.asarray(mesh.faces, dtype=np.int64)
@@ -706,7 +735,7 @@ def diagnose(mesh: Mesh) -> Diagnostics:
     non_manifold_edges = int((und_counts > 2).sum())
     inconsistent_edges = int((dir_counts > 1).sum())
     comp, sizes = components(f, n)
-    loops = boundary_loops(f, n)
+    loops = _real_loops(boundary_loops(f, n), f, n)
     diameters = [loop_diameter(v, loop) for loop in loops]
     hole_info = classify_holes(v, f, loops)
     volume = float(
@@ -715,6 +744,10 @@ def diagnose(mesh: Mesh) -> Diagnostics:
     self_int, nm_vertices = _pymeshlab_health(mesh)
     spikes = int(spike_vertex_mask(mesh).sum())
     rough = int(rough_face_mask(mesh).sum())
+    und_keys = np.minimum(u, vv) * n + np.maximum(u, vv)
+    uniq_keys = np.unique(und_keys)
+    edge_len = np.linalg.norm(v[uniq_keys // n] - v[uniq_keys % n], axis=1)
+    median_edge = float(np.median(edge_len)) if len(edge_len) else 0.0
     return Diagnostics(
         vertices=n,
         faces=len(f),
@@ -734,6 +767,7 @@ def diagnose(mesh: Mesh) -> Diagnostics:
         self_intersections=self_int,
         spikes=spikes,
         rough_faces=rough,
+        median_edge=median_edge,
     )
 
 
@@ -972,45 +1006,41 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         skipped.append("Remove small fragments")
 
     if params.repair_non_manifold:
-        ms = _to_ms(work)
-        ms.meshing_repair_non_manifold_edges()
-        ms.meshing_repair_non_manifold_vertices()
-        work = _from_ms(ms, mesh.source)
         work = orient_outward(work)
     else:
         skipped.append("Repair topology")
 
     if params.fill_holes:
         work, closed = fill_holes(work, max_diameter=params.max_hole_diameter)
-        loops_after = boundary_loops(work.faces, len(work.vertices))
+        loops_after = _real_loops(
+            boundary_loops(work.faces, len(work.vertices)),
+            work.faces,
+            len(work.vertices),
+        )
         if any(
             loop_diameter(work.vertices, lp) <= params.max_hole_diameter
             for lp in loops_after
         ):
             work, extra_closed = fill_holes(work, max_diameter=params.max_hole_diameter)
             closed += extra_closed
-            loops_after = boundary_loops(work.faces, len(work.vertices))
-        holes_after = loops_after
         report.holes_closed = closed
-        report.holes_left = len(holes_after)
         if closed:
             steps.append(
                 f"Filled holes: {closed} (up to {params.max_hole_diameter:g} mm)"
             )
-        if report.holes_left:
-            sizes = sorted(
-                (loop_diameter(work.vertices, loop) for loop in holes_after),
-                reverse=True,
-            )
-            shown = ", ".join(f"{s:.1f}" for s in sizes[:5])
-            steps.append(
-                f"Large holes remaining: {report.holes_left} ({shown} mm) — "
-                "select a hole and fill it, or run Reconstruct"
-            )
     else:
         skipped.append("Fill holes")
         report.holes_closed = 0
-        report.holes_left = len(boundary_loops(work.faces, len(work.vertices)))
+
+    if params.repair_non_manifold:
+        ms = _to_ms(work)
+        ms.meshing_repair_non_manifold_edges()
+        ms.meshing_repair_non_manifold_vertices()
+        work = _from_ms(ms, mesh.source)
+        work = orient_outward(work)
+        if params.fill_holes:
+            work, extra_closed = fill_holes(work, max_diameter=params.max_hole_diameter)
+            report.holes_closed += extra_closed
 
     if params.smooth and params.smooth_iterations > 0:
         work = taubin_smooth(work, iterations=int(params.smooth_iterations))
@@ -1025,6 +1055,23 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
     elif not params.simplify:
         skipped.append("Simplify")
 
+    loops_left = _real_loops(
+        boundary_loops(work.faces, len(work.vertices)),
+        work.faces,
+        len(work.vertices),
+    )
+    report.holes_left = len(loops_left)
+    if params.fill_holes and loops_left:
+        sizes = sorted(
+            (loop_diameter(work.vertices, loop) for loop in loops_left),
+            reverse=True,
+        )
+        shown = ", ".join(f"{s:.1f}" for s in sizes[:5])
+        steps.append(
+            f"Large holes remaining: {report.holes_left} ({shown} mm) — "
+            "select a hole and fill it, or run Reconstruct"
+        )
+
     report.after = diagnose(work)
     return work, report
 
@@ -1035,6 +1082,8 @@ def decimate(mesh: Mesh, target_faces: int) -> Mesh:
     ms = _to_ms(mesh)
     ms.set_selection_none()
     ms.meshing_decimation_quadric_edge_collapse(targetfacenum=int(target_faces))
+    ms.meshing_repair_non_manifold_edges()
+    ms.meshing_repair_non_manifold_vertices()
     ms.meshing_remove_unreferenced_vertices()
     return _from_ms(ms, mesh.source)
 
@@ -1537,6 +1586,19 @@ def _forbidden_diagonals(
     return set(keys.tolist())
 
 
+def _face_exists(index: _FillIndex, faces: np.ndarray, a: int, b: int, c: int) -> bool:
+    n = index.n_vertices
+    keys = index.keys
+    for x, y in ((a, b), (b, a)):
+        k = x * n + y
+        pos = int(np.searchsorted(keys, k))
+        if pos < len(keys) and keys[pos] == k:
+            f = int(index.fids[pos])
+            if c in faces[f]:
+                return True
+    return False
+
+
 def _fill_loop(
     vertices: np.ndarray,
     faces: np.ndarray,
@@ -1556,6 +1618,9 @@ def _fill_loop(
     c, nrm, tol = _loop_plane(pts, vnorm, varea)
     d = (pts - c) @ nrm
     out = np.abs(d) > tol
+    vlen = np.linalg.norm(vnorm, axis=1)
+    side = np.abs(vnorm @ nrm) < 0.5 * np.maximum(vlen, 1e-12)
+    out &= side
     if int(out.sum()) == 0 or int((~out).sum()) < 3:
         out[:] = False
     lifted = pts.copy()
@@ -1568,8 +1633,10 @@ def _fill_loop(
         faces, len(vertices), loop_arr, index.keys if index else None
     )
     use_3d = False
-    if out.any() and _polygon_self_intersects(p2):
+    if _polygon_self_intersects(p2):
         for step in range(1, 201):
+            if not out.any():
+                break
             avg = 0.5 * (np.roll(p2, 1, axis=0) + np.roll(p2, -1, axis=0))
             p2[out] = p2[out] + 0.5 * (avg[out] - p2[out])
             if step % 5 == 0 and not _polygon_self_intersects(p2):
@@ -1580,7 +1647,8 @@ def _fill_loop(
                 return vertices, faces, 0
             use_3d = True
         else:
-            lifted[out] = center + np.outer(p2[out, 0], bu) + np.outer(p2[out, 1], bv)
+            if out.any():
+                lifted[out] = center + np.outer(p2[out, 0], bu) + np.outer(p2[out, 1], bv)
             tris = _ear_clip(p2, forbidden)
     else:
         tris = _ear_clip(p2, forbidden)
@@ -1608,7 +1676,11 @@ def _fill_loop(
         a, b, c = loop[i0], loop[i1], loop[i2]
         if flip:
             b, c = c, b
+        if index is not None and _face_exists(index, faces, a, b, c):
+            continue
         new_faces.append([a, b, c])
+    if not new_faces:
+        return vertices, faces, 0
     faces_out = np.vstack([faces, np.asarray(new_faces, dtype=np.int64)])
     if index is not None:
         new_unit, new_area = _face_normals(
@@ -1707,12 +1779,35 @@ def _tunnel_fill(
     return v, f, total
 
 
+def _simple_loops(loops: list[list[int]]) -> list[list[int]]:
+    """Split boundary loops that revisit a vertex (pinch points) into simple cycles."""
+    out: list[list[int]] = []
+    for loop in loops:
+        stack: list[int] = []
+        pos: dict[int, int] = {}
+        for v in loop:
+            i = pos.get(v)
+            if i is None:
+                pos[v] = len(stack)
+                stack.append(v)
+                continue
+            cyc = stack[i:]
+            if len(cyc) >= 3:
+                out.append(cyc)
+            for u in cyc[1:]:
+                del pos[u]
+            del stack[i + 1 :]
+        if len(stack) >= 3:
+            out.append(stack)
+    return out
+
+
 def _selected_loops(
     faces: np.ndarray,
     n_vertices: int,
     selected_vertices: set[int] | None,
 ) -> list[list[int]]:
-    loops = boundary_loops(faces, n_vertices)
+    loops = _simple_loops(boundary_loops(faces, n_vertices))
     if selected_vertices is None:
         return loops
     return [lp for lp in loops if any(v in selected_vertices for v in lp)]
@@ -1956,6 +2051,7 @@ def fill_holes(
     loops = _eligible_loops(vertices, loops, max_edges, max_diameter)
     if trim_mm > 0 and loops:
         vertices, faces, loops = _trim_rim(vertices, faces, loops, trim_mm)
+        loops = _simple_loops(loops)
         loops = _eligible_loops(vertices, loops, max_edges, max_diameter)
     if smooth_edge and loops:
         for loop in loops:

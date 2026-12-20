@@ -195,14 +195,43 @@ The UI is in English.
    if the model is already closed. For explicit commands (cut, remesh, normals,
    spikes, self-intersections, wall, fill all holes, close ends) a
    deterministic fallback works when the local model does not emit an ACTION.
-   For reasoning models (e.g. gpt-oss-20b served by a local llama-server on
-   `http://127.0.0.1:8080/v1`) the client sets the recommended
-   `temperature=1.0`, `top_p=1.0`, `reasoning_effort=low` and higher limits
-   (2048 tokens for regular models, 1024 for gpt-oss, 360 s timeout; if gpt-oss
-   spends all tokens on reasoning and returns no answer, the request is
-   repeated once with a short "answer with the final result only" hint);
-   regular models (Qwen3.5-2B etc.) work as before with
-   `enable_thinking=false`.
+   For reasoning models the client sets the recommended sampling:
+   gpt-oss-20b — `temperature=1.0`, `top_p=1.0`, `reasoning_effort=low`,
+   `max_tokens` 1024; GLM-4.7-Flash — `temperature=0.7`, `top_p=1.0`,
+   `min_p=0.01`, `repeat_penalty=1.0`; regular models get 2048 tokens and a
+   360 s timeout. If any model spends all tokens on reasoning and returns an
+   empty answer, the request is repeated once with a short "answer with the
+   final result only" hint. Local servers receive `enable_thinking=false`
+   (not gpt-oss). Regular models (Qwen3.5-2B etc.) use `temperature=0.2`.
+   Requests use structured output (`response_format: json_schema`): the model
+   returns JSON `{"answer": "...", "actions": [{"action": "...",
+   "params": {...}}]}` with the allowed action names constrained by an enum;
+   if the server does not support the schema (HTTP 400) or returns plain
+   text, the client automatically falls back to the text `ACTION:` /
+   `SUGGEST:` protocol. After every agent action the app compares diagnostics
+   before/after (real openings, hole count, watertight, volume,
+   self-intersections, non-manifold, spikes) and shows the delta in the
+   result; a result that made the mesh worse (closed a real opening, more
+   holes, lost watertightness, too large a volume change, new topology
+   defects; `close_ends` and `make_wall_all` that close real openings when the
+   request does not explicitly ask to close ends / make a wall / run Poisson)
+   is rolled back (not applied) and the model receives the reason
+   and the delta. Default numeric parameters are derived from geometry: the
+   state includes the median edge length; `remesh` without target_mm uses it,
+   `make_wall`/`make_wall_all` without thickness use 2% of the largest
+   dimension (0.5–5 mm), `plane_cut` without a coordinate uses the bbox
+   midpoint, and the `trim_mm` cap scales with the median edge (0.1–1 mm).
+   Ambiguous holes are marked `ambiguous`, and the assistant must ask the
+   user before filling them. The state also carries a "Deterministic safe
+   plan" line. For model and prompt evaluation there is a headless harness:
+   `python -m meshfix.ai_eval --url http://127.0.0.1:8080/v1 --model <name>
+   [--case <name>] [--real <scan.stl>] [--json out.json]` — 9 synthetic cases
+   (pipe with defect and openings, spikes, self-intersections, noisy sphere,
+   wall, cut, remesh, question) plus a real scan; it prints PASS/FAIL, metric
+   deltas and timing. With GLM-4.7-Flash all 9 synthetic cases pass; the real
+   Kawasaki duct scan fails: filling its defects adds self-intersections, so
+   the verifier rolls the fill back, and Poisson closes the duct openings
+   (volume +24%).
 9. **Log** is collapsed by default — expand it by clicking its header when you
    need the detailed operation log. The **Auto Repair** block collapses when
    its header is clicked.
@@ -210,7 +239,7 @@ The UI is in English.
 ## Status
 
 Version 0.1.0 — [release v0.1.0](https://github.com/boeing240/meshfix/releases/tag/v0.1.0).
-Test suite: 100 tests (`python -m unittest discover -s tests`).
+Test suite: 141 tests (`python -m unittest discover -s tests`).
 Highlights:
 - one-click Auto Repair pipeline with per-step settings;
 - brush/box/hole/part selection, multi-area selection with Ctrl/Alt, smart

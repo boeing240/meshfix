@@ -263,6 +263,37 @@ class ClientTests(unittest.TestCase):
         self.assertIn("chat_template_kwargs", server.requests[0]["body"])
         self.assertNotIn("chat_template_kwargs", server.requests[1]["body"])
 
+    def test_glm_uses_its_recommended_sampling(self):
+        with FakeAIServer() as server:
+            server.responses["/v1/chat/completions"] = (200, _chat_reply("ok"))
+            config = ai.AIConfig(
+                base_url=server.base, model="GLM-4.7-Flash-UD-Q4_K_XL.gguf"
+            )
+            self.assertEqual(ai.chat(config, [{"role": "user", "content": "hi"}]), "ok")
+        body = server.requests[0]["body"]
+        self.assertEqual(body["temperature"], 0.7)
+        self.assertEqual(body["top_p"], 1.0)
+        self.assertEqual(body["min_p"], 0.01)
+        self.assertEqual(body["repeat_penalty"], 1.0)
+        self.assertEqual(body["max_tokens"], ai.MAX_TOKENS)
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+
+    def test_glm_sampling_fields_are_dropped_on_400(self):
+        with FakeAIServer() as server:
+            server.responses["/v1/chat/completions"] = [
+                (400, {"error": {"message": "unknown field min_p"}}),
+                (400, {"error": {"message": "unknown field repeat_penalty"}}),
+                (200, _chat_reply("ok")),
+            ]
+            config = ai.AIConfig(base_url=server.base, model="glm-4.7-flash")
+            self.assertEqual(ai.chat(config, [{"role": "user", "content": "hi"}]), "ok")
+        self.assertEqual(len(server.requests), 3)
+        self.assertIn("min_p", server.requests[0]["body"])
+        self.assertNotIn("min_p", server.requests[1]["body"])
+        self.assertIn("repeat_penalty", server.requests[1]["body"])
+        self.assertNotIn("repeat_penalty", server.requests[2]["body"])
+        self.assertEqual(server.requests[2]["body"]["temperature"], 0.7)
+
     def test_thinking_switch_only_for_local_servers(self):
         self.assertTrue(ai._is_local("http://localhost:8080/v1"))
         self.assertTrue(ai._is_local("http://127.0.0.1:8080/v1"))
@@ -406,6 +437,23 @@ class HoleAwarenessTests(unittest.TestCase):
         self.assertIn("Defect holes", text)
         self.assertIn("41.3 mm", text)
         self.assertIn("never fill", text)
+
+    def test_state_text_marks_ambiguous_holes(self):
+        state = self._state(
+            [
+                {
+                    "diameter": 9.0,
+                    "kind": "opening",
+                    "circularity": 0.8,
+                    "planarity": 0.05,
+                    "tube": 0.3,
+                    "ambiguous": True,
+                }
+            ]
+        )
+        text = ai.build_state_text(state)
+        self.assertIn("opening ambiguous", text)
+        self.assertIn("Ambiguous holes: ask the user", text)
 
     def test_poisson_is_rejected_when_real_opening_exists(self):
         state = self._state([{"diameter": 54.5, "kind": "opening"}])
@@ -576,6 +624,27 @@ class SelectionActionTests(unittest.TestCase):
             )
             self.assertIsNone(sug)
             self.assertIn("no faces are selected", note)
+
+    def test_fill_hole_without_selection_hints_at_fill_defects(self):
+        state = self._state(
+            selected_faces=0,
+            hole_count=3,
+            watertight=False,
+            print_ready=False,
+            boundary_edges=40,
+            hole_diameters=[19.94, 19.94, 7.85],
+            hole_info=[
+                {"index": 1, "diameter": 19.94, "kind": "opening"},
+                {"index": 2, "diameter": 19.94, "kind": "opening"},
+                {"index": 3, "diameter": 7.85, "kind": "defect"},
+            ],
+        )
+        sug, note = ai.sanitize_action(
+            ai.AISuggestion("fill_hole", ai.ACTIONS["fill_hole"], {}), state
+        )
+        self.assertIsNone(sug)
+        self.assertIn("no faces are selected", note)
+        self.assertIn("fill_defects", note)
 
     def test_fill_hole_allows_selected_defect(self):
         state = self._state(
@@ -1123,6 +1192,536 @@ class NewToolsAITests(unittest.TestCase):
             watertight=False,
         )
         self.assertNotIn("meshfix", [a.action for a in ai.safe_plan(pipe)])
+
+
+class StructuredReplyTests(unittest.TestCase):
+    def test_response_schema_lists_every_action(self):
+        schema = ai.response_schema(agent=True)
+        enum = schema["properties"]["actions"]["items"]["properties"]["action"][
+            "enum"
+        ]
+        self.assertEqual(set(enum), set(ai.ACTIONS))
+        self.assertEqual(schema["properties"]["actions"]["maxItems"], 6)
+        self.assertEqual(
+            ai.response_schema(agent=False)["properties"]["actions"]["maxItems"],
+            1,
+        )
+
+    def test_structured_prompt_is_added_only_in_structured_mode(self):
+        plain = ai.build_messages("STATE", [], "What is wrong?")[0]["content"]
+        structured = ai.build_messages(
+            "STATE", [], "What is wrong?", structured=True
+        )[0]["content"]
+        self.assertNotIn("ONE JSON object", plain)
+        self.assertIn("ONE JSON object", structured)
+
+    def test_chat_reply_uses_json_schema_and_parses_actions(self):
+        payload = {
+            "answer": "I will fill the defect holes.",
+            "actions": [
+                {"action": "fill_defects", "params": {}},
+                {"action": "auto_repair", "params": {"hole_size": 15}},
+            ],
+        }
+        with FakeAIServer() as server:
+            server.responses["/v1/chat/completions"] = (
+                200,
+                _chat_reply(json.dumps(payload)),
+            )
+            config = ai.AIConfig(base_url=server.base, model="glm-4.7-flash")
+            messages = ai.build_messages(
+                "STATE", [], "fix it", agent=True, structured=True
+            )
+            reply = ai.chat_reply(config, messages, agent=True, structured=True)
+        self.assertTrue(reply.structured)
+        self.assertEqual(reply.answer, "I will fill the defect holes.")
+        self.assertEqual(
+            [a.action for a in reply.actions], ["fill_defects", "auto_repair"]
+        )
+        self.assertEqual(reply.actions[1].params, {"hole_size": 15.0})
+        body = server.requests[0]["body"]
+        self.assertEqual(body["response_format"]["type"], "json_schema")
+        self.assertEqual(
+            body["response_format"]["json_schema"]["schema"]["properties"][
+                "actions"
+            ]["items"]["properties"]["action"]["enum"],
+            sorted(ai.ACTIONS),
+        )
+
+    def test_chat_reply_falls_back_to_text_when_schema_rejected(self):
+        with FakeAIServer() as server:
+            server.responses["/v1/chat/completions"] = [
+                (
+                    400,
+                    {"error": {"message": "response_format json_schema unsupported"}},
+                ),
+                (
+                    200,
+                    _chat_reply(
+                        "Filling defects.\nSUGGEST: auto_repair hole_size=12"
+                    ),
+                ),
+            ]
+            config = ai.AIConfig(base_url=server.base, model="local")
+            reply = ai.chat_reply(
+                config, ai.build_messages("STATE", [], "fix"), structured=True
+            )
+        self.assertFalse(reply.structured)
+        self.assertEqual(reply.answer, "Filling defects.")
+        self.assertEqual(reply.actions[0].action, "auto_repair")
+        self.assertEqual(reply.actions[0].params["hole_size"], 12.0)
+        self.assertIn("response_format", server.requests[0]["body"])
+        self.assertNotIn("response_format", server.requests[1]["body"])
+
+    def test_chat_reply_falls_back_to_text_actions(self):
+        with FakeAIServer() as server:
+            server.responses["/v1/chat/completions"] = (
+                200,
+                _chat_reply("Repairing.\nACTION: fill_holes max_mm=0"),
+            )
+            config = ai.AIConfig(base_url=server.base, model="local")
+            reply = ai.chat_reply(
+                config,
+                ai.build_messages("STATE", [], "fix", agent=True, structured=True),
+                agent=True,
+                structured=True,
+            )
+        self.assertFalse(reply.structured)
+        self.assertEqual(reply.answer, "Repairing.")
+        self.assertEqual([a.action for a in reply.actions], ["fill_holes"])
+
+    def test_suggestions_from_json_validates_actions_and_params(self):
+        data = {
+            "answer": "ok",
+            "actions": [
+                {"action": "delete_everything"},
+                {
+                    "action": "plane_cut",
+                    "params": {"axis": "z", "at": 5, "keep": "below", "x": 1},
+                },
+                {"action": "smooth"},
+            ],
+        }
+        _, actions = ai.suggestions_from_json(data, agent=True)
+        self.assertEqual([a.action for a in actions], ["plane_cut", "smooth"])
+        self.assertEqual(
+            actions[0].params, {"axis": "z", "at": 5.0, "keep": "below"}
+        )
+        _, one = ai.suggestions_from_json(data, agent=False)
+        self.assertEqual([a.action for a in one], ["plane_cut"])
+
+
+class VerifierAndAutoParamTests(unittest.TestCase):
+    @staticmethod
+    def _state(hole_info=None, **extra):
+        hole_info = hole_info or []
+        state = {
+            "loaded": True,
+            "triangles": 1000,
+            "watertight": True,
+            "shells": 1,
+            "hole_count": len(hole_info),
+            "hole_diameters": [h["diameter"] for h in hole_info],
+            "hole_info": hole_info,
+            "boundary_edges": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "self_intersections": 0,
+            "spikes": 0,
+            "rough_faces": 0,
+            "volume": 1000.0,
+            "size": [20.0, 20.0, 40.0],
+            "bbox_min": [-10.0, -10.0, -20.0],
+            "bbox_max": [10.0, 10.0, 20.0],
+            "print_ready": True,
+            "selected_faces": 0,
+            "selected_holes": [],
+        }
+        state.update(extra)
+        return state
+
+    def test_fill_action_that_closes_opening_is_rejected(self):
+        before = self._state(
+            [
+                {"diameter": 20.0, "kind": "opening"},
+                {"diameter": 5.0, "kind": "defect"},
+            ],
+            watertight=False,
+            print_ready=False,
+            boundary_edges=30,
+        )
+        after = self._state([], watertight=True, print_ready=True)
+        ok, reason, delta = ai.verify_action(
+            ai.AISuggestion("auto_repair", "Auto Repair"), before, after
+        )
+        self.assertFalse(ok)
+        self.assertIn("closed 1 real opening", reason)
+        self.assertIn("openings 1→0", delta)
+        self.assertIn("holes 2→0", delta)
+
+    def test_fill_action_that_removes_defect_passes(self):
+        before = self._state(
+            [
+                {"diameter": 20.0, "kind": "opening"},
+                {"diameter": 5.0, "kind": "defect"},
+            ],
+            watertight=False,
+            print_ready=False,
+            boundary_edges=30,
+        )
+        after = self._state(
+            [{"diameter": 20.0, "kind": "opening"}],
+            watertight=False,
+            print_ready=False,
+            boundary_edges=20,
+            volume=1001.0,
+        )
+        ok, reason, delta = ai.verify_action(
+            ai.AISuggestion("auto_repair", "Auto Repair"), before, after
+        )
+        self.assertTrue(ok)
+        self.assertIsNone(reason)
+        self.assertIn("holes 2→1", delta)
+        self.assertIn("volume 1000.0→1001.0", delta)
+
+    def test_small_fill_artifacts_are_tolerated(self):
+        before = self._state(
+            [{"diameter": 5.0, "kind": "defect"}],
+            triangles=31000,
+            watertight=False,
+            print_ready=False,
+            boundary_edges=10,
+            self_intersections=100,
+        )
+        after = self._state(
+            [],
+            triangles=31000,
+            watertight=False,
+            print_ready=False,
+            boundary_edges=0,
+            self_intersections=112,
+            non_manifold_edges=1,
+        )
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("auto_repair", "Auto Repair"), before, after
+        )
+        self.assertTrue(ok)
+        self.assertIsNone(reason)
+        worse = self._state(
+            [],
+            triangles=31000,
+            watertight=False,
+            print_ready=False,
+            self_intersections=900,
+        )
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("auto_repair", "Auto Repair"), before, worse
+        )
+        self.assertFalse(ok)
+        self.assertIn("self-intersections increased", reason)
+
+    def test_large_mesh_fill_that_adds_many_self_intersections_is_rejected(
+        self,
+    ):
+        before = self._state(
+            [{"diameter": 5.0, "kind": "defect"}],
+            triangles=797461,
+            watertight=False,
+            print_ready=False,
+            boundary_edges=10,
+            self_intersections=28,
+            non_manifold_edges=3,
+        )
+        after = self._state(
+            [],
+            triangles=300000,
+            watertight=False,
+            print_ready=False,
+            self_intersections=1400,
+            non_manifold_edges=13,
+            spikes=42,
+        )
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("fill_hole", "Fill Selected Hole"), before, after
+        )
+        self.assertFalse(ok)
+        self.assertIn("self-intersections increased", reason)
+        self.assertIn("non-manifold topology increased", reason)
+
+    def test_large_mesh_fill_sliver_artifacts_within_budget_are_tolerated(
+        self,
+    ):
+        before = self._state(
+            [
+                {"diameter": 0.5, "kind": "defect"},
+                {"diameter": 0.8, "kind": "defect"},
+            ],
+            triangles=797461,
+            watertight=False,
+            print_ready=False,
+            boundary_edges=10,
+            self_intersections=28,
+            non_manifold_edges=3,
+            non_manifold_vertices=32,
+            volume=1895090.5,
+        )
+        after = self._state(
+            [],
+            triangles=799364,
+            watertight=False,
+            print_ready=False,
+            boundary_edges=2,
+            self_intersections=62,
+            non_manifold_edges=3,
+            non_manifold_vertices=5,
+            spikes=9,
+            volume=1894535.9,
+        )
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("auto_repair", "Auto Repair"), before, after
+        )
+        self.assertTrue(ok, reason)
+        self.assertIsNone(reason)
+
+    def test_smooth_with_big_volume_change_is_rejected(self):
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("smooth", "Smooth Model"),
+            self._state(),
+            self._state(volume=1100.0),
+        )
+        self.assertFalse(ok)
+        self.assertIn("volume changed by +10.0%", reason)
+
+    def test_smooth_that_increases_roughness_is_rejected(self):
+        before = self._state(rough_faces=40)
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("smooth", "Smooth Model"),
+            before,
+            self._state(rough_faces=60),
+        )
+        self.assertFalse(ok)
+        self.assertIn("roughness increased", reason)
+        ok, _, delta = ai.verify_action(
+            ai.AISuggestion("smooth", "Smooth Model"),
+            before,
+            self._state(rough_faces=5),
+        )
+        self.assertTrue(ok)
+        self.assertIn("rough faces 40→5", delta)
+
+    def test_delete_selected_and_place_skip_rollback(self):
+        before = self._state()
+        after = self._state(watertight=False, print_ready=False, volume=0.0)
+        for action in ("delete_selected", "place"):
+            ok, _, _ = ai.verify_action(
+                ai.AISuggestion(action, ai.ACTIONS[action]), before, after
+            )
+            self.assertTrue(ok, action)
+
+    def test_remove_spikes_accepts_volume_drop(self):
+        before = self._state(spikes=1, volume=21333.0)
+        after = self._state(spikes=0, volume=8000.0)
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("remove_spikes", ai.ACTIONS["remove_spikes"]),
+            before,
+            after,
+        )
+        self.assertTrue(ok, reason)
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("remove_spikes", ai.ACTIONS["remove_spikes"]),
+            before,
+            before,
+        )
+        self.assertFalse(ok)
+        self.assertIn("not reduced", reason)
+
+    def test_meshfix_accepts_large_volume_change_when_it_fixes_intersections(self):
+        before = self._state(self_intersections=12, watertight=True)
+        after = self._state(
+            self_intersections=0, watertight=True, volume=6666.7, triangles=10
+        )
+        ok, reason, delta = ai.verify_action(
+            ai.AISuggestion("meshfix", ai.ACTIONS["meshfix"]), before, after
+        )
+        self.assertTrue(ok, reason)
+        self.assertIn("self-intersections 12→0", delta)
+        unchanged = self._state(self_intersections=12, watertight=True)
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("meshfix", ai.ACTIONS["meshfix"]), before, unchanged
+        )
+        self.assertFalse(ok)
+        self.assertIn("not reduced", reason)
+
+    def test_fix_normals_allows_sign_flip(self):
+        before = self._state(
+            volume=-1000.0, print_ready=False, watertight=True
+        )
+        after = self._state(volume=1000.0, print_ready=True, watertight=True)
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("fix_normals", "Fix Normals"), before, after
+        )
+        self.assertTrue(ok)
+        self.assertIsNone(reason)
+
+    def test_make_wall_from_open_surface_passes(self):
+        before = self._state(
+            watertight=False,
+            print_ready=False,
+            boundary_edges=4,
+            volume=6666.0,
+            triangles=10,
+        )
+        after = self._state(
+            watertight=True,
+            print_ready=True,
+            boundary_edges=0,
+            volume=2931.0,
+            triangles=28,
+        )
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("make_wall_all", "Make Wall (whole model)"),
+            before,
+            after,
+        )
+        self.assertTrue(ok)
+        self.assertIsNone(reason)
+        still_open = self._state(
+            watertight=False, print_ready=False, boundary_edges=4, triangles=10
+        )
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("make_wall_all", "Make Wall (whole model)"),
+            before,
+            still_open,
+        )
+        self.assertFalse(ok)
+        self.assertIn("did not add faces", reason)
+
+    def test_close_ends_closing_real_openings_is_rejected_unless_requested(self):
+        before = self._state(
+            [
+                {"diameter": 19.94, "kind": "opening"},
+                {"diameter": 19.94, "kind": "opening"},
+                {"diameter": 7.85, "kind": "defect"},
+            ],
+            watertight=False,
+            print_ready=False,
+            boundary_edges=40,
+            hole_count=3,
+        )
+        after = self._state(watertight=True, print_ready=True, volume=12496.0)
+        action = ai.AISuggestion("close_ends", "Close Ends (whole model)")
+        ok, reason, _ = ai.verify_action(action, before, after)
+        self.assertFalse(ok)
+        self.assertIn("closed 2 real opening(s)", reason)
+        ok, reason, _ = ai.verify_action(
+            action, before, after, allow_openings=True
+        )
+        self.assertTrue(ok, reason)
+
+    def test_make_wall_closing_real_openings_is_rejected_unless_requested(self):
+        before = self._state(
+            [{"diameter": 19.94, "kind": "opening"}],
+            watertight=False,
+            print_ready=False,
+            boundary_edges=32,
+            hole_count=1,
+            volume=8161.3,
+            triangles=502,
+        )
+        after = self._state(
+            watertight=True,
+            print_ready=True,
+            volume=5385.9,
+            triangles=1152,
+        )
+        action = ai.AISuggestion("make_wall_all", "Make Wall (whole model)")
+        ok, reason, _ = ai.verify_action(action, before, after)
+        self.assertFalse(ok)
+        self.assertIn("closed 1 real opening(s)", reason)
+        ok, reason, _ = ai.verify_action(
+            action, before, after, allow_openings=True
+        )
+        self.assertTrue(ok, reason)
+
+    def test_allows_closing_openings_phrases(self):
+        self.assertTrue(ai.allows_closing_openings("Закрой все торцы"))
+        self.assertTrue(
+            ai.allows_closing_openings(
+                "Сделай стенку по всей модели толщиной 2 мм"
+            )
+        )
+        self.assertTrue(ai.allows_closing_openings("close the ends"))
+        self.assertFalse(
+            ai.allows_closing_openings(
+                "Зашей дефектные дыры, не закрывая настоящие отверстия."
+            )
+        )
+        self.assertFalse(ai.allows_closing_openings("Почини модель сам."))
+        self.assertFalse(
+            ai.allows_closing_openings(
+                "Close ends but keep the openings open"
+            )
+        )
+
+    def test_plane_cut_volume_growth_is_rejected(self):
+        ok, reason, _ = ai.verify_action(
+            ai.AISuggestion("plane_cut", "Cut by Plane + Cap"),
+            self._state(),
+            self._state(volume=1200.0),
+        )
+        self.assertFalse(ok)
+        self.assertIn("volume grew", reason)
+
+    def test_auto_parameters_come_from_geometry(self):
+        state = self._state(median_edge_mm=0.42)
+        sug, note = ai.sanitize_action(
+            ai.AISuggestion("remesh", "Remesh (isotropic)"), state
+        )
+        self.assertEqual(sug.params["target_mm"], 0.42)
+        self.assertIn("edge 0.42 mm", sug.label)
+        self.assertIsNone(note)
+        open_state = self._state(
+            boundary_edges=12, watertight=False, print_ready=False
+        )
+        sug, _ = ai.sanitize_action(
+            ai.AISuggestion("make_wall_all", ai.ACTIONS["make_wall_all"]),
+            open_state,
+        )
+        self.assertEqual(sug.params["thickness"], 0.8)
+        sug, _ = ai.sanitize_action(
+            ai.AISuggestion(
+                "plane_cut",
+                ai.ACTIONS["plane_cut"],
+                {"axis": "x", "keep": "below"},
+            ),
+            state,
+        )
+        self.assertEqual(sug.params["at"], 0.0)
+
+    def test_trim_cap_follows_median_edge(self):
+        state = self._state(
+            median_edge_mm=0.3, boundary_edges=12, watertight=False, print_ready=False
+        )
+        sug, note = ai.sanitize_action(
+            ai.AISuggestion(
+                "fill_holes", ai.ACTIONS["fill_holes"], {"trim_mm": 5.0}
+            ),
+            state,
+        )
+        self.assertEqual(sug.params["trim_mm"], 0.6)
+        self.assertIn("0.6 mm", note)
+
+    def test_state_text_includes_median_edge_and_safe_plan(self):
+        state = self._state(
+            [{"diameter": 5.0, "kind": "defect"}],
+            median_edge_mm=0.42,
+            watertight=False,
+            print_ready=False,
+            boundary_edges=10,
+        )
+        text = ai.build_state_text(state)
+        self.assertIn("Median edge: 0.42 mm", text)
+        self.assertIn("Deterministic safe plan", text)
 
 
 if __name__ == "__main__":
