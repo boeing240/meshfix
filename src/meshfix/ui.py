@@ -2844,6 +2844,15 @@ class MainWindow(QMainWindow):
                 f"closed {report.holes_closed} hole(s), "
                 f"{report.holes_left} hole(s) left"
             )
+            if report.intersection_conflicts:
+                self._last_repair_summary += (
+                    "; self-intersections unresolved: separate bodies kept"
+                )
+            elif report.self_intersections_before > 0:
+                self._last_repair_summary += (
+                    f"; self-intersections {report.self_intersections_before}"
+                    f" → {report.self_intersections_after}"
+                )
             if report.skipped:
                 self._last_repair_summary += (
                     "; skipped: " + ", ".join(report.skipped)
@@ -3000,16 +3009,20 @@ class MainWindow(QMainWindow):
         mesh = self.mesh
 
         def work():
-            return core.reconstruct_poisson(mesh, depth=8)
+            fixed = core.reconstruct_poisson(mesh, depth=8)
+            return fixed, core.assess_reconstruction(mesh, fixed)
 
-        self._run_bg(
-            work,
-            lambda res: self._apply_result(
-                res,
-                f"Reconstructed: {len(res.faces):,} triangles".replace(",", " "),
-            ),
-            "Reconstructing surface (Poisson)",
-        )
+        def done(result):
+            fixed, assessment = result
+            tris = f"{len(fixed.faces):,}".replace(",", " ")
+            summary = (
+                f"Reconstructed: {tris} triangles — "
+                f"{core.reconstruction_summary(assessment)}"
+            )
+            self.log("Poisson check: " + core.reconstruction_summary(assessment))
+            self._apply_result(fixed, summary)
+
+        self._run_bg(work, done, "Reconstructing surface (Poisson)")
 
     def do_place(self):
         if self.mesh is None or self._busy:

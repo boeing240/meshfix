@@ -217,6 +217,28 @@ def run_action_core(action: ai.AISuggestion, mesh: core.Mesh, opts: dict):
 
 
 def _repair_summary(action: ai.AISuggestion, report) -> str:
+    summary = _holes_summary(action, report)
+    si_before = int(getattr(report, "self_intersections_before", 0) or 0)
+    si_after = int(getattr(report, "self_intersections_after", 0) or 0)
+    if si_before <= 0:
+        return summary
+    conflicts = list(getattr(report, "intersection_conflicts", []) or [])
+    if conflicts:
+        note = (
+            "self-intersections unresolved: separate bodies intersect "
+            f"({len(conflicts)} group(s)) — bodies kept separate"
+        )
+    elif si_after == 0:
+        note = (
+            f"self-intersections {si_before} → 0 "
+            f"({getattr(report, 'intersection_approach', 'local')})"
+        )
+    else:
+        note = f"self-intersections {si_before} → {si_after} remain"
+    return f"{summary} — {note}"
+
+
+def _holes_summary(action: ai.AISuggestion, report) -> str:
     closed = int(report.holes_closed)
     left = int(report.holes_left)
     skips = dict(getattr(report, "hole_skips", {}) or {})
@@ -297,7 +319,12 @@ def _run_action_core(action: ai.AISuggestion, mesh: core.Mesh, opts: dict):
     if name == "poisson":
         fixed = core.reconstruct_poisson(mesh, depth=8)
         d = core.diagnose(fixed)
-        summary = f"{action.label}: {len(fixed.faces):,} triangles".replace(",", " ")
+        assessment = core.assess_reconstruction(mesh, fixed)
+        tris = f"{len(fixed.faces):,}".replace(",", " ")
+        summary = (
+            f"{action.label}: {tris} triangles — "
+            f"{core.reconstruction_summary(assessment)}"
+        )
         return fixed, d, summary, None, None
     if name == "smooth":
         steps = int(opts["smooth_steps"])

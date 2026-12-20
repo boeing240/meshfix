@@ -68,6 +68,10 @@ class EvalHarnessTests(unittest.TestCase):
         self.assertGreater(
             core.diagnose(cases["selfint"].mesh).self_intersections, 0
         )
+        self.assertEqual(core.diagnose(cases["selfint"].mesh).components, 1)
+        conflict = core.diagnose(cases["selfint_conflict"].mesh)
+        self.assertEqual(conflict.components, 2)
+        self.assertGreater(conflict.self_intersections, 0)
         self.assertTrue(core.diagnose(cases["smooth_noisy"].mesh).watertight)
         open_box = core.diagnose(cases["make_wall"].mesh)
         self.assertFalse(open_box.watertight)
@@ -128,6 +132,36 @@ class EvalHarnessTests(unittest.TestCase):
             ai.state_summary(result.final)["triangles"],
             ai.state_summary(result.initial)["triangles"],
         )
+
+    def test_selfint_case_repairs_local_fold(self):
+        replies = [_reply("Repairing self-intersections."), _reply("Done.")]
+        with FakeServer(replies) as server:
+            config = ai.AIConfig(base_url=server.base, model="test-model")
+            case = {c.name: c for c in ai_eval.build_cases()}["selfint"]
+            result = ai_eval.run_case(case, config)
+        self.assertTrue(result.passed, result.problems)
+        self.assertEqual(
+            ai.state_summary(result.final)["self_intersections"], 0
+        )
+        self.assertTrue(any("Auto Repair" in a for a in result.actions))
+
+    def test_selfint_conflict_keeps_separate_bodies(self):
+        replies = [
+            _reply(
+                "Repairing self-intersections.",
+                [{"action": "auto_repair"}],
+            ),
+            _reply("The bodies intersect and stay separate."),
+        ]
+        with FakeServer(replies) as server:
+            config = ai.AIConfig(base_url=server.base, model="test-model")
+            case = {
+                c.name: c for c in ai_eval.build_cases()
+            }["selfint_conflict"]
+            result = ai_eval.run_case(case, config)
+        self.assertTrue(result.passed, result.problems)
+        self.assertEqual(result.final["shells"], 2)
+        self.assertEqual(result.final["self_intersections"], 12)
 
     def test_explain_case_needs_no_actions(self):
         replies = [_reply("There is one defect hole of about 6 mm.")]

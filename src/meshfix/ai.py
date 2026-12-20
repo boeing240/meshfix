@@ -29,7 +29,7 @@ What the controls do:
 - "Valid watertight mesh" in the state means watertight (every edge belongs to exactly two faces), at least one shell and positive volume.
 
 Real openings vs defects (very important):
-- A real opening is an intentional hole: a pipe/duct/nozzle end, port or mounting hole. It is usually large, round or rectangular, planar, with a smooth rim, and the wall runs along the opening (tubular rim). NEVER fill or close a real opening. Never suggest Reconstruct Surface (Poisson) while a real opening exists, because Poisson closes every opening. Never suggest Fix with MeshFix (meshfix) while a real opening exists, because MeshFix closes every hole including real openings. Never suggest Close Ends or Make Wall (whole model) while a real opening exists, because they cap every opening. Never suggest Auto Repair with a hole limit at or above a real opening.
+- A real opening is an intentional hole: a pipe/duct/nozzle end, port or mounting hole. It is usually large, round or rectangular, planar, with a smooth rim, and the wall runs along the opening (tubular rim). NEVER fill or close a real opening. Never suggest Reconstruct Surface (Poisson) while a real opening exists, because Poisson closes every opening. Never suggest Fix with MeshFix (meshfix) while a real opening exists, because MeshFix closes every hole including real openings. MeshFix also merges intersecting shells, so for self-intersections inside one body use auto_repair (it repairs them locally and keeps separate bodies apart). Never suggest Close Ends or Make Wall (whole model) while a real opening exists, because they cap every opening. Never suggest Auto Repair with a hole limit at or above a real opening.
 - A defect is a small hole or a ragged/non-planar torn patch. Repair defects with Fill Hole, Auto Repair with a limit below the smallest real opening, or the fill_defects action.
 - If a hole is marked ambiguous, do not decide alone: explain why and ask the user to confirm whether it is a real opening or a defect before filling or closing it.
 - If the model is a pipe/duct with open ends, say clearly that the opening must stay open (it is part of the part). If the shell needs thickness, suggest Make Wall on the selected shell; suggest Close End only if the user explicitly wants a cap.
@@ -46,7 +46,7 @@ Working on selections (very important):
   * select_rough angle=<deg> (noisy/bad scan), select_spikes (needle vertices), select_selfint (self-intersections), select_nonmanifold (non-manifold edges/vertices)
   * select_shell which=largest|others|smallest|index=N (shell selection)
   * grow_selection rings=N, shrink_selection rings=N, select_clear (modify the current selection)
-- Request examples: "выдели кромку детали" -> select_sharp; "выдели всю лицевую часть" -> select_planar largest=1 (or select_facing direction=front); "выдели внутренние/сторонние плохо отсканированные элементы" -> select_inner (or select_rough); "выдели наружную поверхность и создай стенку" -> select_outer then make_wall thickness=2 direction=outward; "убери шипы" -> remove_spikes; "исправь самопересечения" -> meshfix (only if no real openings); "срежь/отрежь плоскостью" -> plane_cut axis=z at=<mm> keep=below|above; "перестрой сетку" -> remesh target_mm=<mm>.
+- Request examples: "выдели кромку детали" -> select_sharp; "выдели всю лицевую часть" -> select_planar largest=1 (or select_facing direction=front); "выдели внутренние/сторонние плохо отсканированные элементы" -> select_inner (or select_rough); "выдели наружную поверхность и создай стенку" -> select_outer then make_wall thickness=2 direction=outward; "убери шипы" -> remove_spikes; "исправь самопересечения" -> auto_repair (repairs them locally and keeps separate bodies; only if no real openings); "исправь через MeshFix" -> meshfix (merges intersecting shells, only if no real openings); "срежь/отрежь плоскостью" -> plane_cut axis=z at=<mm> keep=below|above; "перестрой сетку" -> remesh target_mm=<mm>.
 - Selection actions that change the mesh (fill_hole, close_end, make_wall, smooth_selected, delete_selected) clear the selection; select again before another selection action.
 - After select_* in agent mode, run a selection action in the next ACTION line: for example ACTION: select_defects then ACTION: fill_hole repairs only the defect holes instead of the whole model.
 - Whole-model actions work with NO selection: fill_holes (max_mm=0 means all holes; add fair=1 for large irregular holes), close_ends (cap every open boundary; length extrudes it first), make_wall_all (turn the whole open surface into a closed wall). Use them when the user asks to fill holes, close ends or make a wall on the whole model, or when nothing is selected; use fill_hole / close_end / make_wall only on a selection. Request examples: "зашей все дыры" -> fill_holes; "закрой все торцы" -> close_ends; "сделай стенку по всей модели" -> make_wall_all thickness=2 direction=outward.
@@ -68,7 +68,7 @@ The app executes the ACTION lines in order and sends you the results; then you m
 - If faces are already selected (Selected faces: N) and the user asks to fix or change them, use selection actions on that selection instead of whole-model actions. Use delete_selected only if the user explicitly asked to delete them.
 - Selection actions that change the mesh clear the selection; select again before another selection action. select_* / grow_selection / shrink_selection / select_clear only change the selection and do NOT clear it.
 - To fix only defect holes or one piece, select them first (select_defects, or select_hole index=N) and then use fill_hole (or smooth_selected) on the selection.
-- To follow a region request: select_sharp (кромка), select_planar largest=1 or select_facing direction=front (лицевая часть), select_inner (внутренние элементы), select_outer then make_wall (наружная поверхность -> стенка), select_rough (плохо отсканированные участки), select_spikes then remove_spikes, select_selfint then meshfix (only if no real openings), select_nonmanifold.
+- To follow a region request: select_sharp (кромка), select_planar largest=1 or select_facing direction=front (лицевая часть), select_inner (внутренние элементы), select_outer then make_wall (наружная поверхность -> стенка), select_rough (плохо отсканированные участки), select_spikes then remove_spikes, select_selfint then auto_repair (only if no real openings; auto_repair repairs self-intersections locally and keeps separate bodies — use meshfix only when the user explicitly asks for MeshFix, because it merges intersecting shells), select_nonmanifold.
 - Use fill_defects (or auto_repair with hole_size below the smallest real opening) to repair defect holes across the whole model.
 - Whole-model actions fill_holes, close_ends and make_wall_all need no selection: "зашей все дыры" -> fill_holes, "закрой торцы" -> close_ends, "сделай стенку по всей модели" -> make_wall_all. Do not skip a whole-model request because nothing is selected.
 - Keep the plan short: only steps that help the current model. If the model is already watertight and valid or only real openings remain, write no ACTION lines and explain that.
@@ -968,8 +968,11 @@ def fallback_actions(question: str, state: dict) -> list[AISuggestion]:
     ):
         sug = _suggestion_from("remove_spikes")
         return [sug] if sug else []
-    if re.search(r"самопересеч|self[- ]?intersect|meshfix", low):
+    if re.search(r"\bmeshfix\b", low):
         sug = _suggestion_from("meshfix")
+        return [sug] if sug else []
+    if re.search(r"самопересеч|self[- ]?intersect", low):
+        sug = _suggestion_from("auto_repair")
         return [sug] if sug else []
     if re.search(r"стенк|wall", low) and re.search(
         r"созда|сдела|добав|постро|make|create|add", low
@@ -1488,6 +1491,15 @@ def sanitize_action(
                 "skipped Fix with MeshFix: the mesh has no self-intersections "
                 "or non-manifold topology"
             )
+        if (
+            int(state.get("self_intersections", 0) or 0) > 0
+            and int(state.get("shells", 1) or 1) > 1
+            and not bool(suggestion.params.get("join", 0))
+        ):
+            return suggestion, (
+                "MeshFix merges intersecting shells; Auto Repair repairs "
+                "self-intersections locally and keeps separate bodies"
+            )
         return suggestion, None
     if action == "plane_cut":
         axis = str(suggestion.params.get("axis", "z")).lower()
@@ -1587,7 +1599,7 @@ def safe_plan(state: dict) -> list[AISuggestion]:
         int(state.get("self_intersections", 0) or 0) > 0
         or int(state.get("non_manifold_vertices", 0) or 0) > 0
     ) and not openings:
-        return [AISuggestion("meshfix", ACTIONS["meshfix"], {})]
+        return [AISuggestion("auto_repair", ACTIONS["auto_repair"], {})]
     limit = safe_defect_limit(state)
     if limit is not None and not _contour_blocked(state):
         return [_auto_repair_with(limit)]

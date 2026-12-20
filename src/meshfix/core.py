@@ -96,6 +96,7 @@ class RepairParams:
     smooth: bool = True
     simplify: bool = True
     policy: RepairPolicy | None = None
+    repair_intersections: bool = True
 
 
 @dataclass
@@ -116,6 +117,55 @@ class RepairReport:
     protected_loops_preserved: int = 0
     operations: list[dict] = field(default_factory=list)
     reason: str = ""
+    self_intersections_before: int = 0
+    self_intersections_after: int = 0
+    intersection_approach: str = "none"
+    intersection_resolved: bool = False
+    intersection_groups: list[dict] = field(default_factory=list)
+    intersection_conflicts: list[dict] = field(default_factory=list)
+    intersection_rejected: list[str] = field(default_factory=list)
+
+
+@dataclass
+class IntersectionGroup:
+    faces: list[int] = field(default_factory=list)
+    region: list[int] = field(default_factory=list)
+    components: list[int] = field(default_factory=list)
+    center: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    diameter: float = 0.0
+    bbox_min: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    bbox_max: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+
+
+@dataclass
+class SelfIntersectionReport:
+    before: int = 0
+    after: int = 0
+    approach: str = "none"
+    resolved: bool = False
+    reason: str = ""
+    groups: list[dict] = field(default_factory=list)
+    conflicts: list[dict] = field(default_factory=list)
+    rejected: list[str] = field(default_factory=list)
+    local: dict = field(default_factory=dict)
+    meshfix: dict = field(default_factory=dict)
+
+
+@dataclass
+class ReconstructionAssessment:
+    size_before: list[float] = field(default_factory=list)
+    size_after: list[float] = field(default_factory=list)
+    size_change: list[float] = field(default_factory=list)
+    area_before: float = 0.0
+    area_after: float = 0.0
+    area_change: float = 0.0
+    surface_p95: float = 0.0
+    surface_max: float = 0.0
+    channels_before: int = 0
+    channels_blocked: int = 0
+    channels: list[dict] = field(default_factory=list)
+    acceptable: bool = True
+    reasons: list[str] = field(default_factory=list)
 
 
 def _directed_edges(faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -1697,6 +1747,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         params.policy or RepairPolicy(), len(mesh.vertices)
     )
     report = RepairReport(before=diagnose(mesh))
+    report.self_intersections_before = int(report.before.self_intersections)
     steps = report.steps
     skipped = report.skipped
     snaps: list[LoopSnapshot] = list(policy.protected_loops)
@@ -1930,6 +1981,54 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         if closed:
             steps.append(f"Filled holes: {closed} (up to {limit:g} mm)")
 
+    if params.repair_intersections and report.self_intersections_before > 0:
+        si_box: dict = {}
+
+        def _repair_intersections(m: Mesh) -> Mesh:
+            out, si_report = repair_self_intersections(m)
+            si_box["report"] = si_report
+            return out
+
+        applied = run_step(
+            "Repair self-intersections",
+            _repair_intersections,
+            params_used={"before": report.self_intersections_before},
+            reason="repair_intersections",
+        )
+        si_report = si_box.get("report")
+        if si_report is not None:
+            report.intersection_groups = list(si_report.groups)
+            report.intersection_conflicts = list(si_report.conflicts)
+            report.intersection_rejected = list(si_report.rejected)
+            report.intersection_approach = si_report.approach if applied else "none"
+            report.intersection_resolved = bool(si_report.resolved and applied)
+            last = executor.records[-1] if executor.records else {}
+            if applied:
+                steps.append(
+                    f"Self-intersections: {si_report.before} → {si_report.after} "
+                    f"({si_report.approach})"
+                )
+            elif si_report.before == 0:
+                steps.append(
+                    "Self-intersections: already resolved by earlier steps"
+                )
+            elif si_report.conflicts:
+                steps.append(
+                    "Self-intersections: unresolved conflict — "
+                    f"{len(si_report.conflicts)} group(s) where separate bodies "
+                    "intersect; bodies kept unchanged"
+                )
+            else:
+                why = last.get("reason") or si_report.reason or "unresolved"
+                if why == "no change":
+                    why = si_report.reason or why
+                steps.append(
+                    f"Self-intersections: not repaired ({why}) — kept unchanged"
+                )
+    elif not params.repair_intersections:
+        executor.skip("Repair self-intersections", "disabled")
+        skipped.append("Repair self-intersections")
+
     if params.smooth and params.smooth_iterations > 0:
         smooth_box = {"iterations": 0, "spikes": 0}
         allowed = policy.allowed_vertex_mask
@@ -2093,8 +2192,13 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         1 for m in _match_loops(work.vertices, loops_left, snaps) if m is not None
     )
     report.after = diagnose(work)
+    report.self_intersections_after = int(report.after.self_intersections)
     protected_ok = report.protected_loops_preserved == len(snaps)
-    goal_met = report.remaining_target_defects == 0 and protected_ok
+    goal_met = (
+        report.remaining_target_defects == 0
+        and protected_ok
+        and report.self_intersections_after == 0
+    )
     if policy.goal == "watertight":
         goal_met = goal_met and bool(report.after.watertight)
     report.goal_met = bool(goal_met and not final_rejected)
@@ -2111,6 +2215,10 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         report.status = "failed"
     else:
         report.status = "unchanged"
+        if report.intersection_conflicts:
+            report.reason = "unresolved_conflict"
+        elif report.self_intersections_after > 0:
+            report.reason = "unresolved_self_intersections"
     report.operations = list(executor.records)
     if report.status == "failed" and not report.reason and failed_steps:
         report.reason = failed_steps[0]["reason"]
@@ -2301,6 +2409,155 @@ def reconstruct_poisson(mesh: Mesh, depth: int = 8) -> Mesh:
     ms.set_selection_none()
     ms.meshing_remove_unreferenced_vertices()
     return orient_outward(_from_ms(ms, mesh.source))
+
+
+def _mesh_area(vertices: np.ndarray, faces: np.ndarray) -> float:
+    if len(faces) == 0:
+        return 0.0
+    tri = vertices[faces]
+    return float(
+        np.linalg.norm(
+            np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1
+        ).sum()
+        * 0.5
+    )
+
+
+def _channel_samples(
+    center: np.ndarray, axis: np.ndarray, diameter: float
+) -> np.ndarray:
+    c = np.asarray(center, dtype=np.float64)
+    normal = np.asarray(axis, dtype=np.float64)
+    length = float(np.linalg.norm(normal))
+    if length <= 0:
+        return np.zeros((0, 3), dtype=np.float64)
+    normal = normal / length
+    helper = (
+        np.array([1.0, 0.0, 0.0])
+        if abs(normal[0]) < 0.9
+        else np.array([0.0, 1.0, 0.0])
+    )
+    u = np.cross(normal, helper)
+    u /= np.linalg.norm(u)
+    w = np.cross(normal, u)
+    radius = max(float(diameter), 0.0) * 0.5
+    angles = np.linspace(0.0, 2.0 * np.pi, 8, endpoint=False)
+    samples = [c]
+    for frac in (0.2, 0.4):
+        for ang in angles:
+            samples.append(
+                c + radius * frac * (np.cos(ang) * u + np.sin(ang) * w)
+            )
+    return np.asarray(samples, dtype=np.float64)
+
+
+def assess_reconstruction(
+    mesh: Mesh, reconstructed: Mesh
+) -> ReconstructionAssessment:
+    """Measure size, surface deviation and channel patency of an explicit rebuild."""
+    out = ReconstructionAssessment()
+    v0 = np.asarray(mesh.vertices, dtype=np.float64)
+    f0 = np.asarray(mesh.faces, dtype=np.int64)
+    v1 = np.asarray(reconstructed.vertices, dtype=np.float64)
+    f1 = np.asarray(reconstructed.faces, dtype=np.int64)
+    if len(v0) == 0 or len(f0) == 0 or len(v1) == 0 or len(f1) == 0:
+        out.acceptable = False
+        out.reasons.append("empty mesh")
+        return out
+    lo0, hi0 = v0.min(axis=0), v0.max(axis=0)
+    lo1, hi1 = v1.min(axis=0), v1.max(axis=0)
+    size0 = hi0 - lo0
+    size1 = hi1 - lo1
+    out.size_before = [float(x) for x in size0]
+    out.size_after = [float(x) for x in size1]
+    out.size_change = [
+        float((size1[i] - size0[i]) / size0[i]) if size0[i] > 1e-12 else 0.0
+        for i in range(3)
+    ]
+    out.area_before = _mesh_area(v0, f0)
+    out.area_after = _mesh_area(v1, f1)
+    if out.area_before > 0:
+        out.area_change = (out.area_after - out.area_before) / out.area_before
+    tm = trimesh.Trimesh(vertices=v1, faces=f1, process=False)
+    pts = v0
+    if len(pts) > 4000:
+        idx = np.linspace(0, len(pts) - 1, 4000).astype(np.int64)
+        pts = pts[idx]
+    try:
+        _, dist, _ = trimesh.proximity.closest_point(tm, pts)
+        dist = np.asarray(dist, dtype=np.float64)
+        out.surface_p95 = float(np.percentile(dist, 95.0))
+        out.surface_max = float(dist.max())
+    except Exception as exc:
+        out.reasons.append(
+            f"surface distance unavailable: {type(exc).__name__}: {exc}"
+        )
+    loops = real_loops(f0, len(v0))
+    if loops:
+        infos = classify_holes(v0, f0, loops)
+        for lp, h in zip(loops, infos):
+            entry = {
+                "kind": h.kind,
+                "decision": h.decision,
+                "diameter": round(float(h.diameter), 4),
+                "center": [round(float(x), 4) for x in h.center],
+                "blocked": None,
+                "blocked_fraction": 0.0,
+            }
+            if h.kind == "opening" or h.decision == "preserve":
+                samples = _channel_samples(
+                    np.asarray(h.center), np.asarray(h.axis), h.diameter
+                )
+                if len(samples):
+                    try:
+                        _, dist, _ = trimesh.proximity.closest_point(tm, samples)
+                        tol = max(0.1 * float(h.diameter), 1e-9)
+                        frac = float((np.asarray(dist) <= tol).mean())
+                        entry["blocked_fraction"] = round(frac, 3)
+                        entry["blocked"] = bool(frac >= 0.5)
+                    except Exception:
+                        entry["blocked"] = None
+            out.channels.append(entry)
+    openings = [c for c in out.channels if c["kind"] == "opening"]
+    out.channels_before = len(openings)
+    out.channels_blocked = sum(1 for c in openings if c["blocked"])
+    worst_size = max((abs(x) for x in out.size_change), default=0.0)
+    if worst_size > 0.05:
+        out.reasons.append(f"bounding box changed by {worst_size * 100.0:.1f}%")
+    if abs(out.area_change) > 0.25:
+        out.reasons.append(
+            f"surface area changed by {out.area_change * 100.0:.1f}%"
+        )
+    diag0 = float(np.linalg.norm(size0))
+    if diag0 > 0 and out.surface_max > 0.05 * diag0:
+        out.reasons.append(
+            f"surface deviation {out.surface_max:.2f} mm is over 5% of "
+            f"the {diag0:.2f} mm size"
+        )
+    if out.channels_blocked:
+        out.reasons.append(
+            f"blocked {out.channels_blocked} of {out.channels_before} channel(s)"
+        )
+    out.acceptable = not out.reasons
+    return out
+
+
+def reconstruction_summary(assessment: ReconstructionAssessment) -> str:
+    size_pct = max((abs(x) for x in assessment.size_change), default=0.0) * 100.0
+    parts = [
+        f"size ±{size_pct:.1f}%",
+        f"area {assessment.area_change * 100.0:+.1f}%",
+        f"surface p95 {assessment.surface_p95:.2f} mm "
+        f"(max {assessment.surface_max:.2f})",
+    ]
+    if assessment.channels_before:
+        parts.append(
+            f"channels blocked {assessment.channels_blocked}/"
+            f"{assessment.channels_before}"
+        )
+    if assessment.reasons:
+        parts.append("; ".join(assessment.reasons))
+    return ", ".join(parts)
 
 
 def _cotangent_laplacian(vertices: np.ndarray, faces: np.ndarray):
@@ -4780,6 +5037,364 @@ def meshfix_repair(
     if len(faces) == 0:
         raise ValueError("MeshFix returned no valid faces")
     return Mesh(pts, faces.astype(np.int32), mesh.source)
+
+
+def _group_dict(group: IntersectionGroup) -> dict:
+    return {
+        "faces": int(len(group.faces)),
+        "region_faces": int(len(group.region)),
+        "components": [int(c) for c in group.components],
+        "center": [round(float(x), 4) for x in group.center],
+        "diameter": round(float(group.diameter), 4),
+        "bbox_min": [round(float(x), 4) for x in group.bbox_min],
+        "bbox_max": [round(float(x), 4) for x in group.bbox_max],
+    }
+
+
+def self_intersection_groups(
+    mesh: Mesh, rings: int = 1, mask: np.ndarray | None = None
+) -> list[IntersectionGroup]:
+    """Cluster self-intersecting faces into local groups with their neighbourhood."""
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    n = len(v)
+    if len(f) == 0 or n == 0:
+        return []
+    sel_mask = (
+        np.asarray(self_intersection_mask(mesh), dtype=bool)
+        if mask is None
+        else np.asarray(mask, dtype=bool)
+    )
+    if not sel_mask.any():
+        return []
+    comp, _ = components(f, n)
+    sel = np.flatnonzero(sel_mask)
+    parent = list(range(len(sel)))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    pos = {int(fi): k for k, fi in enumerate(sel)}
+    fa, fb = _face_adjacency(f, n)
+    for a, b in zip(fa.tolist(), fb.tolist()):
+        ia, ib = pos.get(a), pos.get(b)
+        if ia is not None and ib is not None:
+            union(ia, ib)
+    tri = v[f[sel]]
+    lo = tri.min(axis=1)
+    hi = tri.max(axis=1)
+    scale = max(float(np.max(np.abs(v))), 1.0)
+    eps = scale * 1e-9
+    order = np.argsort(lo[:, 0], kind="stable")
+    lo_s = lo[order]
+    hi_s = hi[order]
+    right = np.searchsorted(lo_s[:, 0], hi_s[:, 0] + eps, side="right")
+    for a in range(len(order)):
+        end = int(right[a])
+        if end <= a + 1:
+            continue
+        cand = np.arange(a + 1, end)
+        hit = (
+            (lo_s[cand, 1] <= hi_s[a, 1] + eps)
+            & (hi_s[cand, 1] + eps >= lo_s[a, 1])
+            & (lo_s[cand, 2] <= hi_s[a, 2] + eps)
+            & (hi_s[cand, 2] + eps >= lo_s[a, 2])
+        )
+        for b in cand[hit]:
+            union(int(order[a]), int(order[b]))
+    clusters: dict[int, list[int]] = defaultdict(list)
+    for k in range(len(sel)):
+        clusters[find(k)].append(int(sel[k]))
+    groups: list[IntersectionGroup] = []
+    for faces in clusters.values():
+        seed = np.zeros(len(f), dtype=bool)
+        seed[faces] = True
+        region_mask = grow_face_mask(mesh, seed, int(rings)) if rings > 0 else seed
+        region = np.flatnonzero(region_mask)
+        pts = v[np.unique(f[region_mask])]
+        lo_g = pts.min(axis=0)
+        hi_g = pts.max(axis=0)
+        groups.append(
+            IntersectionGroup(
+                faces=sorted(faces),
+                region=[int(x) for x in region.tolist()],
+                components=sorted({int(x) for x in comp[faces].tolist()}),
+                center=[float(x) for x in (lo_g + hi_g) * 0.5],
+                diameter=float(np.linalg.norm(hi_g - lo_g)),
+                bbox_min=[float(x) for x in lo_g],
+                bbox_max=[float(x) for x in hi_g],
+            )
+        )
+    groups.sort(key=lambda g: (-len(g.faces), g.center))
+    return groups
+
+
+def _intersection_state(mesh: Mesh, si: int | None = None) -> dict:
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    n = len(v)
+    state = {
+        "faces": int(len(f)),
+        "vertices": int(n),
+        "si": 0,
+        "components": 0,
+        "loops": 0,
+        "nm_edges": 0,
+        "nm_vertices": 0,
+        "inconsistent": 0,
+        "degenerate": 0,
+        "duplicates": 0,
+        "all_closed": False,
+        "cavities": 0,
+        "material": 0.0,
+        "area": 0.0,
+    }
+    if len(f) == 0 or n == 0:
+        return state
+    state["si"] = (
+        int(np.asarray(self_intersection_mask(mesh), dtype=bool).sum())
+        if si is None
+        else int(si)
+    )
+    try:
+        state["nm_vertices"] = int(_measure_non_manifold_vertices(mesh))
+    except Exception:
+        state["nm_vertices"] = 0
+    _, _, _, und_counts, _, dir_counts = _unique_edges(f, n)
+    state["nm_edges"] = int((und_counts > 2).sum())
+    state["inconsistent"] = int((dir_counts > 1).sum())
+    state["degenerate"] = _degenerate_face_count(v, f)
+    state["duplicates"] = _duplicate_face_count(f)
+    comp, sizes = components(f, n)
+    count = int(len(sizes))
+    state["components"] = count
+    state["loops"] = len(real_loops(f, n))
+    tri = v[f]
+    state["area"] = float(
+        np.linalg.norm(
+            np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1
+        ).sum()
+        * 0.5
+    )
+    depths, closed, known = _shell_layout(v, f, comp, count)
+    state["all_closed"] = bool(count > 0 and all(closed) and known)
+    if state["all_closed"]:
+        material = 0.0
+        cavities = 0
+        for cid in range(count):
+            vol = _signed_volume(v, f[comp == cid])
+            if depths[cid] % 2 == 0:
+                material += abs(vol)
+            else:
+                material -= abs(vol)
+                cavities += 1
+        state["material"] = material
+        state["cavities"] = cavities
+    return state
+
+
+def _intersection_candidate_reason(before: dict, after: dict) -> str | None:
+    if after["faces"] == 0:
+        return "empty result"
+    if after["si"] >= before["si"]:
+        return f"self-intersections not reduced ({before['si']}→{after['si']})"
+    if after["components"] != before["components"]:
+        if after["components"] < before["components"]:
+            return (
+                "components merged or lost "
+                f"({before['components']}→{after['components']})"
+            )
+        return (
+            "components split "
+            f"({before['components']}→{after['components']})"
+        )
+    if after["nm_edges"] > before["nm_edges"]:
+        return (
+            "non-manifold edges increased "
+            f"({before['nm_edges']}→{after['nm_edges']})"
+        )
+    if after["nm_vertices"] > before["nm_vertices"]:
+        return (
+            "non-manifold vertices increased "
+            f"({before['nm_vertices']}→{after['nm_vertices']})"
+        )
+    if after["inconsistent"] > before["inconsistent"]:
+        return "inconsistent edges increased"
+    if after["degenerate"] > before["degenerate"]:
+        return "degenerate faces increased"
+    if after["duplicates"] > before["duplicates"]:
+        return "duplicate faces increased"
+    if after["loops"] != before["loops"]:
+        return f"boundaries changed ({before['loops']}→{after['loops']} loops)"
+    if before["all_closed"]:
+        if not after["all_closed"]:
+            return "closed shells lost"
+        if after["cavities"] != before["cavities"]:
+            return f"cavities changed ({before['cavities']}→{after['cavities']})"
+        if before["material"] > 0:
+            rel = abs(after["material"] - before["material"]) / before["material"]
+            if rel > 0.05:
+                return f"material volume changed by {rel * 100.0:.1f}%"
+    elif before["area"] > 0:
+        rel = abs(after["area"] - before["area"]) / before["area"]
+        if rel > 0.25:
+            return f"surface area changed by {rel * 100.0:.1f}%"
+    return None
+
+
+def _local_intersection_candidate(
+    mesh: Mesh, mask: np.ndarray, rings: int
+) -> tuple[Mesh | None, str]:
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    region = grow_face_mask(mesh, mask, rings) if rings > 0 else mask.copy()
+    keep = ~region
+    if int(keep.sum()) < 4:
+        return None, "region covers the whole mesh"
+    faces = f[keep]
+    used = np.unique(faces)
+    remap = np.full(len(v), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    v2 = v[used]
+    f2 = remap[faces].astype(np.int32)
+    orig_sets = {
+        frozenset(int(remap[x]) for x in lp)
+        for lp in real_loops(f, len(v))
+        if all(remap[x] >= 0 for x in lp)
+    }
+    loops = real_loops(f2, len(v2))
+    new_loops = [
+        lp for lp in loops if frozenset(int(x) for x in lp) not in orig_sets
+    ]
+    if not new_loops:
+        return None, "no new boundary to close"
+    out, filled = fill_holes(Mesh(v2, f2, mesh.source), allowed_loops=new_loops)
+    if filled == 0:
+        return None, "fill failed"
+    return out, ""
+
+
+def repair_self_intersections(
+    mesh: Mesh,
+    *,
+    rings: tuple[int, ...] = (0, 1),
+    try_meshfix: bool = True,
+) -> tuple[Mesh, SelfIntersectionReport]:
+    """Fix self-intersections locally; keep separate bodies and cavities intact."""
+    validate_mesh(mesh.vertices, mesh.faces)
+    report = SelfIntersectionReport()
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    if len(f) == 0 or len(v) == 0:
+        report.reason = "empty_mesh"
+        return mesh.copy(), report
+    mask = np.asarray(self_intersection_mask(mesh), dtype=bool)
+    report.before = int(mask.sum())
+    report.after = report.before
+    if report.before == 0:
+        report.resolved = True
+        report.reason = "no_self_intersections"
+        return mesh.copy(), report
+    groups = self_intersection_groups(mesh, mask=mask)
+    report.groups = [_group_dict(g) for g in groups]
+    comp, sizes = components(f, len(v))
+    min_size = max(4, int(round(0.01 * len(f))))
+    substantial = {
+        int(cid) for cid, size in enumerate(sizes) if int(size) >= min_size
+    }
+    conflicts: list[dict] = []
+    for g in groups:
+        bodies = [int(c) for c in g.components if int(c) in substantial]
+        if len(bodies) >= 2:
+            conflicts.append(
+                {
+                    "type": "separate_bodies",
+                    "components": bodies,
+                    "faces": int(len(g.faces)),
+                    "center": [round(float(x), 4) for x in g.center],
+                    "diameter": round(float(g.diameter), 4),
+                }
+            )
+    if conflicts:
+        report.conflicts = conflicts
+        report.reason = "unresolved_conflict"
+        return mesh.copy(), report
+    before = _intersection_state(mesh, si=report.before)
+    chosen: Mesh | None = None
+    chosen_approach = "none"
+    chosen_si = report.before
+    local_report: dict = {"ok": False, "after": report.before, "reason": ""}
+    for r in rings:
+        try:
+            cand, why = _local_intersection_candidate(mesh, mask, int(r))
+        except Exception as exc:
+            cand, why = None, f"error: {type(exc).__name__}: {exc}"
+        if cand is None:
+            local_report["reason"] = why
+            report.rejected.append(f"local rings={r}: {why}")
+            continue
+        after = _intersection_state(cand)
+        reason = _intersection_candidate_reason(before, after)
+        if reason is not None:
+            local_report["reason"] = reason
+            local_report["after"] = after["si"]
+            report.rejected.append(f"local rings={r}: {reason}")
+            continue
+        local_report = {
+            "ok": True,
+            "after": int(after["si"]),
+            "reason": "",
+            "rings": int(r),
+            "faces": int(len(cand.faces)),
+        }
+        chosen, chosen_approach, chosen_si = cand, "local", int(after["si"])
+        break
+    report.local = local_report
+    if try_meshfix:
+        mf_report: dict = {"ok": False, "after": report.before, "reason": ""}
+        try:
+            cand = meshfix_repair(
+                mesh.copy(), join_components=False, remove_smallest=False
+            )
+            after = _intersection_state(cand)
+            reason = _intersection_candidate_reason(before, after)
+            if reason is None:
+                mf_report = {
+                    "ok": True,
+                    "after": int(after["si"]),
+                    "reason": "",
+                    "faces": int(len(cand.faces)),
+                }
+                if chosen is None:
+                    chosen, chosen_approach, chosen_si = (
+                        cand,
+                        "meshfix",
+                        int(after["si"]),
+                    )
+            else:
+                mf_report["reason"] = reason
+                mf_report["after"] = int(after["si"])
+                report.rejected.append(f"meshfix: {reason}")
+        except Exception as exc:
+            mf_report["reason"] = f"error: {type(exc).__name__}: {exc}"
+            report.rejected.append(f"meshfix: {mf_report['reason']}")
+        report.meshfix = mf_report
+    if chosen is None:
+        report.reason = "unresolved_self_intersections"
+        return mesh.copy(), report
+    report.approach = chosen_approach
+    report.after = int(chosen_si)
+    report.resolved = report.after == 0
+    report.reason = "resolved" if report.resolved else "partial"
+    return chosen, report
 
 
 def cut_plane(

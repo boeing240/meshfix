@@ -113,6 +113,15 @@ def _overlapping_boxes() -> core.Mesh:
     )
 
 
+def _folded_box() -> core.Mesh:
+    mesh = trimesh.creation.box(extents=[10.0, 10.0, 10.0])
+    mesh = mesh.subdivide_to_size(max_edge=1.0)
+    v = np.asarray(mesh.vertices, dtype=float).copy()
+    top = int(np.argmin(np.linalg.norm(v - np.array([0.0, 0.0, 5.0]), axis=1)))
+    v[top] = (v[top][0], v[top][1], -6.0)
+    return core.weld_exact(v, np.asarray(mesh.faces, dtype=np.int32))
+
+
 def _noisy_sphere() -> core.Mesh:
     s = trimesh.creation.icosphere(subdivisions=3, radius=20.0)
     v = np.asarray(s.vertices, float).copy()
@@ -196,6 +205,23 @@ def _check_selfint(initial: dict, final: dict, trace: CaseResult) -> list[str]:
         problems.append("self-intersections remain")
     if not final.get("watertight"):
         problems.append("not watertight")
+    if int(final.get("shells") or 0) != int(initial.get("shells") or 0):
+        problems.append("shell count changed")
+    return problems
+
+
+def _check_selfint_conflict(
+    initial: dict, final: dict, trace: CaseResult
+) -> list[str]:
+    problems: list[str] = []
+    if final.get("geometry_hash") != initial.get("geometry_hash"):
+        problems.append("geometry changed: separate bodies must not be merged")
+    if int(final.get("shells") or 0) != int(initial.get("shells") or 0):
+        problems.append("shell count changed")
+    if ai.state_summary(final)["self_intersections"] <= 0:
+        problems.append("self-intersections disappeared without a conflict")
+    if not trace.rolled_back:
+        problems.append("no conflict reported")
     return problems
 
 
@@ -282,8 +308,15 @@ def build_cases() -> list[EvalCase]:
             name="selfint",
             question="Исправь самопересечения.",
             agent=True,
-            mesh=_overlapping_boxes(),
+            mesh=_folded_box(),
             check=_check_selfint,
+        ),
+        EvalCase(
+            name="selfint_conflict",
+            question="Исправь самопересечения.",
+            agent=True,
+            mesh=_overlapping_boxes(),
+            check=_check_selfint_conflict,
         ),
         EvalCase(
             name="smooth_noisy",

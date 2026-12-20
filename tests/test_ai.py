@@ -859,6 +859,14 @@ class NewToolsAITests(unittest.TestCase):
         )
         self.assertIsNotNone(sug)
         self.assertIsNone(note)
+        shells = self._state(
+            self_intersections=12, watertight=False, shells=2
+        )
+        sug, note = ai.sanitize_action(
+            ai.AISuggestion("meshfix", ai.ACTIONS["meshfix"]), shells
+        )
+        self.assertIsNotNone(sug)
+        self.assertIn("merges intersecting shells", note)
         clean = self._state()
         sug, note = ai.sanitize_action(
             ai.AISuggestion("meshfix", ai.ACTIONS["meshfix"]), clean
@@ -1070,6 +1078,13 @@ class NewToolsAITests(unittest.TestCase):
                 a.action
                 for a in ai.fallback_actions("Исправь самопересечения", state)
             ],
+            ["auto_repair"],
+        )
+        self.assertEqual(
+            [
+                a.action
+                for a in ai.fallback_actions("Исправь через MeshFix", state)
+            ],
             ["meshfix"],
         )
         wall = ai.fallback_actions(
@@ -1182,15 +1197,16 @@ class NewToolsAITests(unittest.TestCase):
         )
         self.assertEqual([a.action for a in wall_sel], ["make_wall"])
 
-    def test_safe_plan_uses_meshfix_for_self_intersections(self):
+    def test_safe_plan_uses_auto_repair_for_self_intersections(self):
         broken = self._state(self_intersections=12, watertight=False)
         plan = ai.safe_plan(broken)
-        self.assertEqual([a.action for a in plan], ["meshfix"])
+        self.assertEqual([a.action for a in plan], ["auto_repair"])
         pipe = self._state(
             [{"diameter": 20.0, "kind": "opening"}],
             self_intersections=12,
             watertight=False,
         )
+        self.assertNotIn("auto_repair", [a.action for a in ai.safe_plan(pipe)])
         self.assertNotIn("meshfix", [a.action for a in ai.safe_plan(pipe)])
 
 

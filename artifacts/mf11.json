@@ -1,0 +1,1161 @@
+{
+  "suite": "mf11",
+  "meta": {
+    "commit": "eda6761208ac1dc84186af4c2a033204affef471",
+    "dirty": true,
+    "python": "3.14.3",
+    "platform": "Windows-11-10.0.22631-SP0",
+    "packages": {
+      "numpy": "2.5.3",
+      "trimesh": "5.2.2",
+      "scipy": "1.18.1",
+      "pymeshlab": "",
+      "pymeshfix": "0.18.1"
+    },
+    "seed": 42,
+    "timestamp": "2026-12-20T16:11:29.440736+00:00"
+  },
+  "baseline_commit": "eda6761",
+  "scenarios": [
+    {
+      "name": "overlapping_boxes",
+      "current": {
+        "name": "overlapping_boxes",
+        "before": {
+          "faces": 24,
+          "watertight": true,
+          "components": 2,
+          "self_intersections": 12,
+          "non_manifold_edges": 0,
+          "non_manifold_vertices": 0,
+          "boundary_edges": 0,
+          "volume": 16000.0,
+          "volume_reliable": false,
+          "print_ready": false,
+          "print_ready_reasons": [
+            "self-intersections: 12"
+          ]
+        },
+        "groups": {
+          "available": true,
+          "count": 1,
+          "items": [
+            {
+              "faces": 12,
+              "region_faces": 21,
+              "components": [
+                0,
+                1
+              ],
+              "diameter": 46.3681
+            }
+          ]
+        },
+        "si_repair": {
+          "available": true,
+          "approach": "none",
+          "before": 12,
+          "after": 12,
+          "resolved": false,
+          "reason": "unresolved_conflict",
+          "groups": 1,
+          "conflicts": [
+            {
+              "type": "separate_bodies",
+              "components": [
+                0,
+                1
+              ],
+              "faces": 12,
+              "center": [
+                5.0,
+                2.5,
+                2.5
+              ],
+              "diameter": 46.3681
+            }
+          ],
+          "rejected": [],
+          "unchanged": true,
+          "after_diag": {
+            "faces": 24,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 12,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 16000.0,
+            "volume_reliable": false,
+            "print_ready": false,
+            "print_ready_reasons": [
+              "self-intersections: 12"
+            ]
+          }
+        },
+        "repair": {
+          "status": "unchanged",
+          "goal_met": false,
+          "reason": "unresolved_conflict",
+          "si_before": 12,
+          "si_after": 12,
+          "approach": "none",
+          "resolved": false,
+          "conflicts": 1,
+          "steps": [
+            "Self-intersections: unresolved conflict — 1 group(s) where separate bodies intersect; bodies kept unchanged",
+            "Shape-preserving smoothing: 10 steps"
+          ],
+          "unchanged": true,
+          "after": {
+            "faces": 24,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 12,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 16000.0,
+            "volume_reliable": false,
+            "print_ready": false,
+            "print_ready_reasons": [
+              "self-intersections: 12"
+            ]
+          }
+        },
+        "meshfix": {
+          "after": {
+            "faces": 10,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 6666.666667,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "unchanged": false
+        }
+      },
+      "baseline": {
+        "name": "overlapping_boxes",
+        "before": {
+          "faces": 24,
+          "watertight": true,
+          "components": 2,
+          "self_intersections": 12,
+          "non_manifold_edges": 0,
+          "non_manifold_vertices": 0,
+          "boundary_edges": 0,
+          "volume": 16000.0,
+          "volume_reliable": false,
+          "print_ready": false,
+          "print_ready_reasons": [
+            "self-intersections: 12"
+          ]
+        },
+        "groups": {
+          "available": false
+        },
+        "si_repair": {
+          "available": false
+        },
+        "repair": {
+          "status": "unchanged",
+          "goal_met": true,
+          "reason": "",
+          "si_before": 0,
+          "si_after": 0,
+          "approach": "none",
+          "resolved": false,
+          "conflicts": 0,
+          "steps": [
+            "Shape-preserving smoothing: 10 steps"
+          ],
+          "unchanged": true,
+          "after": {
+            "faces": 24,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 12,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 16000.0,
+            "volume_reliable": false,
+            "print_ready": false,
+            "print_ready_reasons": [
+              "self-intersections: 12"
+            ]
+          }
+        },
+        "meshfix": {
+          "after": {
+            "faces": 10,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 6666.666667,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "unchanged": false
+        }
+      }
+    },
+    {
+      "name": "folded_box",
+      "current": {
+        "name": "folded_box",
+        "before": {
+          "faces": 3072,
+          "watertight": true,
+          "components": 1,
+          "self_intersections": 12,
+          "non_manifold_edges": 0,
+          "non_manifold_vertices": 0,
+          "boundary_edges": 0,
+          "volume": 995.703125,
+          "volume_reliable": false,
+          "print_ready": false,
+          "print_ready_reasons": [
+            "self-intersections: 12"
+          ]
+        },
+        "groups": {
+          "available": true,
+          "count": 1,
+          "items": [
+            {
+              "faces": 12,
+              "region_faces": 24,
+              "components": [
+                0
+              ],
+              "diameter": 11.5542
+            }
+          ]
+        },
+        "si_repair": {
+          "available": true,
+          "approach": "local",
+          "before": 12,
+          "after": 0,
+          "resolved": true,
+          "reason": "resolved",
+          "groups": 1,
+          "conflicts": [],
+          "rejected": [],
+          "unchanged": false,
+          "after_diag": {
+            "faces": 3068,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 1000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          }
+        },
+        "repair": {
+          "status": "success",
+          "goal_met": true,
+          "reason": "",
+          "si_before": 12,
+          "si_after": 0,
+          "approach": "local",
+          "resolved": true,
+          "conflicts": 0,
+          "steps": [
+            "Self-intersections: 12 → 0 (local)",
+            "Shape-preserving smoothing: 10 steps"
+          ],
+          "unchanged": false,
+          "after": {
+            "faces": 3068,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 1000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          }
+        },
+        "meshfix": {
+          "after": {
+            "faces": 3068,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 1000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "unchanged": false
+        }
+      },
+      "baseline": {
+        "name": "folded_box",
+        "before": {
+          "faces": 3072,
+          "watertight": true,
+          "components": 1,
+          "self_intersections": 12,
+          "non_manifold_edges": 0,
+          "non_manifold_vertices": 0,
+          "boundary_edges": 0,
+          "volume": 995.703125,
+          "volume_reliable": false,
+          "print_ready": false,
+          "print_ready_reasons": [
+            "self-intersections: 12"
+          ]
+        },
+        "groups": {
+          "available": false
+        },
+        "si_repair": {
+          "available": false
+        },
+        "repair": {
+          "status": "success",
+          "goal_met": true,
+          "reason": "",
+          "si_before": 0,
+          "si_after": 0,
+          "approach": "none",
+          "resolved": false,
+          "conflicts": 0,
+          "steps": [
+            "Removed spikes: 1"
+          ],
+          "unchanged": false,
+          "after": {
+            "faces": 3072,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 1000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          }
+        },
+        "meshfix": {
+          "after": {
+            "faces": 3068,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 1000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "unchanged": false
+        }
+      }
+    },
+    {
+      "name": "hollow_fold",
+      "current": {
+        "name": "hollow_fold",
+        "before": {
+          "faces": 12300,
+          "watertight": true,
+          "components": 2,
+          "self_intersections": 16,
+          "non_manifold_edges": 0,
+          "non_manifold_vertices": 0,
+          "boundary_edges": 0,
+          "volume": 6991.40625,
+          "volume_reliable": false,
+          "print_ready": false,
+          "print_ready_reasons": [
+            "self-intersections: 16"
+          ]
+        },
+        "groups": {
+          "available": true,
+          "count": 1,
+          "items": [
+            {
+              "faces": 16,
+              "region_faces": 36,
+              "components": [
+                0,
+                1
+              ],
+              "diameter": 26.1534
+            }
+          ]
+        },
+        "si_repair": {
+          "available": true,
+          "approach": "local",
+          "before": 16,
+          "after": 0,
+          "resolved": true,
+          "reason": "resolved",
+          "groups": 1,
+          "conflicts": [],
+          "rejected": [
+            "meshfix: components merged or lost (2→1)"
+          ],
+          "unchanged": false,
+          "after_diag": {
+            "faces": 12296,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 7000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          }
+        },
+        "repair": {
+          "status": "success",
+          "goal_met": true,
+          "reason": "",
+          "si_before": 16,
+          "si_after": 0,
+          "approach": "local",
+          "resolved": true,
+          "conflicts": 0,
+          "steps": [
+            "Self-intersections: 16 → 0 (local)",
+            "Shape-preserving smoothing: 10 steps"
+          ],
+          "unchanged": false,
+          "after": {
+            "faces": 12296,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 7000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          }
+        },
+        "meshfix": {
+          "after": {
+            "faces": 12284,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 8000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "unchanged": false
+        }
+      },
+      "baseline": {
+        "name": "hollow_fold",
+        "before": {
+          "faces": 12300,
+          "watertight": true,
+          "components": 2,
+          "self_intersections": 16,
+          "non_manifold_edges": 0,
+          "non_manifold_vertices": 0,
+          "boundary_edges": 0,
+          "volume": 6991.40625,
+          "volume_reliable": false,
+          "print_ready": false,
+          "print_ready_reasons": [
+            "self-intersections: 16"
+          ]
+        },
+        "groups": {
+          "available": false
+        },
+        "si_repair": {
+          "available": false
+        },
+        "repair": {
+          "status": "success",
+          "goal_met": true,
+          "reason": "",
+          "si_before": 0,
+          "si_after": 0,
+          "approach": "none",
+          "resolved": false,
+          "conflicts": 0,
+          "steps": [
+            "Removed spikes: 1"
+          ],
+          "unchanged": false,
+          "after": {
+            "faces": 12300,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 7000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          }
+        },
+        "meshfix": {
+          "after": {
+            "faces": 12284,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 8000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "unchanged": false
+        }
+      }
+    },
+    {
+      "name": "nested_cubes",
+      "current": {
+        "name": "nested_cubes",
+        "before": {
+          "faces": 24,
+          "watertight": true,
+          "components": 2,
+          "self_intersections": 0,
+          "non_manifold_edges": 0,
+          "non_manifold_vertices": 0,
+          "boundary_edges": 0,
+          "volume": 7000.0,
+          "volume_reliable": true,
+          "print_ready": true,
+          "print_ready_reasons": []
+        },
+        "groups": {
+          "available": true,
+          "count": 0,
+          "items": []
+        },
+        "si_repair": {
+          "available": true,
+          "approach": "none",
+          "before": 0,
+          "after": 0,
+          "resolved": true,
+          "reason": "no_self_intersections",
+          "groups": 0,
+          "conflicts": [],
+          "rejected": [],
+          "unchanged": true,
+          "after_diag": {
+            "faces": 24,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 7000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          }
+        },
+        "repair": {
+          "status": "unchanged",
+          "goal_met": true,
+          "reason": "",
+          "si_before": 0,
+          "si_after": 0,
+          "approach": "none",
+          "resolved": false,
+          "conflicts": 0,
+          "steps": [
+            "Shape-preserving smoothing: 10 steps"
+          ],
+          "unchanged": true,
+          "after": {
+            "faces": 24,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 7000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          }
+        },
+        "meshfix": {
+          "after": {
+            "faces": 24,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 7000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "unchanged": false
+        }
+      },
+      "baseline": {
+        "name": "nested_cubes",
+        "before": {
+          "faces": 24,
+          "watertight": true,
+          "components": 2,
+          "self_intersections": 0,
+          "non_manifold_edges": 0,
+          "non_manifold_vertices": 0,
+          "boundary_edges": 0,
+          "volume": 7000.0,
+          "volume_reliable": true,
+          "print_ready": true,
+          "print_ready_reasons": []
+        },
+        "groups": {
+          "available": false
+        },
+        "si_repair": {
+          "available": false
+        },
+        "repair": {
+          "status": "unchanged",
+          "goal_met": true,
+          "reason": "",
+          "si_before": 0,
+          "si_after": 0,
+          "approach": "none",
+          "resolved": false,
+          "conflicts": 0,
+          "steps": [
+            "Shape-preserving smoothing: 10 steps"
+          ],
+          "unchanged": true,
+          "after": {
+            "faces": 24,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 7000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          }
+        },
+        "meshfix": {
+          "after": {
+            "faces": 24,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 7000.0,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "unchanged": false
+        }
+      }
+    },
+    {
+      "name": "folded_fan_open",
+      "current": {
+        "name": "folded_fan_open",
+        "before": {
+          "faces": 40,
+          "watertight": false,
+          "components": 1,
+          "self_intersections": 2,
+          "non_manifold_edges": 0,
+          "non_manifold_vertices": 0,
+          "boundary_edges": 40,
+          "volume": -0.0,
+          "volume_reliable": false,
+          "print_ready": false,
+          "print_ready_reasons": [
+            "open boundary edges: 40",
+            "self-intersections: 2",
+            "volume is not positive: -5.78241e-19"
+          ]
+        },
+        "groups": {
+          "available": true,
+          "count": 1,
+          "items": [
+            {
+              "faces": 2,
+              "region_faces": 6,
+              "components": [
+                0
+              ],
+              "diameter": 0.9817
+            }
+          ]
+        },
+        "si_repair": {
+          "available": true,
+          "approach": "none",
+          "before": 2,
+          "after": 2,
+          "resolved": false,
+          "reason": "unresolved_self_intersections",
+          "groups": 1,
+          "conflicts": [],
+          "rejected": [
+            "local rings=0: non-manifold vertices increased (0→1)",
+            "local rings=1: self-intersections not reduced (2→8)",
+            "meshfix: boundaries changed (1→0 loops)"
+          ],
+          "unchanged": true,
+          "after_diag": {
+            "faces": 40,
+            "watertight": false,
+            "components": 1,
+            "self_intersections": 2,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 40,
+            "volume": -0.0,
+            "volume_reliable": false,
+            "print_ready": false,
+            "print_ready_reasons": [
+              "open boundary edges: 40",
+              "self-intersections: 2",
+              "volume is not positive: -5.78241e-19"
+            ]
+          }
+        },
+        "repair": {
+          "status": "unchanged",
+          "goal_met": true,
+          "reason": "",
+          "si_before": 2,
+          "si_after": 0,
+          "approach": "none",
+          "resolved": false,
+          "conflicts": 0,
+          "steps": [
+            "Self-intersections: already resolved by earlier steps",
+            "Shape-preserving smoothing: 10 steps",
+            "Open boundaries remaining: 1 (0.0 mm; invalid_boundary: 1) — select a boundary and fill it, or run Reconstruct"
+          ],
+          "unchanged": false,
+          "after": {
+            "faces": 40,
+            "watertight": false,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 40,
+            "volume": 0.0,
+            "volume_reliable": false,
+            "print_ready": false,
+            "print_ready_reasons": [
+              "open boundary edges: 40"
+            ]
+          }
+        },
+        "meshfix": {
+          "after": {
+            "faces": 64,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 0.125974,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "unchanged": false
+        }
+      },
+      "baseline": {
+        "name": "folded_fan_open",
+        "before": {
+          "faces": 40,
+          "watertight": false,
+          "components": 1,
+          "self_intersections": 2,
+          "non_manifold_edges": 0,
+          "non_manifold_vertices": 0,
+          "boundary_edges": 40,
+          "volume": -0.0,
+          "volume_reliable": false,
+          "print_ready": false,
+          "print_ready_reasons": [
+            "open boundary edges: 40",
+            "self-intersections: 2",
+            "volume is not positive: -5.78241e-19"
+          ]
+        },
+        "groups": {
+          "available": false
+        },
+        "si_repair": {
+          "available": false
+        },
+        "repair": {
+          "status": "unchanged",
+          "goal_met": true,
+          "reason": "",
+          "si_before": 0,
+          "si_after": 0,
+          "approach": "none",
+          "resolved": false,
+          "conflicts": 0,
+          "steps": [
+            "Shape-preserving smoothing: 10 steps",
+            "Open boundaries remaining: 1 (0.0 mm; invalid_boundary: 1) — select a boundary and fill it, or run Reconstruct"
+          ],
+          "unchanged": false,
+          "after": {
+            "faces": 40,
+            "watertight": false,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 40,
+            "volume": 0.0,
+            "volume_reliable": false,
+            "print_ready": false,
+            "print_ready_reasons": [
+              "open boundary edges: 40"
+            ]
+          }
+        },
+        "meshfix": {
+          "after": {
+            "faces": 64,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 0.125974,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "unchanged": false
+        }
+      }
+    },
+    {
+      "name": "open_tube_poisson",
+      "current": {
+        "name": "open_tube_poisson",
+        "before": {
+          "faces": 128,
+          "watertight": false,
+          "components": 1,
+          "self_intersections": 0,
+          "non_manifold_edges": 0,
+          "non_manifold_vertices": 0,
+          "boundary_edges": 128,
+          "volume": 8364.129308,
+          "volume_reliable": false,
+          "print_ready": false,
+          "print_ready_reasons": [
+            "open boundary edges: 128"
+          ]
+        },
+        "groups": {
+          "available": true,
+          "count": 0,
+          "items": []
+        },
+        "si_repair": {
+          "available": true,
+          "approach": "none",
+          "before": 0,
+          "after": 0,
+          "resolved": true,
+          "reason": "no_self_intersections",
+          "groups": 0,
+          "conflicts": [],
+          "rejected": [],
+          "unchanged": true,
+          "after_diag": {
+            "faces": 128,
+            "watertight": false,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 128,
+            "volume": 8364.129308,
+            "volume_reliable": false,
+            "print_ready": false,
+            "print_ready_reasons": [
+              "open boundary edges: 128"
+            ]
+          }
+        },
+        "repair": {
+          "status": "unchanged",
+          "goal_met": true,
+          "reason": "",
+          "si_before": 0,
+          "si_after": 0,
+          "approach": "none",
+          "resolved": false,
+          "conflicts": 0,
+          "steps": [
+            "Shape-preserving smoothing: 10 steps",
+            "Open boundaries remaining: 2 (20.0, 20.0 mm; protected_opening: 2) — select a boundary and fill it, or run Reconstruct"
+          ],
+          "unchanged": true,
+          "after": {
+            "faces": 128,
+            "watertight": false,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 128,
+            "volume": 8364.129308,
+            "volume_reliable": false,
+            "print_ready": false,
+            "print_ready_reasons": [
+              "open boundary edges: 128"
+            ]
+          }
+        },
+        "meshfix": {
+          "after": {
+            "faces": 252,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 12546.193962,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "unchanged": false
+        },
+        "poisson": {
+          "seconds": 1.301,
+          "after": {
+            "faces": 2236,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 4626.512368,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "assessment": {
+            "size_before": [
+              20.0,
+              20.0,
+              40.0
+            ],
+            "size_after": [
+              20.0122,
+              20.0119,
+              44.0
+            ],
+            "size_change": [
+              0.00061,
+              0.0006,
+              0.1
+            ],
+            "area_change": -0.21073,
+            "surface_p95": 0.06475,
+            "surface_max": 0.06619,
+            "channels_before": 2,
+            "channels_blocked": 0,
+            "channels": [
+              {
+                "kind": "opening",
+                "decision": "preserve",
+                "diameter": 19.9839,
+                "center": [
+                  -0.0,
+                  -0.0,
+                  20.0
+                ],
+                "blocked": false,
+                "blocked_fraction": 0.0
+              },
+              {
+                "kind": "opening",
+                "decision": "preserve",
+                "diameter": 19.9839,
+                "center": [
+                  -0.0,
+                  -0.0,
+                  -20.0
+                ],
+                "blocked": false,
+                "blocked_fraction": 0.0
+              }
+            ],
+            "acceptable": false,
+            "reasons": [
+              "bounding box changed by 10.0%"
+            ]
+          },
+          "summary": "size ±10.0%, area -21.1%, surface p95 0.06 mm (max 0.07), channels blocked 0/2, bounding box changed by 10.0%"
+        }
+      },
+      "baseline": {
+        "name": "open_tube_poisson",
+        "before": {
+          "faces": 128,
+          "watertight": false,
+          "components": 1,
+          "self_intersections": 0,
+          "non_manifold_edges": 0,
+          "non_manifold_vertices": 0,
+          "boundary_edges": 128,
+          "volume": 8364.129308,
+          "volume_reliable": false,
+          "print_ready": false,
+          "print_ready_reasons": [
+            "open boundary edges: 128"
+          ]
+        },
+        "groups": {
+          "available": false
+        },
+        "si_repair": {
+          "available": false
+        },
+        "repair": {
+          "status": "unchanged",
+          "goal_met": true,
+          "reason": "",
+          "si_before": 0,
+          "si_after": 0,
+          "approach": "none",
+          "resolved": false,
+          "conflicts": 0,
+          "steps": [
+            "Shape-preserving smoothing: 10 steps",
+            "Open boundaries remaining: 2 (20.0, 20.0 mm; protected_opening: 2) — select a boundary and fill it, or run Reconstruct"
+          ],
+          "unchanged": true,
+          "after": {
+            "faces": 128,
+            "watertight": false,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 128,
+            "volume": 8364.129308,
+            "volume_reliable": false,
+            "print_ready": false,
+            "print_ready_reasons": [
+              "open boundary edges: 128"
+            ]
+          }
+        },
+        "meshfix": {
+          "after": {
+            "faces": 252,
+            "watertight": true,
+            "components": 1,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 12546.193962,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "unchanged": false
+        },
+        "poisson": {
+          "seconds": 0.91,
+          "after": {
+            "faces": 2236,
+            "watertight": true,
+            "components": 2,
+            "self_intersections": 0,
+            "non_manifold_edges": 0,
+            "non_manifold_vertices": 0,
+            "boundary_edges": 0,
+            "volume": 4626.512368,
+            "volume_reliable": true,
+            "print_ready": true,
+            "print_ready_reasons": []
+          },
+          "assessment": null,
+          "summary": ""
+        }
+      }
+    }
+  ]
+}

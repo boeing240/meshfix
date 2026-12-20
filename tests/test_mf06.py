@@ -364,6 +364,7 @@ class RepairReportTests(unittest.TestCase):
             fill_holes=False,
             smooth=False,
             simplify=False,
+            repair_intersections=False,
         )
         for mesh, remaining in ((box(10.0), 0), (defective_sphere(), 1)):
             fixed, rep = core.repair(mesh, params)
@@ -386,6 +387,7 @@ class RepairReportTests(unittest.TestCase):
                     "Remove small fragments",
                     "Repair topology",
                     "Fill holes",
+                    "Repair self-intersections",
                     "Smooth",
                     "Simplify",
                 ],
