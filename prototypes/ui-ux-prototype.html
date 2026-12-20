@@ -1,0 +1,1366 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>meshfix · UI/UX prototype (UX-01)</title>
+<style>
+:root{
+  --bg:#0d1117; --surface:#151b23; --surface2:#1b232d; --surface3:#222c38;
+  --line:#2a3441; --line2:#364252;
+  --text:#e6edf3; --muted:#8d99a8; --faint:#5f6b7a;
+  --accent:#4c9aff; --accent-soft:rgba(76,154,255,.16); --accent-ink:#06101f;
+  --ok:#3fb950; --ok-soft:rgba(63,185,80,.16);
+  --warn:#d29922; --warn-soft:rgba(210,153,34,.16);
+  --danger:#f85149; --danger-soft:rgba(248,81,73,.16);
+  --keep:#58a6ff;
+  --radius:6px;
+  font-size:13px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:#080b0f;color:var(--text);font-family:"Segoe UI",system-ui,-apple-system,sans-serif;line-height:1.35;overflow-x:hidden}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+button:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+.proto-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:10px 16px;background:#0b0f14;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.proto-title{display:flex;align-items:baseline;gap:8px;margin-right:6px}
+.proto-title strong{font-size:15px;letter-spacing:.2px}
+.proto-title span{color:var(--muted);font-size:12px}
+.proto-group{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.proto-label{color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-right:2px}
+.pbtn{background:var(--surface2);border:1px solid var(--line);color:var(--text);padding:5px 9px;border-radius:5px;font-size:12px;white-space:nowrap}
+.pbtn:hover{background:var(--surface3);border-color:var(--line2)}
+.pbtn[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:#cfe3ff}
+.proto-note{color:var(--faint);font-size:11px;margin-left:auto;white-space:nowrap}
+
+.stage-wrap{margin:14px auto 24px;position:relative}
+.stage{transform-origin:top left;position:relative}
+
+.app{width:100%;height:100%;background:var(--bg);border:1px solid var(--line2);border-radius:8px;overflow:hidden;display:grid;grid-template-rows:44px 36px 1fr 28px;box-shadow:0 14px 40px rgba(0,0,0,.45);user-select:none}
+.app[data-size="1024x768"]{font-size:12px}
+
+.topbar{display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--surface);border-bottom:1px solid var(--line)}
+.brand{font-weight:700;font-size:13px;color:var(--muted);letter-spacing:.3px;margin-right:4px}
+.tb-btn{display:inline-flex;align-items:center;gap:6px;background:transparent;border:1px solid transparent;border-radius:5px;padding:5px 9px;min-height:28px;color:var(--text);font-size:12.5px}
+.tb-btn:hover:not(:disabled){background:var(--surface2);border-color:var(--line)}
+.tb-btn:disabled{color:var(--faint);cursor:default}
+.tb-btn.primary{background:var(--accent);color:var(--accent-ink);font-weight:600;border-color:var(--accent)}
+.tb-btn.primary:hover:not(:disabled){background:#66a8ff;border-color:#66a8ff}
+.tb-btn.outline{border-color:var(--line2);background:var(--surface2)}
+.tb-btn svg{width:15px;height:15px;flex:none}
+.file-name{display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:5px;background:var(--surface2);border:1px solid var(--line);min-width:150px;max-width:320px}
+.file-name .fname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.file-name .dirty{width:7px;height:7px;border-radius:50%;background:var(--warn);flex:none;display:none}
+.app.is-dirty .file-name .dirty{display:block}
+.file-name .dirty-label{display:none;color:var(--warn);font-size:11px}
+.app.is-dirty .file-name .dirty-label{display:inline}
+.tb-spacer{flex:1}
+.tb-sep{width:1px;height:20px;background:var(--line);margin:0 4px}
+
+.viewbar{display:flex;align-items:center;gap:2px;padding:0 8px;background:#11161d;border-bottom:1px solid var(--line)}
+.vb-btn{display:inline-flex;align-items:center;gap:5px;background:transparent;border:1px solid transparent;border-radius:5px;padding:4px 8px;min-height:26px;color:var(--muted);font-size:12px}
+.vb-btn:hover:not(:disabled){background:var(--surface2);color:var(--text);border-color:var(--line)}
+.vb-btn:disabled{color:var(--faint);cursor:default}
+.vb-btn[aria-pressed="true"]{color:#cfe3ff;background:var(--accent-soft);border-color:rgba(76,154,255,.4)}
+.vb-btn svg{width:14px;height:14px}
+.vb-spacer{flex:1}
+.vb-more{display:none}
+
+.main{display:grid;grid-template-columns:112px 1fr 340px;min-height:0}
+.app[data-size="1024x768"] .main{grid-template-columns:50px 1fr 300px}
+
+.toolstrip{background:var(--surface);border-right:1px solid var(--line);padding:8px 6px;display:flex;flex-direction:column;gap:4px;overflow-y:auto}
+.tool{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:7px 2px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--muted);font-size:11px;min-height:50px}
+.tool svg{width:20px;height:20px}
+.tool:hover:not(:disabled){background:var(--surface2);color:var(--text)}
+.tool[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:#cfe3ff}
+.tool:disabled{color:var(--faint);cursor:default}
+.tool kbd{font-size:10px;color:var(--faint);border:1px solid var(--line);border-radius:3px;padding:0 3px;font-family:inherit}
+.tool-sep{height:1px;background:var(--line);margin:4px 2px}
+.tool-head{font-size:10px;text-transform:uppercase;letter-spacing:.07em;color:var(--faint);padding:2px 4px}
+.find-btn{display:flex;align-items:center;gap:6px;background:transparent;border:1px solid transparent;border-radius:5px;padding:5px 6px;color:var(--muted);font-size:11.5px;text-align:left;min-height:26px}
+.find-btn:hover:not(:disabled){background:var(--surface2);color:var(--text)}
+.find-btn:disabled{color:var(--faint);cursor:default}
+.find-btn svg{width:13px;height:13px;flex:none}
+.app[data-size="1024x768"] .tool span,.app[data-size="1024x768"] .tool kbd{display:none}
+.app[data-size="1024x768"] .tool{min-height:36px;padding:6px 2px}
+.app[data-size="1024x768"] .tool-head,.app[data-size="1024x768"] .find-btn span{display:none}
+.app[data-size="1024x768"] .find-btn{justify-content:center;padding:5px 2px}
+
+.viewport{position:relative;background:radial-gradient(ellipse at 50% 42%,#18202a 0%,#0d1218 62%,#0a0e13 100%);overflow:hidden;min-width:0}
+#scene{position:absolute;inset:0;width:100%;height:100%;display:block}
+#scene .mesh-edge{stroke:#3c4a5c;stroke-width:1;fill:none}
+#scene .wire{stroke:#44546a;stroke-width:.6;opacity:.45;fill:none}
+.app[data-edges="on"] #scene .wire{opacity:.9;stroke:#5b7391}
+#scene .face-front{fill:#232d3a}
+#scene .face-top{fill:#2c3746}
+#scene .face-side{fill:#1b232d}
+#scene .gDefects,#scene .gPatch,#scene .gDecision,#scene .gPipes,#scene .gMask{display:none}
+#scene .defect{fill:#0a0e13;stroke:var(--danger);stroke-width:2}
+#scene .patch{fill:rgba(63,185,80,.20);stroke:var(--ok);stroke-width:2}
+#scene .decision{fill:#0a0e13;stroke:var(--warn);stroke-width:2;stroke-dasharray:6 4}
+#scene .pipe{fill:#0b1118;stroke:var(--keep);stroke-width:2.4}
+#scene .pipe-in{fill:#05080c;stroke:none}
+#scene .mask-poly{fill:rgba(76,154,255,.22);stroke:var(--accent);stroke-width:1.8;stroke-dasharray:5 4}
+#scene .stroke{fill:none;stroke:rgba(76,154,255,.42);stroke-linecap:round;stroke-linejoin:round}
+#scene .sel-ring{fill:none;stroke:#cfe3ff;stroke-width:2;stroke-dasharray:3 3;opacity:0}
+#scene .sel-ring.on{opacity:1}
+.app[data-changes="on"] #scene .patch{fill:rgba(63,185,80,.42);stroke:#7ee787;stroke-width:2.6}
+.app[data-state="applied"] #scene .patch,.app[data-state="history"] #scene .patch{fill:#232d3a;stroke:#3c4a5c;stroke-width:1.4}
+.app[data-changes="on"] #scene .removed{display:block}
+#scene .removed{display:none;fill:none;stroke:#f85149;stroke-width:1.6;stroke-dasharray:4 3}
+
+.vp-badge{position:absolute;left:14px;top:12px;display:none;align-items:center;gap:10px;background:rgba(15,21,28,.94);border:1px solid var(--line2);border-radius:7px;padding:8px 10px;font-size:12px;box-shadow:0 6px 18px rgba(0,0,0,.35)}
+.vp-badge.show{display:flex}
+.spinner{width:14px;height:14px;border:2px solid var(--line2);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+.mini-btn{background:var(--surface2);border:1px solid var(--line2);border-radius:4px;padding:2px 8px;font-size:11.5px;min-height:22px}
+.mini-btn:hover{background:var(--surface3)}
+.mini-btn:disabled{color:var(--faint);cursor:default}
+
+.vp-empty{position:absolute;inset:0;display:none;align-items:center;justify-content:center;padding:24px}
+.vp-empty.show{display:flex}
+.drop-card{width:min(460px,86%);border:1.5px dashed var(--line2);border-radius:10px;padding:30px 26px;text-align:center;background:rgba(21,27,35,.72)}
+.drop-card h2{margin:0 0 6px;font-size:17px;font-weight:650}
+.drop-card p{margin:0 0 16px;color:var(--muted);font-size:12.5px}
+.drop-card .formats{color:var(--faint);font-size:11.5px;margin-top:10px}
+
+.compare-bar{position:absolute;top:12px;left:50%;transform:translateX(-50%);display:none;align-items:center;gap:8px;background:rgba(15,21,28,.95);border:1px solid var(--line2);border-radius:8px;padding:5px 7px;box-shadow:0 6px 18px rgba(0,0,0,.4)}
+.compare-bar.show{display:flex}
+.seg{display:inline-flex;background:var(--surface2);border:1px solid var(--line);border-radius:6px;padding:2px;gap:2px}
+.seg button{background:transparent;border:0;border-radius:4px;padding:4px 12px;font-size:12px;color:var(--muted);min-height:24px}
+.seg button[aria-pressed="true"]{background:var(--accent-soft);color:#cfe3ff;box-shadow:inset 0 0 0 1px rgba(76,154,255,.45)}
+.seg button:disabled{color:var(--faint);cursor:default}
+.cb-hint{color:var(--faint);font-size:11px;padding:0 4px}
+
+.vp-legend{position:absolute;left:14px;bottom:12px;display:none;flex-wrap:wrap;gap:6px 12px;align-items:center;background:rgba(13,18,24,.86);border:1px solid var(--line);border-radius:7px;padding:6px 10px;font-size:11.5px;color:var(--muted);max-width:70%}
+.vp-legend.show{display:flex}
+.lg{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.lg i{width:11px;height:11px;border-radius:2px;display:inline-block;flex:none}
+.lg .l-def{background:var(--danger)}
+.lg .l-dec{background:transparent;border:1.5px dashed var(--warn)}
+.lg .l-keep{background:transparent;border:2px solid var(--keep);border-radius:50%}
+.lg .l-mask{background:rgba(76,154,255,.3);border:1.5px dashed var(--accent)}
+.lg .l-patch{background:rgba(63,185,80,.35);border:1.5px solid var(--ok)}
+.vp-hint{position:absolute;right:14px;bottom:12px;color:var(--faint);font-size:11.5px;background:rgba(13,18,24,.78);padding:4px 8px;border-radius:5px;border:1px solid var(--line)}
+.back-view{position:absolute;right:14px;top:12px;display:none}
+.back-view.show{display:inline-flex}
+
+.inspector{background:var(--surface);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;min-width:0}
+.insp-tabs{display:flex;gap:2px;padding:6px 8px;border-bottom:1px solid var(--line);background:#11161d}
+.insp-tabs button{flex:1;background:transparent;border:1px solid transparent;border-radius:5px;padding:6px 4px;font-size:12.5px;color:var(--muted);min-height:30px}
+.insp-tabs button:hover:not(:disabled){color:var(--text);background:var(--surface2)}
+.insp-tabs button[aria-selected="true"]{color:#cfe3ff;background:var(--accent-soft);border-color:rgba(76,154,255,.45);font-weight:600}
+.insp-tabs button:disabled{color:var(--faint);cursor:default}
+.insp-body{flex:1;overflow-y:auto;padding:12px;min-height:0}
+.panel{display:none}
+.panel.show{display:block}
+.insp-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 2px}
+.insp-title h3{margin:0;font-size:14px;font-weight:650}
+.insp-sub{color:var(--muted);font-size:12px;margin:0 0 12px}
+.muted{color:var(--muted)}
+.faint{color:var(--faint)}
+.small{font-size:11.5px}
+
+.card{background:var(--surface2);border:1px solid var(--line);border-radius:7px;padding:10px 11px;margin-bottom:10px}
+.card.primary-card{border-color:rgba(76,154,255,.45);background:linear-gradient(180deg,rgba(76,154,255,.08),rgba(76,154,255,.03))}
+.card h4{margin:0 0 4px;font-size:12.5px;font-weight:650}
+.card p{margin:0;color:var(--muted);font-size:12px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:var(--surface3);border:1px solid var(--line2);border-radius:6px;padding:6px 11px;font-size:12.5px;min-height:30px;color:var(--text)}
+.btn:hover:not(:disabled){border-color:#4a5a6e;background:#27323f}
+.btn:disabled{color:var(--faint);background:var(--surface2);border-color:var(--line);cursor:default}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:650}
+.btn.primary:hover:not(:disabled){background:#66a8ff;border-color:#66a8ff}
+.btn.primary:disabled{background:var(--surface2);border-color:var(--line);color:var(--faint)}
+.btn.danger-ghost{color:#ffb4ae;border-color:rgba(248,81,73,.45);background:rgba(248,81,73,.10)}
+.btn.small{padding:3px 8px;min-height:24px;font-size:11.5px}
+.btn.block{width:100%}
+.btn-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.btn-row .btn{flex:1}
+
+.banner{border-radius:6px;padding:8px 10px;font-size:12px;margin-bottom:10px;display:none}
+.banner.show{display:block}
+.banner.warn{background:var(--warn-soft);border:1px solid rgba(210,153,34,.45);color:#f0d38a}
+.banner.ok{background:var(--ok-soft);border:1px solid rgba(63,185,80,.4);color:#a5e2ae}
+.banner.info{background:var(--accent-soft);border:1px solid rgba(76,154,255,.35);color:#cfe3ff}
+.banner .btn-row{margin-top:7px}
+
+.group-label{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--faint);margin:12px 0 5px;display:flex;align-items:center;gap:6px}
+.count{background:var(--surface3);border-radius:10px;padding:0 6px;font-size:10.5px;color:var(--muted);letter-spacing:0}
+.count.warn{background:var(--warn-soft);color:#e8c36a}
+.count.ok{background:var(--ok-soft);color:#9bdc9f}
+
+.row{display:flex;align-items:center;gap:8px;padding:6px 7px;border-radius:5px;border:1px solid transparent;cursor:pointer;font-size:12px}
+.row:hover{background:var(--surface2)}
+.row[aria-selected="true"]{background:var(--accent-soft);border-color:rgba(76,154,255,.4)}
+.row .dot{width:8px;height:8px;border-radius:2px;flex:none}
+.row .dot.def{background:var(--danger)}
+.row .dot.dec{background:transparent;border:1.5px dashed var(--warn)}
+.row .dot.keep{background:transparent;border:2px solid var(--keep);border-radius:50%}
+.row .r-main{flex:1;min-width:0}
+.row .r-name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .r-meta{color:var(--muted);font-size:11px}
+.row .r-act{display:flex;gap:4px;flex:none}
+.row .r-act button{background:var(--surface3);border:1px solid var(--line);border-radius:4px;padding:2px 7px;font-size:11px;min-height:22px}
+.row .r-act button:hover{background:#2a3544}
+.row .r-act button.warn{border-color:rgba(210,153,34,.5);color:#f0d38a}
+
+.summary-list{margin:0;padding:0;list-style:none;font-size:12px;color:var(--muted)}
+.summary-list li{display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-bottom:1px solid rgba(42,52,65,.55)}
+.summary-list li:last-child{border-bottom:0}
+.summary-list b{color:var(--text);font-weight:600}
+details.fold{margin-top:8px}
+details.fold summary{cursor:pointer;color:var(--muted);font-size:11.5px;list-style:none}
+details.fold summary::-webkit-details-marker{display:none}
+details.fold summary::before{content:"▸ ";color:var(--faint)}
+details.fold[open] summary::before{content:"▾ "}
+
+.field{margin:8px 0}
+.field label{display:block;font-size:11.5px;color:var(--muted);margin-bottom:4px}
+.field select,.field input[type="number"]{width:100%;background:var(--surface2);border:1px solid var(--line2);border-radius:5px;padding:5px 7px;min-height:28px;font-size:12px}
+.seg-line{display:flex;background:var(--surface2);border:1px solid var(--line2);border-radius:6px;padding:2px;gap:2px}
+.seg-line button{flex:1;background:transparent;border:0;border-radius:4px;padding:5px 4px;font-size:12px;color:var(--muted);min-height:26px}
+.seg-line button[aria-pressed="true"]{background:var(--accent-soft);color:#cfe3ff;box-shadow:inset 0 0 0 1px rgba(76,154,255,.4)}
+.seg-line button:disabled{color:var(--faint);cursor:default}
+
+.cmd-group{margin-bottom:8px}
+.cmd{display:flex;align-items:center;gap:8px;width:100%;text-align:left;background:transparent;border:1px solid transparent;border-radius:5px;padding:5px 7px;font-size:12px;min-height:28px}
+.cmd:hover:not(:disabled){background:var(--surface2)}
+.cmd[aria-pressed="true"]{background:var(--accent-soft);border-color:rgba(76,154,255,.4);color:#cfe3ff}
+.cmd:disabled{color:var(--faint);cursor:default}
+.cmd .cmd-name{flex:1}
+.cmd .cmd-why{color:var(--faint);font-size:11px}
+.cmd .cmd-key{font-size:10.5px;color:var(--faint);border:1px solid var(--line);border-radius:3px;padding:0 4px}
+
+.metrics{margin:0;padding:0;list-style:none;font-size:12px}
+.metrics li{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid rgba(42,52,65,.6)}
+.metrics li:last-child{border-bottom:0}
+.metrics .m-k{color:var(--muted)}
+.metrics .m-v{text-align:right}
+.metrics .m-v .old{color:var(--faint);margin-right:5px}
+.metrics .m-v .arrow{color:var(--faint);margin-right:5px}
+.metrics .m-v .new{font-weight:600}
+
+.hist-item{display:flex;align-items:center;gap:8px;padding:8px 8px;border-radius:6px;border:1px solid var(--line);background:var(--surface2);margin-bottom:6px;cursor:pointer}
+.hist-item:hover{border-color:var(--line2)}
+.hist-item.current{border-color:rgba(76,154,255,.55);background:var(--accent-soft)}
+.hist-item .v{font-size:11px;color:var(--muted);width:22px;flex:none}
+.hist-item .h-main{flex:1;min-width:0}
+.hist-item .h-name{font-weight:600;font-size:12.5px}
+.hist-item .h-note{color:var(--muted);font-size:11.5px}
+.hist-item .tag{font-size:10.5px;border-radius:10px;padding:1px 7px;border:1px solid var(--line2);color:var(--muted);white-space:nowrap}
+.hist-item .tag.exp{border-color:rgba(63,185,80,.5);color:#9bdc9f;background:var(--ok-soft)}
+.hist-item .tag.cur{border-color:rgba(76,154,255,.5);color:#cfe3ff;background:var(--accent-soft)}
+
+.statusbar{display:flex;align-items:center;gap:12px;padding:0 10px;background:var(--surface);border-top:1px solid var(--line);font-size:11.5px;color:var(--muted)}
+.sb-left{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sb-task{display:none;align-items:center;gap:6px;color:#cfe3ff}
+.sb-task.show{display:flex}
+.sb-task .mini-btn{min-height:20px;padding:1px 6px;font-size:11px}
+.sb-spacer{flex:1}
+.sb-right{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.sb-right .sep{color:var(--faint)}
+.sb-state.warn{color:#f0d38a}
+.sb-state.ok{color:#9bdc9f}
+
+.toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,20px);background:#1c2531;border:1px solid var(--line2);border-radius:8px;padding:9px 14px;font-size:12.5px;box-shadow:0 10px 30px rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;z-index:50;max-width:80vw}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+
+.try-list{margin:0;padding:0;list-style:none;font-size:12px;color:var(--muted)}
+.try-list li{padding:3px 0;display:flex;gap:6px}
+.try-list li::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);margin-top:6px;flex:none}
+.kv{display:flex;justify-content:space-between;gap:8px;padding:3px 0;font-size:12px}
+.kv span:first-child{color:var(--muted)}
+
+@media (prefers-reduced-motion: reduce){*{animation-duration:.01ms !important;transition-duration:.01ms !important}}
+</style>
+</head>
+<body>
+<header class="proto-bar">
+  <div class="proto-title"><strong>meshfix</strong><span>UI/UX prototype · UX-01 · English UI</span></div>
+  <div class="proto-group" role="group" aria-label="Scenario">
+    <span class="proto-label">Scenario</span>
+    <button class="pbtn" data-scenario="empty">1 Empty</button>
+    <button class="pbtn" data-scenario="opening">2 Open</button>
+    <button class="pbtn" data-scenario="check">3 Check</button>
+    <button class="pbtn" data-scenario="manual">4 Manual edit</button>
+    <button class="pbtn" data-scenario="preview">5 Preview</button>
+    <button class="pbtn" data-scenario="stale">6 Changed params</button>
+    <button class="pbtn" data-scenario="applied">7 Applied</button>
+    <button class="pbtn" data-scenario="history">8 History</button>
+  </div>
+  <div class="proto-group" role="group" aria-label="Window size">
+    <span class="proto-label">Window</span>
+    <button class="pbtn" data-size="1366x768">1366×768</button>
+    <button class="pbtn" data-size="1920x1080">1920×1080</button>
+    <button class="pbtn" data-size="1024x768">1024×768</button>
+  </div>
+  <span class="proto-note">Fake data · nothing is saved</span>
+</header>
+
+<main class="stage-wrap" id="wrap">
+<div class="stage" id="stage">
+<div class="app" id="app" data-state="empty" data-size="1366x768" data-compare="after" data-changes="off" data-edges="off">
+
+  <div class="topbar">
+    <span class="brand">meshfix</span>
+    <button class="tb-btn outline" id="btnOpen" title="Open a model (Ctrl+O)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+      Open
+    </button>
+    <div class="file-name" id="fileName" title="bracket.stl">
+      <span class="fname" id="fname">No model</span>
+      <span class="dirty-label">modified</span><span class="dirty"></span>
+    </div>
+    <span class="tb-sep"></span>
+    <button class="tb-btn" id="btnUndo" disabled title="Undo">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg>
+      <span id="undoLabel">Undo</span>
+    </button>
+    <button class="tb-btn" id="btnRedo" disabled title="Redo (Ctrl+Y)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></svg>
+      Redo
+    </button>
+    <button class="tb-btn" id="btnHistory" disabled title="History">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+      History
+    </button>
+    <span class="tb-spacer"></span>
+    <button class="tb-btn outline" id="btnExport" disabled title="Export STL">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
+      Export STL
+    </button>
+  </div>
+
+  <div class="viewbar">
+    <button class="vb-btn" disabled>View ▾</button>
+    <button class="vb-btn" id="vbFit" disabled title="Fit model (F)">Fit</button>
+    <button class="vb-btn" id="vbToSel" disabled title="Zoom to selection (Shift+F)">To selection</button>
+    <button class="vb-btn" id="vbEdges" disabled aria-pressed="false" title="Show mesh edges">Edges</button>
+    <button class="vb-btn" id="vbSection" disabled title="Diagnostic section">Section</button>
+    <button class="vb-btn" id="vbCompare" disabled aria-pressed="false" title="Compare before / after">Compare</button>
+    <span class="vb-spacer"></span>
+    <button class="vb-btn vb-more" disabled>More ▾</button>
+  </div>
+
+  <div class="main">
+    <div class="toolstrip" id="toolstrip">
+      <button class="tool" data-tool="brush" aria-pressed="false" disabled title="Brush (B) — paint faces under the cursor">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/></svg>
+        <span>Brush</span><kbd>B</kbd>
+      </button>
+      <button class="tool" data-tool="box" aria-pressed="false" disabled title="Box (R) — drag a rectangle">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="5" width="16" height="14" rx="1"/><path d="M4 9h16M4 15h16M9 5v14M15 5v14" opacity=".5"/></svg>
+        <span>Box</span><kbd>R</kbd>
+      </button>
+      <button class="tool" data-tool="contour" aria-pressed="false" disabled title="Contour (H) — pick a boundary loop">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 9c1-3 5-4 8-3s6 3 5 7-4 6-8 5-6-2-6-5 2-4 4-3"/></svg>
+        <span>Contour</span><kbd>H</kbd>
+      </button>
+      <button class="tool" data-tool="part" aria-pressed="false" disabled title="Part (P) — pick a connected region">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 8l8-4 8 4-8 4z"/><path d="M4 8v8l8 4 8-4V8"/><path d="M12 12v8"/></svg>
+        <span>Part</span><kbd>P</kbd>
+      </button>
+      <div class="tool-sep"></div>
+      <div class="tool-head">Find</div>
+      <button class="find-btn" id="findHoles" disabled title="Select all defect boundaries">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l9 16H3z"/></svg><span>Holes</span>
+      </button>
+      <button class="find-btn" id="findEdges" disabled title="Select non-manifold edges">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 18 12 6l8 12"/></svg><span>Edges</span>
+      </button>
+      <button class="find-btn" id="findCamera" disabled title="Select faces pointing to the camera">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12s3-6 9-6 9 6 9 6-3 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/></svg><span>To camera</span>
+      </button>
+      <button class="find-btn" id="findIntersections" disabled title="Select self-intersecting faces">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="12" r="5"/><circle cx="15" cy="12" r="5"/></svg><span>Intersections</span>
+      </button>
+    </div>
+
+    <div class="viewport" id="viewport">
+      <svg id="scene" viewBox="0 0 800 520" preserveAspectRatio="xMidYMid meet" aria-label="3D model preview">
+        <g id="meshRoot">
+          <g id="gMesh">
+            <polygon class="face-side mesh-edge" points="520,250 620,170 620,360 520,440"/>
+            <polygon class="face-top mesh-edge" points="200,250 300,170 620,170 520,250"/>
+            <polygon class="face-front mesh-edge" points="200,250 520,250 520,440 200,440"/>
+            <g class="wire">
+              <path d="M200 290h320M200 330h320M200 370h320M200 410h320"/>
+              <path d="M260 250v190M320 250v190M380 250v190M440 250v190M500 250v190"/>
+              <path d="M200 250 300 170M360 250 460 170M520 250 620 170"/>
+              <path d="M300 170 320 250M420 170 440 250M540 170 560 250"/>
+              <path d="M520 290 620 210M520 330 620 250M520 370 620 290M520 410 620 330"/>
+            </g>
+            <path class="mesh-edge" d="M200 250 300 170 620 170 620 360 520 440 200 440Z" fill="none"/>
+          </g>
+
+          <g id="gPipes">
+            <ellipse class="pipe" cx="390" cy="212" rx="42" ry="21"/>
+            <ellipse class="pipe-in" cx="390" cy="212" rx="31" ry="15"/>
+            <ellipse class="pipe" cx="505" cy="222" rx="36" ry="18"/>
+            <ellipse class="pipe-in" cx="505" cy="222" rx="26" ry="12"/>
+          </g>
+
+          <g id="gDefects">
+            <polygon class="defect" id="def1" points="300,300 330,288 352,302 346,326 322,338 296,322"/>
+            <polygon class="defect" id="def2" points="430,372 450,364 464,376 458,394 438,398 424,386"/>
+          </g>
+
+          <g id="gPatch">
+            <polygon class="patch" id="patch1" points="300,300 330,288 352,302 346,326 322,338 296,322"/>
+            <polygon class="patch" id="patch2" points="430,372 450,364 464,376 458,394 438,398 424,386"/>
+          </g>
+
+          <g id="gRemoved">
+            <polygon class="removed" points="300,300 330,288 352,302 346,326 322,338 296,322"/>
+            <polygon class="removed" points="430,372 450,364 464,376 458,394 438,398 424,386"/>
+          </g>
+
+          <g id="gDecision">
+            <polygon class="decision" id="dec1" points="240,392 270,378 300,390 306,414 280,428 248,420"/>
+          </g>
+
+          <g id="gMask">
+            <polygon class="mask-poly" id="maskPoly" points="406,296 496,288 508,352 418,362"/>
+            <circle class="sel-ring" id="ring1" cx="325" cy="313" r="34"/>
+            <circle class="sel-ring" id="ring2" cx="444" cy="381" r="28"/>
+          </g>
+
+          <g id="gStroke"></g>
+        </g>
+      </svg>
+
+      <div class="vp-empty show" id="dropzone">
+        <div class="drop-card">
+          <h2>Open a model</h2>
+          <p>Drag a file here or choose one from disk.</p>
+          <button class="btn primary" id="btnOpenBig">Open model…</button>
+          <div class="formats">STL · OBJ · PLY · 3MF</div>
+        </div>
+      </div>
+
+      <div class="vp-badge" id="badgeOpening">
+        <span class="spinner"></span>
+        <span>Opening bracket.stl…</span>
+        <button class="mini-btn" data-stop>Stop</button>
+      </div>
+
+      <div class="vp-badge" id="badgeAnalyzing">
+        <span class="spinner"></span>
+        <span>Analyzing: topology, holes, self-intersections</span>
+        <button class="mini-btn" data-stop>Stop</button>
+      </div>
+
+      <div class="compare-bar" id="compareBar">
+        <div class="seg" role="group" aria-label="Compare">
+          <button id="segBefore" aria-pressed="false">Before</button>
+          <button id="segAfter" aria-pressed="true">After</button>
+        </div>
+        <button class="mini-btn" id="btnChanges" aria-pressed="false" title="Highlight added and removed areas">Show changes</button>
+        <span class="cb-hint">Hold Space for Before</span>
+      </div>
+
+      <button class="vb-btn back-view" id="btnBackView">Back to view</button>
+
+      <div class="vp-legend" id="legend">
+        <span class="lg" data-lg="def"><i class="l-def"></i>Defect</span>
+        <span class="lg" data-lg="dec"><i class="l-dec"></i>Needs decision</span>
+        <span class="lg" data-lg="keep"><i class="l-keep"></i>Kept opening</span>
+        <span class="lg" data-lg="mask"><i class="l-mask"></i>Selection</span>
+        <span class="lg" data-lg="patch"><i class="l-patch"></i>Repaired</span>
+      </div>
+
+      <div class="vp-hint" id="vpHint">LMB selects · RMB orbits</div>
+    </div>
+
+    <aside class="inspector">
+      <div class="insp-tabs" id="inspTabs" role="tablist">
+        <button role="tab" data-tab="check" aria-selected="true">Check</button>
+        <button role="tab" data-tab="repair" aria-selected="false">Repair</button>
+        <button role="tab" data-tab="ai" aria-selected="false">AI</button>
+      </div>
+      <div class="insp-body">
+
+        <section class="panel show" id="panelEmpty">
+          <div class="insp-title"><h3>No model</h3></div>
+          <p class="insp-sub">Open a model to see checks and repair tools.</p>
+          <div class="card"><h4>Start here</h4><p>Checks, repair commands and history appear after a model is loaded.</p></div>
+        </section>
+
+        <section class="panel" id="panelOpening">
+          <div class="insp-title"><h3>Opening…</h3></div>
+          <p class="insp-sub">Reading bracket.stl and building the scene. The current model stays open until the new one is ready.</p>
+        </section>
+
+        <section class="panel" id="panelAnalyzing">
+          <div class="insp-title"><h3>Check</h3></div>
+          <div class="card"><h4>Analyzing…</h4><p>Topology, holes, self-intersections and normals. Results appear when the analysis finishes.</p></div>
+          <p class="small faint">No conclusions are shown until the analysis completes.</p>
+        </section>
+
+        <section class="panel" id="panelCheck">
+          <div class="insp-title"><h3>Check</h3><span class="small faint" id="checkStatus">Analysis complete</span></div>
+          <p class="insp-sub" id="checkSub">182 406 triangles · not watertight · 84.0 × 42.0 × 42.0 mm</p>
+
+          <div class="banner ok" id="appliedBanner"></div>
+
+          <div class="card primary-card">
+            <h4>Preview repair</h4>
+            <p id="checkSummary">Fill 2 wall defects up to 3 mm. Keep 2 pipe ends. 1 contour needs your decision.</p>
+            <div class="btn-row">
+              <button class="btn primary" id="btnPreviewAuto">Preview repair</button>
+              <button class="btn" id="btnConfigure" style="flex:0 0 auto">Configure</button>
+            </div>
+          </div>
+
+          <div class="group-label" id="canFixLabel">Can fix <span class="count warn">2</span></div>
+          <div class="row" data-item="def1" id="rowDef1" aria-selected="false">
+            <span class="dot def"></span>
+            <div class="r-main"><div class="r-name">Wall defect 1</div><div class="r-meta">2.1 mm · ragged hole in side wall</div></div>
+            <div class="r-act"><button data-show="def1">Show</button></div>
+          </div>
+          <div class="row" data-item="def2" id="rowDef2" aria-selected="false">
+            <span class="dot def"></span>
+            <div class="r-main"><div class="r-name">Wall defect 2</div><div class="r-meta">0.8 mm · small ragged hole in side wall</div></div>
+            <div class="r-act"><button data-show="def2">Show</button></div>
+          </div>
+
+          <div class="group-label">Needs decision <span class="count warn">1</span></div>
+          <div class="row" data-item="dec1" aria-selected="false">
+            <span class="dot dec"></span>
+            <div class="r-main"><div class="r-name">Contour 3</div><div class="r-meta">24.0 mm · could be a pipe end or a wall defect</div></div>
+            <div class="r-act"><button data-show="dec1">Show</button></div>
+          </div>
+          <div class="btn-row" style="margin-top:4px">
+            <button class="btn small" id="btnKeepOpen">Keep open</button>
+            <button class="btn small" id="btnFillContour">Fill this contour</button>
+          </div>
+
+          <div class="group-label">Keep <span class="count ok">2</span></div>
+          <div class="row" data-item="pipeA" aria-selected="false">
+            <span class="dot keep"></span>
+            <div class="r-main"><div class="r-name">Pipe end A</div><div class="r-meta">18.5 mm · protected on repair</div></div>
+            <div class="r-act"><button data-show="pipeA">Show</button></div>
+          </div>
+          <div class="row" data-item="pipeB" aria-selected="false">
+            <span class="dot keep"></span>
+            <div class="r-main"><div class="r-name">Pipe end B</div><div class="r-meta">18.5 mm · protected on repair</div></div>
+            <div class="r-act"><button data-show="pipeB">Show</button></div>
+          </div>
+
+          <details class="fold">
+            <summary>All measurements</summary>
+            <ul class="summary-list" style="margin-top:6px">
+              <li><span>Shells</span><b>1</b></li>
+              <li><span>Open boundaries</span><b>5</b></li>
+              <li><span>Self-intersecting faces</span><b>0</b></li>
+              <li><span>Non-manifold edges</span><b>0</b></li>
+              <li><span>Noise faces</span><b>0</b></li>
+              <li><span>Spikes</span><b>0</b></li>
+            </ul>
+          </details>
+        </section>
+
+        <section class="panel" id="panelRepair">
+          <div class="insp-title"><h3>Repair</h3><span class="small faint" id="repairScopeInfo">Selection · 128 faces · 1 loop</span></div>
+          <div class="seg-line" role="group" aria-label="Scope">
+            <button id="scopeSelection" aria-pressed="true">Selection</button>
+            <button id="scopeWhole" aria-pressed="false">Whole model</button>
+          </div>
+          <p class="small faint" id="scopeNote" style="margin:6px 0 10px">Local commands apply to the selected faces only.</p>
+
+          <div class="card" id="cmdCard">
+            <h4 id="cmdTitle">Smooth</h4>
+            <p id="cmdDesc">Smooths the selected area without shrinking it. The boundary stays in place.</p>
+            <div class="field" id="fieldStrength">
+              <label for="selStrength">Strength</label>
+              <select id="selStrength"><option>Light · 5 iterations</option><option selected>Medium · 10 iterations</option><option>Strong · 20 iterations</option></select>
+            </div>
+            <div class="field" id="fieldHole">
+              <label for="selHole">Max hole size, mm</label>
+              <select id="selHole"><option>1.0</option><option selected>3.0</option><option>5.0</option><option>10.0</option></select>
+            </div>
+            <div class="btn-row">
+              <button class="btn primary" id="btnPreviewCmd">Preview smooth</button>
+            </div>
+          </div>
+
+          <div class="group-label">For this selection</div>
+          <div class="cmd-group" id="suggestedCmds">
+            <button class="cmd" data-cmd="smooth" aria-pressed="true"><span class="cmd-name">Smooth</span><span class="cmd-why">selection</span></button>
+            <button class="cmd" data-cmd="fill_hole" aria-pressed="false"><span class="cmd-name">Fill hole</span><span class="cmd-why">2 loops</span></button>
+            <button class="cmd" data-cmd="delete" aria-pressed="false"><span class="cmd-name">Delete faces</span><span class="cmd-why">128 faces</span></button>
+          </div>
+
+          <div class="group-label">All commands</div>
+          <div class="cmd-group">
+            <div class="small faint" style="padding:2px 7px 3px">Surface</div>
+            <button class="cmd" data-cmd="fill_hole"><span class="cmd-name">Fill hole</span><span class="cmd-why">selection or whole</span></button>
+            <button class="cmd" data-cmd="close_end" disabled><span class="cmd-name">Close end</span><span class="cmd-why">select a pipe end contour</span></button>
+            <button class="cmd" data-cmd="create_wall" disabled><span class="cmd-name">Create wall</span><span class="cmd-why">needs a surface selection</span></button>
+            <button class="cmd" data-cmd="smooth"><span class="cmd-name">Smooth</span><span class="cmd-why">selection or whole</span></button>
+            <button class="cmd" data-cmd="rebuild" disabled><span class="cmd-name">Rebuild surface (Poisson)</span><span class="cmd-why">whole model only</span></button>
+            <div class="small faint" style="padding:6px 7px 3px">Topology</div>
+            <button class="cmd" data-cmd="spikes" disabled><span class="cmd-name">Remove spikes</span><span class="cmd-why">whole model only</span></button>
+            <button class="cmd" data-cmd="normals" disabled><span class="cmd-name">Fix normals</span><span class="cmd-why">whole model only</span></button>
+            <button class="cmd" data-cmd="intersections" disabled><span class="cmd-name">Fix intersections</span><span class="cmd-why">whole model only</span></button>
+            <button class="cmd" data-cmd="simplify" disabled><span class="cmd-name">Simplify</span><span class="cmd-why">whole model only</span></button>
+            <button class="cmd" data-cmd="remesh" disabled><span class="cmd-name">Remesh</span><span class="cmd-why">whole model only</span></button>
+            <div class="small faint" style="padding:6px 7px 3px">Body</div>
+            <button class="cmd" data-cmd="small_parts" disabled><span class="cmd-name">Delete small parts</span><span class="cmd-why">whole model only</span></button>
+            <button class="cmd" data-cmd="cut_cap" disabled><span class="cmd-name">Cut and cap</span><span class="cmd-why">whole model only</span></button>
+            <button class="cmd" data-cmd="place" disabled><span class="cmd-name">Place on base</span><span class="cmd-why">whole model only</span></button>
+          </div>
+        </section>
+
+        <section class="panel" id="panelCompare">
+          <div class="insp-title"><h3 id="cmpTitle">Compare</h3><span class="small faint" id="cmpTag">Preview</span></div>
+          <p class="insp-sub" id="cmpSub">Review the candidate before it becomes a history step.</p>
+
+          <div class="banner warn" id="staleBanner">
+            <strong>Parameters changed.</strong> The preview was computed with the previous settings. Apply is disabled until you recalculate.
+            <div class="btn-row">
+              <button class="btn small primary" id="btnRecalc">Recalculate</button>
+              <button class="btn small" id="btnRestoreParams">Restore result parameters</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h4 id="cmpSummaryTitle">Result</h4>
+            <p id="cmpSummary">2 wall defects filled. Both pipe ends kept. 1 contour still needs your decision.</p>
+          </div>
+
+          <div class="group-label">Changes</div>
+          <ul class="metrics" id="cmpMetrics"></ul>
+
+          <div class="field" id="cmpParamField">
+            <label for="cmpParam" id="cmpParamLabel">Smoothing strength</label>
+            <select id="cmpParam"></select>
+          </div>
+
+          <p class="small faint" id="cmpNote">Accepted result becomes one history step. The view angle is kept.</p>
+
+          <div class="btn-row">
+            <button class="btn primary" id="btnApply">Apply <span class="faint" style="font-weight:400">Ctrl+Enter</span></button>
+            <button class="btn" id="btnCancelPreview">Cancel preview <span class="faint">Esc</span></button>
+          </div>
+        </section>
+
+        <section class="panel" id="panelAI">
+          <div class="insp-title"><h3>AI assistant</h3><span class="small faint">Off</span></div>
+          <p class="insp-sub">Optional. All manual and automatic repair works without it.</p>
+          <div class="card"><h4>Assistant is off</h4><p>Configure a provider inside this tab. The address and the data sent are shown before turning it on.</p></div>
+          <div class="btn-row"><button class="btn" disabled>Set up provider…</button></div>
+        </section>
+
+        <section class="panel" id="panelHistory">
+          <div class="insp-title">
+            <button class="vb-btn" id="btnHistBack" style="padding-left:0">‹ Back</button>
+            <h3>History</h3>
+          </div>
+          <p class="insp-sub">STL stores geometry only. History and selection stay in this session.</p>
+          <div id="histList"></div>
+          <div class="btn-row"><button class="btn danger-ghost block" id="btnReturnOriginal">Return to original</button></div>
+        </section>
+
+      </div>
+    </aside>
+  </div>
+
+  <div class="statusbar">
+    <div class="sb-left">
+      <span id="sbHint">No model</span>
+      <span class="sb-task" id="sbTask"><span class="spinner" style="width:11px;height:11px"></span><span id="sbTaskText">Analyzing…</span><button class="mini-btn" data-stop>Stop</button></span>
+    </div>
+    <span class="sb-spacer"></span>
+    <div class="sb-right">
+      <span id="sbMode"></span>
+      <span class="sep" id="sbSep1" style="display:none">·</span>
+      <span id="sbFaces">No model</span>
+      <span class="sep" id="sbSep2" style="display:none">·</span>
+      <span id="sbUnits" style="display:none">mm</span>
+      <span class="sep" id="sbSep3" style="display:none">·</span>
+      <span class="sb-state warn" id="sbState"></span>
+    </div>
+  </div>
+
+</div>
+</div>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  const app = document.getElementById('app');
+  const stage = document.getElementById('stage');
+  const wrap = document.getElementById('wrap');
+  const $ = (id) => document.getElementById(id);
+  const qsa = (sel) => Array.from(document.querySelectorAll(sel));
+
+  const SIZES = {
+    '1366x768': {w:1366, h:768},
+    '1920x1080': {w:1920, h:1080},
+    '1024x768': {w:1024, h:768}
+  };
+
+  const state = {
+    view: 'empty',
+    size: '1366x768',
+    compare: 'after',
+    previewMode: 'auto',
+    iterations: 10,
+    staleIterations: null,
+    holeSize: 3.0,
+    staleHoleSize: null,
+    scope: 'selection',
+    tool: 'brush',
+    cmd: 'smooth',
+    faces: 0,
+    loops: 0,
+    steps: [{v:1, label:'Original', note:'bracket.stl loaded', exported:false}],
+    cur: 1,
+    exported: 1,
+    selectedItem: null,
+    zoomed: false,
+    edges: false,
+    changes: false,
+    timers: [],
+    painting: false,
+    lastPt: null,
+    strokePts: 0
+  };
+
+  function clearTimers(){ state.timers.forEach(t => clearTimeout(t)); state.timers = []; }
+
+  function fitStage(){
+    const sz = SIZES[state.size];
+    stage.style.width = sz.w + 'px';
+    stage.style.height = sz.h + 'px';
+    const availW = Math.min(window.innerWidth - 28, sz.w);
+    const top = wrap.getBoundingClientRect().top;
+    const availH = Math.max(320, window.innerHeight - top - 24);
+    const scale = Math.min(1, availW / sz.w, availH / sz.h);
+    stage.style.transform = 'scale(' + scale + ')';
+    wrap.style.width = Math.round(sz.w * scale) + 'px';
+    wrap.style.height = Math.round(sz.h * scale) + 'px';
+  }
+
+  function toast(msg){
+    const t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => t.classList.remove('show'), 3200);
+  }
+
+  function isModelLoaded(){
+    return ['check','manual','preview','stale','applied','history','ai'].includes(state.view);
+  }
+  function isPreview(){ return state.view === 'preview' || state.view === 'stale'; }
+  function isBusy(){ return state.view === 'opening' || state.view === 'analyzing'; }
+
+  function curStep(){ return state.steps.find(s => s.v === state.cur) || state.steps[0]; }
+
+  function render(){
+    app.dataset.state = state.view;
+    app.dataset.size = state.size;
+    app.dataset.compare = state.compare;
+    app.dataset.changes = state.changes ? 'on' : 'off';
+    app.dataset.edges = state.edges ? 'on' : 'off';
+
+    const loaded = isModelLoaded() || state.view === 'analyzing';
+    const dirty = loaded && state.cur !== state.exported;
+    app.classList.toggle('is-dirty', dirty);
+
+    $('fname').textContent = loaded ? 'bracket.stl' : (state.view === 'opening' ? 'bracket.stl' : 'No model');
+    $('fileName').title = loaded ? 'C:\\scans\\bracket.stl' : 'No model';
+
+    $('btnOpen').disabled = false;
+    $('btnUndo').disabled = !(loaded && state.cur > 1) || isPreview();
+    $('btnRedo').disabled = !(loaded && state.cur < state.steps.length) || isPreview();
+    $('btnHistory').disabled = !loaded;
+    $('btnExport').disabled = !loaded || isPreview();
+    if (state.cur > 1) {
+      const prev = state.steps.find(s => s.v === state.cur - 1);
+      $('btnUndo').title = 'Undo ' + (prev && state.cur - 1 > 1 ? curStep().label : curStep().label) + ' (Ctrl+Z)';
+      $('undoLabel').textContent = 'Undo';
+    } else {
+      $('btnUndo').title = 'Undo (Ctrl+Z)';
+    }
+
+    $('vbFit').disabled = !loaded;
+    $('vbToSel').disabled = !(loaded && state.faces > 0);
+    $('vbEdges').disabled = !loaded;
+    $('vbEdges').setAttribute('aria-pressed', state.edges ? 'true' : 'false');
+    $('vbSection').disabled = !loaded;
+    $('vbCompare').disabled = !isPreview();
+    $('vbCompare').setAttribute('aria-pressed', isPreview() ? 'true' : 'false');
+
+    qsa('.tool').forEach(b => { b.disabled = !loaded || isPreview(); });
+    qsa('.tool').forEach(b => b.setAttribute('aria-pressed', (state.view === 'manual' && state.tool === b.dataset.tool) ? 'true' : 'false'));
+    ['findHoles','findEdges','findCamera','findIntersections'].forEach(id => { $(id).disabled = !loaded || isPreview(); });
+
+    const autoPreview = isPreview() && state.previewMode === 'auto';
+    const showDefects = state.view === 'check' || state.view === 'manual' || state.view === 'ai' ||
+      (isPreview() && (state.compare === 'before' || !autoPreview));
+    const showPatched = state.view === 'applied' || state.view === 'history' || (autoPreview && state.compare === 'after');
+    const showPipes = ['check','manual','preview','stale','ai'].includes(state.view);
+    const showMask = ['manual','preview','stale'].includes(state.view);
+    const showMesh = loaded;
+    $('meshRoot').style.display = showMesh ? '' : 'none';
+    $('gDefects').style.display = showDefects ? '' : 'none';
+    $('gPatch').style.display = showPatched ? '' : 'none';
+    $('gPipes').style.display = showPipes ? '' : 'none';
+    $('gDecision').style.display = (loaded && state.view !== 'analyzing') ? '' : 'none';
+    $('gMask').style.display = (showMask && state.faces > 0) ? '' : 'none';
+    $('gRemoved').style.display = (autoPreview && state.changes && state.compare === 'after') ? '' : 'none';
+    $('maskPoly').style.display = state.cmd === 'smooth' || state.cmd === 'fill_hole' || state.cmd === 'delete' ? '' : 'none';
+    $('ring1').classList.toggle('on', state.selectedItem === 'def1');
+    $('ring2').classList.toggle('on', state.selectedItem === 'def2');
+
+    const meshScale = state.zoomed ? 'translate(-110px,-40px) scale(1.22)' : '';
+    $('meshRoot').style.transform = meshScale;
+    $('meshRoot').style.transformOrigin = '325px 313px';
+    $('meshRoot').style.transition = 'transform .2s';
+    $('btnBackView').classList.toggle('show', state.zoomed && loaded);
+
+    $('dropzone').classList.toggle('show', state.view === 'empty');
+    $('badgeOpening').classList.toggle('show', state.view === 'opening');
+    $('badgeAnalyzing').classList.toggle('show', state.view === 'analyzing');
+    $('compareBar').classList.toggle('show', isPreview());
+    $('segBefore').setAttribute('aria-pressed', state.compare === 'before' ? 'true' : 'false');
+    $('segAfter').setAttribute('aria-pressed', state.compare === 'after' ? 'true' : 'false');
+    $('btnChanges').setAttribute('aria-pressed', state.changes ? 'true' : 'false');
+
+    const legendItems = {def: showDefects && state.view !== 'analyzing', dec: loaded && state.view !== 'analyzing', keep: showPipes, mask: showMask && state.faces > 0, patch: showPatched};
+    let anyLegend = false;
+    qsa('#legend .lg').forEach(el => {
+      const on = !!legendItems[el.dataset.lg];
+      el.style.display = on ? '' : 'none';
+      if (on) anyLegend = true;
+    });
+    $('legend').classList.toggle('show', anyLegend && loaded && state.view !== 'analyzing');
+
+    const hints = {
+      empty: 'No model', opening: 'Opening bracket.stl…', analyzing: 'Analyzing the model…',
+      check: 'LMB selects · RMB orbits', manual: 'Brush: drag to paint · Esc cancels stroke',
+      preview: 'Compare: Before / After · hold Space for Before', stale: 'Preview is stale · recalculate to apply',
+      applied: 'LMB selects · RMB orbits', history: 'LMB selects · RMB orbits', ai: 'LMB selects · RMB orbits'
+    };
+    $('vpHint').textContent = hints[state.view] || '';
+
+    $('sbHint').textContent = hints[state.view] || '';
+    $('sbTask').classList.toggle('show', isBusy());
+    $('sbTaskText').textContent = state.view === 'opening' ? 'Opening bracket.stl…' : 'Analyzing…';
+    const modeNames = {brush:'Brush', box:'Box', contour:'Contour', part:'Part'};
+    $('sbMode').textContent = (state.view === 'manual' && loaded) ? (modeNames[state.tool] || '') : '';
+    $('sbSep1').style.display = $('sbMode').textContent ? '' : 'none';
+    const showFaces = loaded;
+    $('sbFaces').textContent = showFaces ? (state.faces > 0 && state.view === 'manual' ? ('182 406 triangles · ' + state.faces + ' selected') : '182 406 triangles') : 'No model';
+    $('sbUnits').style.display = showFaces ? '' : 'none';
+    $('sbSep2').style.display = showFaces ? '' : 'none';
+    $('sbSep3').style.display = (showFaces && state.view !== 'empty' && state.view !== 'opening') ? '' : 'none';
+    let sbState = '', sbClass = 'sb-state';
+    if (state.view === 'analyzing') { sbState = ''; }
+    else if (state.view === 'opening' || state.view === 'empty') { sbState = ''; }
+    else if (isPreview()) { sbState = 'Preview · not applied'; sbClass += ' warn'; }
+    else if (state.view === 'applied' || state.view === 'history') { sbState = 'Watertight: no · 1 open decision'; sbClass += ''; }
+    else { sbState = 'Watertight: no'; sbClass += ' warn'; }
+    $('sbState').textContent = sbState;
+    $('sbState').className = sbClass;
+    $('sbState').style.display = sbState ? '' : 'none';
+
+    renderTabs(loaded);
+    renderPanels(loaded);
+    renderHistory();
+  }
+
+  function renderTabs(loaded){
+    const tabs = $('inspTabs');
+    const showTabs = loaded && !isPreview() && state.view !== 'history' && state.view !== 'opening' && state.view !== 'analyzing';
+    tabs.style.display = showTabs ? '' : 'none';
+    const active = state.view === 'manual' ? 'repair' : (state.view === 'ai' ? 'ai' : 'check');
+    qsa('#inspTabs button').forEach(b => {
+      b.setAttribute('aria-selected', b.dataset.tab === active ? 'true' : 'false');
+      b.disabled = !showTabs;
+    });
+  }
+
+  function showPanel(id){
+    qsa('.panel').forEach(p => p.classList.toggle('show', p.id === id));
+  }
+
+  function renderPanels(loaded){
+    if (state.view === 'empty') { showPanel('panelEmpty'); return; }
+    if (state.view === 'opening') { showPanel('panelOpening'); return; }
+    if (state.view === 'analyzing') { showPanel('panelAnalyzing'); return; }
+    if (isPreview()) { renderCompare(); showPanel('panelCompare'); return; }
+    if (state.view === 'history') { showPanel('panelHistory'); return; }
+    if (state.view === 'manual') { renderRepair(); showPanel('panelRepair'); return; }
+    if (state.view === 'ai') { showPanel('panelAI'); return; }
+    renderCheck();
+    showPanel('panelCheck');
+  }
+
+  function renderCheck(){
+    const post = state.view === 'applied';
+    const banner = $('appliedBanner');
+    if (post) {
+      banner.classList.add('show');
+      const step = curStep();
+      banner.innerHTML = '<strong>' + step.label + ' applied.</strong> ' + step.note + '. Check the remaining items or export the model.';
+      $('checkStatus').textContent = 'Analysis complete · after repair';
+      $('checkSub').textContent = '182 434 triangles · not watertight · 84.0 × 42.0 × 42.0 mm';
+      $('checkSummary').textContent = 'No fixable wall defects left. 1 contour needs your decision.';
+      $('btnPreviewAuto').disabled = true;
+      $('btnPreviewAuto').title = 'No fixable defects left';
+      $('btnConfigure').disabled = true;
+    } else {
+      banner.classList.remove('show');
+      $('checkStatus').textContent = 'Analysis complete';
+      $('checkSub').textContent = '182 406 triangles · not watertight · 84.0 × 42.0 × 42.0 mm';
+      $('checkSummary').textContent = 'Fill 2 wall defects up to 3 mm. Keep 2 pipe ends. 1 contour needs your decision.';
+      $('btnPreviewAuto').disabled = false;
+      $('btnPreviewAuto').title = '';
+      $('btnConfigure').disabled = false;
+    }
+    ['canFixLabel','rowDef1','rowDef2'].forEach(id => { $(id).style.display = post ? 'none' : ''; });
+    qsa('#panelCheck .row').forEach(r => r.setAttribute('aria-selected', r.dataset.item === state.selectedItem ? 'true' : 'false'));
+  }
+
+  const CMD_INFO = {
+    smooth: {title:'Smooth', desc:'Smooths the selected area without shrinking it. The boundary stays in place.', field:'fieldStrength', btn:'Preview smooth', primary:'smooth'},
+    fill_hole: {title:'Fill hole', desc:'Closes open boundaries up to the size limit. Protected pipe ends are never filled.', field:'fieldHole', btn:'Preview fill hole', primary:'auto'},
+    delete: {title:'Delete faces', desc:'Removes the selected triangles and leaves an open edge. Deleting the whole model is blocked.', field:null, btn:'Preview delete faces', primary:'smooth'}
+  };
+
+  function renderRepair(){
+    const hasSel = state.faces > 0;
+    $('repairScopeInfo').textContent = hasSel ? ('Selection · ' + state.faces + ' faces · ' + state.loops + ' loop' + (state.loops === 1 ? '' : 's')) : 'No selection';
+    $('scopeSelection').disabled = !hasSel;
+    $('scopeSelection').setAttribute('aria-pressed', state.scope === 'selection' && hasSel ? 'true' : 'false');
+    $('scopeWhole').setAttribute('aria-pressed', state.scope === 'whole' ? 'true' : 'false');
+    $('scopeNote').textContent = state.scope === 'whole'
+      ? 'Whole-model commands ignore the selection. Selection does not limit this command.'
+      : 'Local commands apply to the selected faces only.';
+    if (!hasSel && state.scope === 'selection') {
+      $('scopeNote').textContent = 'No selection. Paint with the Brush or switch to Whole model.';
+    }
+    const info = CMD_INFO[state.cmd] || CMD_INFO.smooth;
+    $('cmdTitle').textContent = info.title;
+    $('cmdDesc').textContent = info.desc;
+    $('fieldStrength').style.display = info.field === 'fieldStrength' ? '' : 'none';
+    $('fieldHole').style.display = info.field === 'fieldHole' ? '' : 'none';
+    const btn = $('btnPreviewCmd');
+    btn.textContent = info.btn;
+    const localOnly = state.scope === 'selection' && !hasSel;
+    btn.disabled = localOnly;
+    btn.title = localOnly ? 'Select faces first or switch to Whole model' : '';
+    qsa('#panelRepair .cmd').forEach(b => {
+      b.setAttribute('aria-pressed', b.dataset.cmd === state.cmd ? 'true' : 'false');
+      if (b.dataset.cmd === 'smooth' || b.dataset.cmd === 'fill_hole' || b.dataset.cmd === 'delete') {
+        b.disabled = localOnly && b.dataset.cmd === 'delete';
+      }
+    });
+  }
+
+  function renderCompare(){
+    const stale = state.view === 'stale';
+    const auto = state.previewMode === 'auto';
+    $('cmpTitle').textContent = auto ? 'Preview · Auto repair (whole model)' : 'Preview · Smooth (selection)';
+    $('cmpTag').textContent = stale ? 'Stale' : 'Preview';
+    $('staleBanner').classList.toggle('show', stale);
+    $('cmpParamField').style.display = '';
+    if (auto) {
+      $('cmpSummaryTitle').textContent = 'Auto repair';
+      $('cmpSummary').textContent = '2 wall defects filled. Both pipe ends kept. 1 contour still needs your decision.';
+      $('cmpParamLabel').textContent = 'Max hole size, mm';
+      const sel = $('cmpParam');
+      sel.innerHTML = '<option value="1">1.0</option><option value="3">3.0</option><option value="5">5.0</option><option value="10">10.0</option>';
+      sel.value = String(stale ? (state.staleHoleSize || state.holeSize) : state.holeSize);
+      $('cmpMetrics').innerHTML =
+        '<li><span class="m-k">Fixed defects</span><span class="m-v"><span class="new">2 wall defects</span></span></li>' +
+        '<li><span class="m-k">Remaining</span><span class="m-v"><span class="new">1 contour (decision)</span></span></li>' +
+        '<li><span class="m-k">Protected openings</span><span class="m-v"><span class="new">2 kept</span></span></li>' +
+        '<li><span class="m-k">Triangles</span><span class="m-v"><span class="old">182 406</span><span class="arrow">→</span><span class="new">182 434</span></span></li>' +
+        '<li><span class="m-k">Dimensions, mm</span><span class="m-v"><span class="new">84.0 × 42.0 × 42.0</span></span></li>' +
+        '<li><span class="m-k">Watertight</span><span class="m-v"><span class="old">no</span><span class="arrow">→</span><span class="new">no</span></span></li>';
+    } else {
+      $('cmpSummaryTitle').textContent = 'Smooth · selection';
+      $('cmpSummary').textContent = '128 selected faces adjusted. Pipe ends and the decision contour are untouched.';
+      $('cmpParamLabel').textContent = 'Smoothing strength';
+      const sel = $('cmpParam');
+      sel.innerHTML = '<option value="5">Light · 5 iterations</option><option value="10">Medium · 10 iterations</option><option value="20">Strong · 20 iterations</option>';
+      sel.value = String(stale ? (state.staleIterations || state.iterations) : state.iterations);
+      $('cmpMetrics').innerHTML =
+        '<li><span class="m-k">Adjusted faces</span><span class="m-v"><span class="new">128 (1 loop)</span></span></li>' +
+        '<li><span class="m-k">Max shift</span><span class="m-v"><span class="new">0.12 mm</span></span></li>' +
+        '<li><span class="m-k">Protected openings</span><span class="m-v"><span class="new">2 kept</span></span></li>' +
+        '<li><span class="m-k">Triangles</span><span class="m-v"><span class="old">182 406</span><span class="arrow">→</span><span class="new">182 406</span></span></li>' +
+        '<li><span class="m-k">Dimensions, mm</span><span class="m-v"><span class="new">84.0 × 42.0 × 42.0</span></span></li>' +
+        '<li><span class="m-k">Watertight</span><span class="m-v"><span class="old">no</span><span class="arrow">→</span><span class="new">no</span></span></li>';
+    }
+    $('btnApply').disabled = stale;
+    $('btnApply').title = stale ? 'Recalculate first' : '';
+  }
+
+  function renderHistory(){
+    const list = $('histList');
+    list.innerHTML = '';
+    state.steps.slice().reverse().forEach(step => {
+      const el = document.createElement('div');
+      el.className = 'hist-item' + (step.v === state.cur ? ' current' : '');
+      el.dataset.v = step.v;
+      let tags = '';
+      if (step.v === state.cur) tags += '<span class="tag cur">Current</span>';
+      if (step.v === state.exported) tags += '<span class="tag exp">Exported</span>';
+      el.innerHTML = '<span class="v">v' + step.v + '</span><div class="h-main"><div class="h-name">' + step.label + '</div><div class="h-note">' + step.note + '</div></div>' + tags;
+      el.addEventListener('click', () => {
+        state.cur = step.v;
+        state.view = step.v === 1 ? 'check' : 'applied';
+        state.zoomed = false;
+        render();
+      });
+      list.appendChild(el);
+    });
+  }
+
+  function enterView(view){
+    clearTimers();
+    state.zoomed = false;
+    state.selectedItem = null;
+    state.changes = false;
+    if (view === 'empty') {
+      state.steps = [{v:1, label:'Original', note:'bracket.stl loaded', exported:false}];
+      state.cur = 1; state.exported = 1;
+      state.faces = 0; state.loops = 0;
+      state.view = 'empty';
+      render();
+      return;
+    }
+    if (view === 'opening') {
+      state.view = 'opening';
+      render();
+      state.timers.push(setTimeout(() => { if (state.view === 'opening') { state.view = 'analyzing'; render(); state.timers.push(setTimeout(() => { if (state.view === 'analyzing') { state.view = 'check'; render(); } }, 1700)); } }, 1100));
+      return;
+    }
+    if (view === 'analyzing') {
+      state.view = 'analyzing';
+      render();
+      state.timers.push(setTimeout(() => { if (state.view === 'analyzing') { state.view = 'check'; render(); } }, 1700));
+      return;
+    }
+    if (view === 'check') {
+      if (state.cur === 1) { state.faces = 0; state.loops = 0; }
+      state.view = 'check';
+      render();
+      return;
+    }
+    if (view === 'manual') {
+      state.cur = 1; state.exported = 1;
+      state.steps = [{v:1, label:'Original', note:'bracket.stl loaded', exported:false}];
+      state.tool = 'brush';
+      state.scope = 'selection';
+      state.cmd = 'smooth';
+      state.view = 'manual';
+      if (state.faces === 0) { state.faces = 128; state.loops = 1; paintSampleStroke(); }
+      render();
+      return;
+    }
+    if (view === 'preview') {
+      state.previewMode = 'auto';
+      state.compare = 'after';
+      state.view = 'preview';
+      render();
+      return;
+    }
+    if (view === 'stale') {
+      state.previewMode = 'smooth';
+      state.compare = 'after';
+      state.iterations = 10;
+      state.staleIterations = 20;
+      state.cmd = 'smooth';
+      state.scope = 'selection';
+      state.faces = 128; state.loops = 1;
+      if (state.steps.length === 1) paintSampleStroke();
+      state.view = 'stale';
+      render();
+      return;
+    }
+    if (view === 'applied') {
+      state.steps = [
+        {v:1, label:'Original', note:'bracket.stl loaded', exported:false},
+        {v:2, label:'Auto repair', note:'2 wall defects filled, 2 pipe ends kept', exported:false}
+      ];
+      state.cur = 2; state.exported = 1;
+      state.view = 'applied';
+      render();
+      return;
+    }
+    if (view === 'history') {
+      if (state.steps.length === 1) {
+        state.steps = [
+          {v:1, label:'Original', note:'bracket.stl loaded', exported:false},
+          {v:2, label:'Auto repair', note:'2 wall defects filled, 2 pipe ends kept', exported:true},
+          {v:3, label:'Smooth · selection', note:'128 faces adjusted', exported:false}
+        ];
+        state.exported = 2;
+        state.cur = 3;
+      }
+      state.view = 'history';
+      render();
+      return;
+    }
+  }
+
+  function paintSampleStroke(){
+    const g = $('gStroke');
+    g.innerHTML = '';
+    const d = 'M 430 312 C 452 298, 478 302, 486 322 C 492 340, 470 352, 448 350 C 430 348, 420 330, 430 312';
+    const p = document.createElementNS('http://www.w3.org/2000/svg','path');
+    p.setAttribute('class','stroke');
+    p.setAttribute('d', d);
+    p.setAttribute('stroke-width', '26');
+    g.appendChild(p);
+  }
+
+  function startPreview(mode){
+    state.previewMode = mode;
+    state.compare = 'after';
+    state.changes = false;
+    state.zoomed = false;
+    state.staleIterations = null;
+    state.staleHoleSize = null;
+    state.view = 'preview';
+    render();
+  }
+
+  function applyPreview(){
+    const auto = state.previewMode === 'auto';
+    const label = auto ? 'Auto repair' : 'Smooth · selection';
+    const note = auto ? '2 wall defects filled, 2 pipe ends kept' : ('128 faces adjusted · ' + state.iterations + ' iterations');
+    const nextV = state.cur + 1;
+    state.steps = state.steps.filter(s => s.v <= state.cur);
+    state.steps.push({v:nextV, label:label, note:note, exported:false});
+    state.cur = nextV;
+    state.view = 'applied';
+    state.faces = 0; state.loops = 0;
+    $('gStroke').innerHTML = '';
+    render();
+    toast(label + ' applied as history step v' + nextV);
+  }
+
+  function cancelPreview(){
+    const back = state.previewMode === 'auto' ? 'check' : 'manual';
+    state.view = back;
+    state.compare = 'after';
+    state.changes = false;
+    state.staleIterations = null;
+    state.staleHoleSize = null;
+    render();
+    toast('Preview discarded. Nothing was added to history.');
+  }
+
+  document.querySelectorAll('[data-scenario]').forEach(b => b.addEventListener('click', () => enterView(b.dataset.scenario)));
+  document.querySelectorAll('[data-size]').forEach(b => b.addEventListener('click', () => {
+    state.size = b.dataset.size;
+    qsa('[data-size]').forEach(x => x.setAttribute('aria-pressed', x.dataset.size === state.size ? 'true' : 'false'));
+    fitStage();
+    render();
+  }));
+
+  $('btnOpen').addEventListener('click', () => enterView('opening'));
+  $('btnOpenBig').addEventListener('click', () => enterView('opening'));
+  qsa('[data-stop]').forEach(b => b.addEventListener('click', () => {
+    clearTimers();
+    state.view = 'empty';
+    render();
+    toast('Opening stopped. No model was loaded.');
+  }));
+
+  $('btnUndo').addEventListener('click', () => {
+    if (state.cur > 1) { state.cur -= 1; state.view = state.cur === 1 ? 'check' : 'applied'; render(); }
+  });
+  $('btnRedo').addEventListener('click', () => {
+    if (state.cur < state.steps.length) { state.cur += 1; state.view = state.cur === 1 ? 'check' : 'applied'; render(); }
+  });
+  $('btnHistory').addEventListener('click', () => { state.view = 'history'; render(); });
+  $('btnHistBack').addEventListener('click', () => { state.view = state.cur === 1 ? 'check' : 'applied'; render(); });
+  $('btnReturnOriginal').addEventListener('click', () => { state.cur = 1; state.view = 'check'; state.faces = 0; state.loops = 0; render(); toast('Returned to the original. This is an undoable step.'); });
+  $('btnExport').addEventListener('click', () => {
+    state.exported = state.cur;
+    render();
+    toast('Exported bracket_fixed.stl · geometry only, history stays in this session.');
+  });
+
+  $('vbFit').addEventListener('click', () => { state.zoomed = false; render(); });
+  $('vbToSel').addEventListener('click', () => { state.zoomed = true; render(); });
+  $('vbEdges').addEventListener('click', () => { state.edges = !state.edges; render(); });
+  $('vbSection').addEventListener('click', () => toast('Section is a display-only tool in the target design.'));
+  $('vbCompare').addEventListener('click', () => { if (isPreview()) { state.compare = state.compare === 'after' ? 'before' : 'after'; render(); } });
+
+  qsa('.tool').forEach(b => b.addEventListener('click', () => {
+    if (!isModelLoaded()) return;
+    state.tool = b.dataset.tool;
+    state.view = 'manual';
+    render();
+  }));
+  ['findHoles','findEdges','findCamera','findIntersections'].forEach(id => $(id).addEventListener('click', () => {
+    if (id === 'findHoles') { state.selectedItem = 'def1'; toast('2 defect boundaries highlighted'); }
+    else toast('No matching faces on this model');
+    render();
+  }));
+
+  qsa('#inspTabs button').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.tab === 'check') state.view = 'check';
+    if (b.dataset.tab === 'repair') state.view = 'manual';
+    if (b.dataset.tab === 'ai') state.view = 'ai';
+    render();
+  }));
+
+  $('btnPreviewAuto').addEventListener('click', () => startPreview('auto'));
+  $('btnConfigure').addEventListener('click', () => toast('Configure opens the six repair steps: cleanup, parts, topology, fill, smooth, simplify.'));
+
+  qsa('#panelCheck .row').forEach(r => r.addEventListener('click', (e) => {
+    if (e.target.closest('button')) return;
+    state.selectedItem = state.selectedItem === r.dataset.item ? null : r.dataset.item;
+    render();
+  }));
+  qsa('#panelCheck [data-show]').forEach(b => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const item = b.dataset.show;
+    state.selectedItem = item;
+    state.zoomed = true;
+    render();
+  }));
+  $('btnKeepOpen').addEventListener('click', () => { state.selectedItem = 'dec1'; toast('Contour 3 kept open and protected for later repair'); render(); });
+  $('btnFillContour').addEventListener('click', () => { state.selectedItem = 'dec1'; toast('Contour 3 will be filled only if you confirm the consequences'); render(); });
+
+  $('scopeSelection').addEventListener('click', () => { if (state.faces > 0) { state.scope = 'selection'; render(); } });
+  $('scopeWhole').addEventListener('click', () => { state.scope = 'whole'; render(); });
+  qsa('#panelRepair .cmd').forEach(b => b.addEventListener('click', () => {
+    if (b.disabled) return;
+    state.cmd = b.dataset.cmd;
+    render();
+  }));
+  $('btnPreviewCmd').addEventListener('click', () => {
+    if (state.scope === 'selection' && state.faces === 0) return;
+    startPreview(state.cmd === 'fill_hole' ? 'auto' : 'smooth');
+  });
+
+  $('segBefore').addEventListener('click', () => { if (isPreview()) { state.compare = 'before'; render(); } });
+  $('segAfter').addEventListener('click', () => { if (isPreview()) { state.compare = 'after'; render(); } });
+  $('btnChanges').addEventListener('click', () => { state.changes = !state.changes; if (state.changes) state.compare = 'after'; render(); });
+  $('btnBackView').addEventListener('click', () => { state.zoomed = false; render(); });
+
+  $('btnApply').addEventListener('click', () => { if (state.view === 'preview') applyPreview(); });
+  $('btnCancelPreview').addEventListener('click', () => cancelPreview());
+  $('btnRecalc').addEventListener('click', () => {
+    if (state.previewMode === 'auto') { state.holeSize = Number(state.staleHoleSize || state.holeSize); state.staleHoleSize = null; }
+    else { state.iterations = state.staleIterations || state.iterations; state.staleIterations = null; }
+    state.view = 'preview';
+    render();
+    toast('Recalculated with the new parameters.');
+  });
+  $('btnRestoreParams').addEventListener('click', () => {
+    state.staleIterations = null; state.staleHoleSize = null;
+    state.view = 'preview';
+    render();
+  });
+  $('cmpParam').addEventListener('change', (e) => {
+    if (state.view !== 'preview') return;
+    if (state.previewMode === 'auto') { state.staleHoleSize = Number(e.target.value); }
+    else { state.staleIterations = Number(e.target.value); }
+    state.view = 'stale';
+    render();
+  });
+
+  const svg = $('scene');
+  function svgPoint(evt){
+    const pt = svg.createSVGPoint();
+    pt.x = evt.clientX; pt.y = evt.clientY;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return null;
+    const p = pt.matrixTransform(ctm.inverse());
+    return {x: Math.round(p.x), y: Math.round(p.y)};
+  }
+  svg.addEventListener('pointerdown', (evt) => {
+    if (state.view !== 'manual' || state.tool !== 'brush') return;
+    state.painting = true;
+    state.lastPt = svgPoint(evt);
+    state.strokePts = 0;
+    svg.setPointerCapture(evt.pointerId);
+  });
+  svg.addEventListener('pointermove', (evt) => {
+    if (!state.painting) return;
+    const p = svgPoint(evt);
+    if (!p || !state.lastPt) return;
+    const g = $('gStroke');
+    const line = document.createElementNS('http://www.w3.org/2000/svg','line');
+    line.setAttribute('class','stroke');
+    line.setAttribute('x1', state.lastPt.x); line.setAttribute('y1', state.lastPt.y);
+    line.setAttribute('x2', p.x); line.setAttribute('y2', p.y);
+    line.setAttribute('stroke-width','24');
+    g.appendChild(line);
+    const dist = Math.hypot(p.x - state.lastPt.x, p.y - state.lastPt.y);
+    state.strokePts += dist;
+    state.faces = Math.round(128 + state.strokePts * 1.4);
+    state.loops = 1;
+    state.lastPt = p;
+    renderRepair();
+    $('repairScopeInfo').textContent = 'Selection · ' + state.faces + ' faces · 1 loop';
+    $('sbFaces').textContent = '182 406 triangles · ' + state.faces + ' selected';
+    $('vbToSel').disabled = false;
+  });
+  function endStroke(evt){
+    if (!state.painting) return;
+    state.painting = false;
+    state.lastPt = null;
+    if (state.strokePts > 0) toast('Painted ' + state.faces + ' selected faces · 1 loop');
+    render();
+  }
+  svg.addEventListener('pointerup', endStroke);
+  svg.addEventListener('pointercancel', endStroke);
+
+  document.addEventListener('keydown', (evt) => {
+    if (evt.target && ['INPUT','SELECT','TEXTAREA'].includes(evt.target.tagName)) return;
+    if (evt.code === 'Space' && isPreview()) {
+      evt.preventDefault();
+      if (state.compare !== 'before') { state.compare = 'before'; render(); }
+      return;
+    }
+    if (evt.key === 'Escape') {
+      if (isPreview()) { cancelPreview(); return; }
+      if (state.view === 'manual' && state.faces > 0) { clearMask(); return; }
+      if (state.zoomed) { state.zoomed = false; render(); return; }
+    }
+    if (evt.key === 'b' || evt.key === 'B') { if (isModelLoaded()) { state.tool = 'brush'; state.view = 'manual'; render(); } }
+    if (evt.key === 'r' || evt.key === 'R') { if (isModelLoaded()) { state.tool = 'box'; state.view = 'manual'; render(); } }
+    if (evt.key === 'h' || evt.key === 'H') { if (isModelLoaded()) { state.tool = 'contour'; state.view = 'manual'; render(); } }
+    if (evt.key === 'p' || evt.key === 'P') { if (isModelLoaded()) { state.tool = 'part'; state.view = 'manual'; render(); } }
+    if ((evt.ctrlKey || evt.metaKey) && evt.key === 'Enter' && state.view === 'preview') { evt.preventDefault(); applyPreview(); }
+  });
+  document.addEventListener('keyup', (evt) => {
+    if (evt.code === 'Space' && isPreview() && state.compare === 'before') { state.compare = 'after'; render(); }
+  });
+
+  function clearMask(){
+    state.faces = 0; state.loops = 0;
+    $('gStroke').innerHTML = '';
+    state.scope = 'selection';
+    render();
+    toast('Selection cleared');
+  }
+
+  window.addEventListener('resize', fitStage);
+  document.querySelector('[data-size="1366x768"]').setAttribute('aria-pressed','true');
+  fitStage();
+  enterView('empty');
+  window.__proto = {state, enterView, render};
+})();
+</script>
+</body>
+</html>
