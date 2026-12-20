@@ -254,7 +254,7 @@ Highlights:
   and agent modes, selection-aware actions, real-opening protection;
 - one-file Windows build and GitHub Releases built by Actions on `v*` tags.
 
-Detailed development notes and history are in [docs/state.md](docs/state.md)
+Detailed development notes and history are in [docs/history.md](docs/history.md)
 (Russian); the functional requirements are in
 [docs/requirements.md](docs/requirements.md) (Russian).
 
@@ -262,4 +262,5 @@ Detailed development notes and history are in [docs/state.md](docs/state.md)
 
 - [docs/requirements.md](docs/requirements.md) — functional requirements and
   acceptance criteria (Russian).
-- [docs/state.md](docs/state.md) — current state of work and history (Russian).
+- [docs/state.md](docs/state.md) — current work (Russian).
+- [docs/history.md](docs/history.md) — development history and benchmarks (Russian).

@@ -311,7 +311,7 @@ python -m PyInstaller --noconfirm meshfix.spec
   2048, при HTTP 400 опциональные поля убираются по очереди. Проверено:
   тесты 100 OK; сценарий `meshfix_wholemodel_check.py` (фейковый сервер) —
   PASSED; регрессии v3/agent/selection/newtools — PASSED; живой прогон
-  llama-server + gpt-oss-20b — см. `docs/state.md`.
+  llama-server + gpt-oss-20b — см. `docs/history.md`.
 
 - 2026-12-19 — расширенная диагностика, умные выделения и новые инструменты
   ремонта: в `core.py` добавлены `self_intersection_mask`,
@@ -422,3 +422,4 @@ python -m PyInstaller --noconfirm meshfix.spec
 - [README.en.md](README.en.md) — English README.
 - [docs/requirements.md](docs/requirements.md) — функциональные требования и критерии приёмки.
 - [docs/state.md](docs/state.md) — текущее состояние работ.
+- [docs/history.md](docs/history.md) — история решений, замеры и подводные камни.

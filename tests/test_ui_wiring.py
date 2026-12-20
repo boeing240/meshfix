@@ -1,0 +1,312 @@
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+import numpy as np
+import trimesh
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QCloseEvent
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from meshfix import ai, core
+from meshfix.ui import MainWindow
+
+
+def sphere(subdivisions=2):
+    m = trimesh.creation.icosphere(subdivisions=subdivisions)
+    return core.Mesh(np.asarray(m.vertices, float), np.asarray(m.faces, np.int32))
+
+
+class DummyWorker:
+    def __init__(self, running=False):
+        self.running = running
+        self.waited = False
+
+    def isRunning(self):
+        return self.running
+
+    def wait(self, ms=None):
+        self.waited = True
+        return True
+
+    def terminate(self):
+        self.running = False
+
+
+class MainWindowWiringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+        QSettings.setPath(
+            QSettings.Format.IniFormat, QSettings.Scope.UserScope, cls.tmp.name
+        )
+        cls.app = QApplication.instance() or QApplication(sys.argv)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.win = MainWindow()
+        self.win.show()
+        self.pump(0.05)
+        self.load(sphere(2))
+
+    def tearDown(self):
+        saved = QMessageBox.exec
+        saved_q = QMessageBox.question
+        QMessageBox.exec = lambda self: QMessageBox.Discard
+        QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+        try:
+            self.win.close()
+        finally:
+            QMessageBox.exec = saved
+            QMessageBox.question = saved_q
+        self.win.deleteLater()
+        self.pump(0.02)
+
+    def pump(self, seconds=0.02):
+        end = time.time() + seconds
+        while time.time() < end:
+            self.app.processEvents()
+            time.sleep(0.005)
+
+    def wait_idle(self, timeout=30.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            self.app.processEvents()
+            if (
+                self.win._worker is None
+                and not self.win._busy
+                and not self.win._analyzing
+                and not self.win._ai_workers
+            ):
+                self.pump(0.05)
+                return True
+            time.sleep(0.01)
+        return False
+
+    def load(self, mesh):
+        self.win.doc.load(mesh, "part.stl")
+        self.win._refresh_after_change()
+        self.assertTrue(self.wait_idle())
+
+    def stage(self, label, summary="preview"):
+        self.win._pending_label = label
+        self.win._stage_result(sphere(3), summary)
+        self.assertTrue(self.wait_idle())
+
+    def agent(self, actions):
+        self.win._ai_agent = {
+            "actions": list(actions),
+            "index": 0,
+            "results": [],
+            "round": 0,
+            "progress": False,
+            "single_round": True,
+            "question": "",
+        }
+
+    def test_ai_action_during_preview_replaces_preview_and_keeps_base(self):
+        base_mesh = self.win.mesh
+        self.win.doc.apply_change(sphere(3), "Base")
+        self.win._refresh_after_change()
+        self.assertTrue(self.wait_idle())
+        self.stage("Repair")
+        self.assertIsNotNone(self.win.doc.preview)
+        self.assertEqual(self.win.doc.preview.label, "Repair")
+        self.assertEqual(len(self.win.doc.undo_stack), 1)
+        action = ai.AISuggestion("smooth", "Smooth", {})
+        self.agent([action])
+        self.win._ai_execute_action(action)
+        self.assertTrue(self.wait_idle())
+        preview = self.win.doc.preview
+        self.assertIsNotNone(preview)
+        self.assertEqual(preview.label, "Smooth")
+        self.assertEqual(preview.base_version, 1)
+        self.assertEqual(preview.base_label, "Base")
+        self.assertIn("Smooth", preview.summary)
+        self.assertEqual(len(self.win.doc.undo_stack), 1)
+        self.assertEqual(self.win.doc.undo_stack[-1].label, "Original")
+        self.assertEqual(self.win.doc.version, 2)
+        self.assertIsNone(self.win._ai_agent)
+        self.assertIsNone(self.win._worker)
+        self.win._accept_preview()
+        self.assertIsNone(self.win.doc.preview)
+        self.assertEqual(self.win.doc.version, 2)
+        self.assertEqual(self.win.doc.state_label, "Smooth")
+        self.assertEqual(len(self.win.doc.undo_stack), 2)
+        self.assertEqual(self.win.doc.undo_stack[-1].label, "Base")
+        self.assertIsNot(self.win.mesh, base_mesh)
+
+    def test_ai_suggestion_is_blocked_during_preview(self):
+        self.stage("Repair")
+        self.win._set_ai_suggestion(ai.AISuggestion("smooth", "Smooth", {}))
+        self.win._update_buttons()
+        self.assertFalse(self.win.ai_suggest_btn.isVisible())
+        self.assertFalse(self.win.ai_send_btn.isEnabled())
+        self.assertTrue(all(not b.isEnabled() for b in self.win.ai_quick_btns))
+        self.win._apply_ai_suggestion()
+        self.pump(0.1)
+        self.assertIsNotNone(self.win._ai_suggestion)
+        self.assertIsNotNone(self.win.doc.preview)
+        self.assertEqual(self.win.doc.preview.label, "Repair")
+        self.assertIsNone(self.win._worker)
+
+    def test_preview_lock_matrix_and_release(self):
+        self.win.ai_enabled_check.setChecked(True)
+        self.stage("Repair")
+        self.win._update_buttons()
+        self.assertFalse(self.win.repair_btn.isEnabled())
+        self.assertFalse(self.win.model_apply_btn.isEnabled())
+        self.assertFalse(self.win.save_btn.isEnabled())
+        self.assertFalse(self.win.reset_btn.isEnabled())
+        self.assertTrue(all(not b.isEnabled() for b in self.win.tool_buttons.values()))
+        self.assertFalse(self.win.undo_btn.isEnabled())
+        self.assertFalse(self.win.redo_btn.isEnabled())
+        self.assertFalse(self.win.hole_size_spin.isEnabled())
+        self.assertFalse(self.win.fill_check.isEnabled())
+        self.assertFalse(self.win.ai_send_btn.isEnabled())
+        self.assertTrue(all(not b.isEnabled() for b in self.win.ai_quick_btns))
+        self.assertTrue(self.win.apply_preview_btn.isEnabled())
+        self.assertTrue(self.win.cancel_preview_btn.isEnabled())
+        self.win._cancel_preview()
+        self.assertTrue(self.wait_idle())
+        self.assertIsNone(self.win.doc.preview)
+        self.assertTrue(self.win.repair_btn.isEnabled())
+        self.assertTrue(self.win.hole_size_spin.isEnabled())
+        self.assertTrue(self.win.ai_send_btn.isEnabled())
+
+    def test_history_click_restores_state_with_clean_label(self):
+        self.win.doc.apply_change(sphere(3), "A")
+        self.win.doc.apply_change(sphere(2), "B")
+        self.win._refresh_after_change()
+        self.assertTrue(self.wait_idle())
+        self.win._update_buttons()
+        items = self.win.doc.history_items()
+        target = next(i for i in items if i["version"] == 1)
+        entry = next(
+            self.win.history_list.item(k)
+            for k in range(self.win.history_list.count())
+            if self.win.history_list.item(k).data(Qt.ItemDataRole.UserRole) == 1
+        )
+        self.win._on_history_item_clicked(entry)
+        self.assertTrue(self.wait_idle())
+        self.assertEqual(self.win.doc.version, 3)
+        self.assertEqual(self.win.doc.state_label, "A")
+        self.assertEqual(len(self.win.doc.undo_stack), 3)
+        self.assertEqual(self.win.doc.undo_stack[-1].label, "B")
+        self.assertTrue(
+            np.allclose(
+                self.win.mesh.vertices, target["mesh"].vertices
+            )
+        )
+        self.win._update_buttons()
+        self.assertIn("Back: B (Ctrl+Z)", self.win.undo_btn.toolTip())
+
+    def test_history_click_ignored_during_preview(self):
+        self.win.doc.apply_change(sphere(3), "A")
+        self.win._refresh_after_change()
+        self.assertTrue(self.wait_idle())
+        self.stage("Repair")
+        entry = self.win.history_list.item(self.win.history_list.count() - 1)
+        version = self.win.doc.version
+        self.win._on_history_item_clicked(entry)
+        self.pump(0.1)
+        self.assertEqual(self.win.doc.version, version)
+        self.assertEqual(self.win.doc.preview.label, "Repair")
+
+    def test_ai_action_done_identity_and_cancelled_status(self):
+        action = ai.AISuggestion("smooth", "Smooth", {})
+        self.agent([action])
+        token = self.win.doc.begin_op("AI: Smooth", allow_preview=True)
+        worker = DummyWorker()
+        other = DummyWorker()
+        self.win._worker = worker
+        self.win._ai_action_done(token, other, action, None, None)
+        self.assertIs(self.win._worker, worker)
+        self.assertIsNone(self.win._ai_agent)
+        self.assertFalse(worker.waited)
+
+    def test_ai_action_done_cancelled_clears_agent_and_worker(self):
+        action = ai.AISuggestion("smooth", "Smooth", {})
+        self.agent([action])
+        token = self.win.doc.begin_op("AI: Smooth", allow_preview=True)
+        self.assertTrue(self.win.doc.request_cancel())
+        worker = DummyWorker()
+        self.win._worker = worker
+        self.win._ai_action_done(token, worker, action, None, None)
+        self.assertIsNone(self.win._worker)
+        self.assertIsNone(self.win._ai_agent)
+        self.assertTrue(worker.waited)
+        self.assertFalse(self.win.doc.busy)
+
+    def test_close_flow_preview_dirty_and_discard(self):
+        saved_q = QMessageBox.question
+        saved_e = QMessageBox.exec
+        try:
+            self.stage("Repair")
+            QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)
+            ev = QCloseEvent()
+            self.win.closeEvent(ev)
+            self.assertFalse(ev.isAccepted())
+            self.assertIsNotNone(self.win.doc.preview)
+            self.win._cancel_preview()
+            self.assertTrue(self.wait_idle())
+            self.win.doc.apply_change(sphere(3), "Edit")
+            self.win._refresh_after_change()
+            self.assertTrue(self.wait_idle())
+            self.assertTrue(self.win.doc.dirty)
+            QMessageBox.exec = lambda self: QMessageBox.Cancel
+            ev = QCloseEvent()
+            self.win.closeEvent(ev)
+            self.assertFalse(ev.isAccepted())
+            self.assertTrue(self.win.doc.dirty)
+            QMessageBox.exec = lambda self: QMessageBox.Discard
+            ev = QCloseEvent()
+            self.win.closeEvent(ev)
+            self.assertTrue(ev.isAccepted())
+        finally:
+            QMessageBox.question = saved_q
+            QMessageBox.exec = saved_e
+
+    def test_close_stops_workers_before_prompts(self):
+        self.win.doc.apply_change(sphere(3), "Edit")
+        self.win._refresh_after_change()
+        self.assertTrue(self.wait_idle())
+        worker = DummyWorker(running=True)
+        self.win._worker = worker
+        saved_q = QMessageBox.question
+        saved_e = QMessageBox.exec
+        calls = []
+        try:
+            def question(*a, **k):
+                calls.append("question")
+                return QMessageBox.Yes
+
+            def exec_(box):
+                calls.append("save")
+                return QMessageBox.Discard
+
+            QMessageBox.question = staticmethod(question)
+            QMessageBox.exec = exec_
+            ev = QCloseEvent()
+            self.win.closeEvent(ev)
+            self.assertTrue(ev.isAccepted())
+            self.assertTrue(worker.waited)
+            self.assertFalse(worker.running)
+            self.assertEqual(calls[0], "question")
+        finally:
+            QMessageBox.question = saved_q
+            QMessageBox.exec = saved_e
+
+
+if __name__ == "__main__":
+    unittest.main()

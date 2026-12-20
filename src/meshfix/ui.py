@@ -19,6 +19,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QAction,
     QColor,
     QIcon,
     QImage,
@@ -31,6 +32,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -40,13 +42,19 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QSplitter,
+    QStatusBar,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -61,7 +69,8 @@ from vtkmodules.vtkRenderingCore import (
     vtkPolyDataMapper2D,
 )
 
-from . import actions, ai, core
+from . import actions, ai, core, settings as settings_store
+from .ui_state import DocumentState
 
 MODEL_FILTER = "3D models (*.stl *.obj *.ply *.3mf);;All files (*)"
 MODEL_SUFFIXES = {".stl", ".obj", ".ply", ".3mf"}
@@ -76,6 +85,15 @@ RECT_COLORS = {
 SPINNER = "◐◓◑◒"
 SETTINGS_ORG = "meshfix"
 SETTINGS_APP = "meshfix"
+NARROW_WIDTH = 1200
+REPLACE_WIDTH = 840
+TOOL_STATUS = {
+    "orbit": "Inspect · drag to rotate",
+    "brush": "Brush · drag to paint",
+    "rect": "Box · drag to select",
+    "hole": "Hole · click a hole",
+    "part": "Part · click a face",
+}
 REPAIR_DEFAULTS = {
     "weld": True,
     "fragments": True,
@@ -189,11 +207,10 @@ class MainWindow(QMainWindow):
         self.resize(1440, 900)
         self.setAcceptDrops(True)
 
-        self.mesh: core.Mesh | None = None
-        self.original: core.Mesh | None = None
-        self.undo_stack: list[tuple[core.Mesh, str]] = []
-        self.redo_stack: list[tuple[core.Mesh, str]] = []
-        self.selected: np.ndarray | None = None
+        self.doc = DocumentState()
+        self._pending_label: str | None = None
+        self._preview_show_before = False
+        self._history_sig: tuple | None = None
         self.tool = "orbit"
         self.brush_px = 28
         self._centers: np.ndarray | None = None
@@ -208,22 +225,21 @@ class MainWindow(QMainWindow):
         self._gesture_mode = "replace"
         self._gesture_before: np.ndarray | None = None
         self._brush_touched = False
-        self._sel_history: list[np.ndarray] = []
         self._orbiting = False
         self._orbit_pos = (0.0, 0.0)
         self._worker: Worker | None = None
         self._op_label = ""
         self._diag_workers: list[tuple[int, Worker]] = []
-        self._diag_token = 0
-        self._diag: core.Diagnostics | None = None
         self._spin_index = 0
         self._mesh_actor = None
-        self._file_name = ""
         self._last_repair_summary = ""
         self._ai_history: list[dict] = []
         self._ai_workers: list[Worker] = []
         self._ai_suggestion: ai.AISuggestion | None = None
         self._ai_agent: dict | None = None
+        self._narrow_params = False
+        self._layout_mode = ""
+        self._responsive_ready = False
 
         self._build_ui()
         self._on_sel_action_changed()
@@ -238,11 +254,11 @@ class MainWindow(QMainWindow):
 
     @property
     def _busy(self) -> bool:
-        return self._worker is not None
+        return self.doc.busy
 
     @property
     def _analyzing(self) -> bool:
-        return bool(self._diag_workers)
+        return self.doc.analyzing
 
     @property
     def _idle(self) -> bool:
@@ -252,7 +268,60 @@ class MainWindow(QMainWindow):
     def _ai_busy(self) -> bool:
         return bool(self._ai_workers) or self._ai_agent is not None
 
+    @property
+    def mesh(self) -> core.Mesh | None:
+        return self.doc.mesh
+
+    @mesh.setter
+    def mesh(self, value: core.Mesh | None):
+        self.doc.mesh = value
+
+    @property
+    def original(self) -> core.Mesh | None:
+        return self.doc.original
+
+    @original.setter
+    def original(self, value: core.Mesh | None):
+        self.doc.original = value
+
+    @property
+    def selected(self) -> np.ndarray | None:
+        return self.doc.selection
+
+    @selected.setter
+    def selected(self, value: np.ndarray | None):
+        self.doc.selection = value
+
+    @property
+    def _sel_history(self) -> list[np.ndarray]:
+        return self.doc.sel_history
+
+    @property
+    def _diag(self) -> core.Diagnostics | None:
+        return self.doc.diag
+
+    @_diag.setter
+    def _diag(self, value: core.Diagnostics | None):
+        self.doc.diag = value
+
+    @property
+    def _file_name(self) -> str:
+        return self.doc.file_name
+
+    @_file_name.setter
+    def _file_name(self, value: str):
+        self.doc.file_name = value
+
+    @property
+    def undo_stack(self) -> list[tuple[core.Mesh, str]]:
+        return [(step.mesh, step.label) for step in self.doc.undo_stack]
+
+    @property
+    def redo_stack(self) -> list[tuple[core.Mesh, str]]:
+        return [(step.mesh, step.label) for step in self.doc.redo_stack]
+
     def _build_ui(self):
+        settings_store.migrate(QSettings(SETTINGS_ORG, SETTINGS_APP))
         check_icon = self._write_check_icon()
         self.setStyleSheet(
             "QPushButton:pressed { background-color: #1565c0; color: white; }"
@@ -276,9 +345,9 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
 
         panel = QWidget()
-        panel.setFixedWidth(380)
+        panel.setMinimumWidth(280)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
 
         header_row = QHBoxLayout()
@@ -293,13 +362,26 @@ class MainWindow(QMainWindow):
         layout.addLayout(header_row)
 
         self.open_btn = QPushButton("Open Model…")
+        self.open_btn.setToolTip("Open a model (Ctrl+O)")
         self.open_btn.clicked.connect(self.open_dialog)
-        layout.addWidget(self.open_btn)
 
         self.file_label = QLabel("No model loaded — drop an STL / OBJ / PLY file here")
         self.file_label.setWordWrap(True)
         self.file_label.setStyleSheet("color: #999;")
         layout.addWidget(self.file_label)
+
+        self.inspector_tabs = QTabWidget()
+        self.inspector_tabs.setDocumentMode(True)
+        self.inspector_tabs.setStyleSheet(
+            "QTabWidget::pane { border: none; }"
+            "QTabBar::tab { padding: 6px 10px; background: transparent;"
+            " color: #999; border-bottom: 2px solid transparent; }"
+            "QTabBar::tab:selected { color: #fff; border-bottom: 2px solid #1976d2; }"
+            "QTabBar::tab:hover { color: #ddd; }"
+        )
+        layout.addWidget(self.inspector_tabs, 1)
+
+        repair_page_layout = self._add_inspector_tab("repair", "Repair")
 
         self.repair_header, self.repair_content, repair_layout = self._collapsible(
             "Auto Repair"
@@ -451,28 +533,14 @@ class MainWindow(QMainWindow):
         ):
             spin.valueChanged.connect(self._on_repair_setting_changed)
         self._load_repair_settings()
-        layout.addWidget(self.repair_header)
-        layout.addWidget(self.repair_content)
+        repair_page_layout.addWidget(self.repair_header)
+        repair_page_layout.addWidget(self.repair_content)
+        repair_page_layout.addStretch(1)
 
+        select_page_layout = self._add_inspector_tab("select", "Select")
         sel_group = QGroupBox("Selection")
         sel_layout = QVBoxLayout(sel_group)
         sel_layout.setSpacing(6)
-        mode_row = QHBoxLayout()
-        mode_row.setSpacing(6)
-        self.tool_buttons: dict[str, QPushButton] = {}
-        for key in ("brush", "rect", "hole", "part"):
-            btn = QPushButton()
-            btn.setCheckable(True)
-            btn.setIcon(self._tool_icon(key))
-            btn.setIconSize(QSize(22, 22))
-            btn.setMinimumHeight(34)
-            btn.setToolTip(TOOL_TIPS[key])
-            btn.clicked.connect(
-                lambda checked=False, k=key: self._on_tool_btn_clicked(k, checked)
-            )
-            mode_row.addWidget(btn, 1)
-            self.tool_buttons[key] = btn
-        sel_layout.addLayout(mode_row)
         self.tool_hint = QLabel(TOOL_HINTS["orbit"])
         self.tool_hint.setWordWrap(True)
         self.tool_hint.setMinimumHeight(32)
@@ -532,7 +600,7 @@ class MainWindow(QMainWindow):
         sel_hint.setWordWrap(True)
         sel_hint.setStyleSheet("color: #888; font-size: 11px;")
         sel_layout.addWidget(sel_hint)
-        layout.addWidget(sel_group)
+        select_page_layout.addWidget(sel_group)
 
         self.sel_actions_group = QGroupBox("Selected faces")
         sel_actions_layout = QVBoxLayout(self.sel_actions_group)
@@ -696,8 +764,10 @@ class MainWindow(QMainWindow):
         self.sel_action_combo.currentIndexChanged.connect(
             self._on_sel_action_changed
         )
-        layout.addWidget(self.sel_actions_group)
+        select_page_layout.addWidget(self.sel_actions_group)
+        select_page_layout.addStretch(1)
 
+        model_page_layout = self._add_inspector_tab("model", "Model")
         model_group = QGroupBox("Whole model")
         model_layout = QVBoxLayout(model_group)
         model_layout.setSpacing(6)
@@ -1007,20 +1077,39 @@ class MainWindow(QMainWindow):
         self.model_action_combo.currentIndexChanged.connect(
             self._on_model_action_changed
         )
-        layout.addWidget(model_group)
+        model_page_layout.addWidget(model_group)
+        model_page_layout.addStretch(1)
 
         self.save_btn = QPushButton("Save STL…")
-        self.save_btn.setMinimumHeight(38)
+        self.save_btn.setToolTip("Export the current model as STL (Ctrl+S)")
         self.save_btn.setStyleSheet(
             "QPushButton { background: #1565c0; color: white; font-weight: 700;"
-            " border-radius: 6px; }"
+            " padding: 4px 10px; border-radius: 4px; }"
             "QPushButton:hover { background: #1976d2; }"
             "QPushButton:pressed { background: #0d47a1; }"
-            "QPushButton:disabled { background: #9e9e9e; }"
+            "QPushButton:disabled { background: #616161; color: #aaaaaa; }"
         )
         self.save_btn.clicked.connect(self.do_save)
-        layout.addWidget(self.save_btn)
 
+        history_page_layout = self._add_inspector_tab("history", "History")
+        self.history_list = QListWidget()
+        self.history_list.setStyleSheet(
+            "QListWidget { background: #232323; border: 1px solid #3c3c3c;"
+            " border-radius: 4px; padding: 4px; }"
+            "QListWidget::item { padding: 5px 6px; }"
+            "QListWidget::item:selected { background: #2c4a6b; }"
+        )
+        self.history_list.itemClicked.connect(self._on_history_item_clicked)
+        history_page_layout.addWidget(self.history_list, 1)
+        history_note = QLabel(
+            "Click a state to restore it. Current, preview and exported "
+            "states are marked."
+        )
+        history_note.setWordWrap(True)
+        history_note.setStyleSheet("color: #888; font-size: 11px;")
+        history_page_layout.addWidget(history_note)
+
+        log_page_layout = self._add_inspector_tab("log", "Log")
         self.log_header, self.log_content, log_layout = self._collapsible(
             "Log", expanded=False
         )
@@ -1028,8 +1117,8 @@ class MainWindow(QMainWindow):
         self.report.setReadOnly(True)
         self.report.setMinimumHeight(140)
         log_layout.addWidget(self.report)
-        layout.addWidget(self.log_header)
-        layout.addWidget(self.log_content, 1)
+        log_page_layout.addWidget(self.log_header)
+        log_page_layout.addWidget(self.log_content, 1)
 
         ai_panel = QFrame()
         ai_panel.setObjectName("aipanel")
@@ -1196,19 +1285,34 @@ class MainWindow(QMainWindow):
         self.ai_header.toggled.connect(lambda _: self._update_ai_ui())
         self._update_ai_ui()
 
-        left_col = QWidget()
-        left_col.setFixedWidth(400)
-        left_layout = QVBoxLayout(left_col)
-        left_layout.setContentsMargins(0, 0, 0, 0)
-        left_layout.setSpacing(0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(panel)
-        scroll.setFrameShape(QFrame.NoFrame)
-        left_layout.addWidget(scroll, 1)
-        root.addWidget(left_col)
+        tool_strip = QFrame()
+        tool_strip.setObjectName("toolstrip")
+        tool_strip.setFixedWidth(52)
+        tool_strip.setStyleSheet(
+            "#toolstrip { background: #262626; border-right: 1px solid #3c3c3c; }"
+        )
+        strip_layout = QVBoxLayout(tool_strip)
+        strip_layout.setContentsMargins(6, 8, 6, 8)
+        strip_layout.setSpacing(6)
+        self.tool_buttons: dict[str, QPushButton] = {}
+        for key in ("brush", "rect", "hole", "part"):
+            btn = QPushButton()
+            btn.setCheckable(True)
+            btn.setIcon(self._tool_icon(key))
+            btn.setIconSize(QSize(22, 22))
+            btn.setFixedSize(40, 40)
+            btn.setToolTip(TOOL_TIPS[key])
+            btn.setAccessibleName(TOOL_TIPS[key].split(":")[0])
+            btn.clicked.connect(
+                lambda checked=False, k=key: self._on_tool_btn_clicked(k, checked)
+            )
+            strip_layout.addWidget(btn)
+            self.tool_buttons[key] = btn
+        strip_layout.addStretch(1)
+        root.addWidget(tool_strip)
 
         view_area = QWidget()
+        view_area.setMinimumWidth(480)
         view_layout = QVBoxLayout(view_area)
         view_layout.setContentsMargins(0, 0, 0, 0)
         view_layout.setSpacing(0)
@@ -1243,15 +1347,83 @@ class MainWindow(QMainWindow):
         self.reset_btn.clicked.connect(self.reset)
         bar.addWidget(self.reset_btn)
         bar.addStretch(1)
+        bar.addWidget(self.open_btn)
+        bar.addWidget(self.save_btn)
+        self.view_extra = QWidget()
+        extra_row = QHBoxLayout(self.view_extra)
+        extra_row.setContentsMargins(0, 0, 0, 0)
+        extra_row.setSpacing(6)
         self.edges_check = QCheckBox("Show edges")
-        self.edges_check.toggled.connect(lambda _: self.render_mesh(False))
-        bar.addWidget(self.edges_check)
+        self.edges_check.toggled.connect(lambda _: self.render_mesh(False, clear_selection=False))
+        extra_row.addWidget(self.edges_check)
         self.report_btn = QPushButton("▸ Model report")
         self.report_btn.setCheckable(True)
         self.report_btn.setToolTip("Show or hide the model report")
         self.report_btn.toggled.connect(self._on_report_toggled)
-        bar.addWidget(self.report_btn)
+        extra_row.addWidget(self.report_btn)
+        bar.addWidget(self.view_extra)
+        self.more_btn = QPushButton("More ▾")
+        self.more_btn.setToolTip("View commands")
+        self.more_menu = QMenu(self)
+        self.edges_action = QAction("Show edges", self)
+        self.edges_action.setCheckable(True)
+        self.edges_action.toggled.connect(self.edges_check.setChecked)
+        self.edges_check.toggled.connect(self.edges_action.setChecked)
+        self.report_action = QAction("Model report", self)
+        self.report_action.setCheckable(True)
+        self.report_action.toggled.connect(self.report_btn.setChecked)
+        self.report_btn.toggled.connect(self.report_action.setChecked)
+        self.more_menu.addAction(self.edges_action)
+        self.more_menu.addAction(self.report_action)
+        self.more_btn.setMenu(self.more_menu)
+        self.more_btn.setVisible(False)
+        bar.addWidget(self.more_btn)
+        self.view_toggle_btn = QPushButton("Show parameters")
+        self.view_toggle_btn.setToolTip("Switch between the model and the inspector")
+        self.view_toggle_btn.clicked.connect(self._toggle_narrow_pane)
+        self.view_toggle_btn.setVisible(False)
+        bar.addWidget(self.view_toggle_btn)
+        self.inspector_btn = QPushButton("▾ Inspector")
+        self.inspector_btn.setCheckable(True)
+        self.inspector_btn.setChecked(True)
+        self.inspector_btn.setToolTip("Show or hide the inspector")
+        bar.addWidget(self.inspector_btn)
         view_layout.addWidget(topbar)
+
+        self.compare_bar = QFrame()
+        self.compare_bar.setObjectName("comparebar")
+        self.compare_bar.setStyleSheet(
+            "#comparebar { background: #1f2a36; border-bottom: 1px solid #3c3c3c; }"
+        )
+        compare_layout = QHBoxLayout(self.compare_bar)
+        compare_layout.setContentsMargins(10, 6, 10, 6)
+        compare_layout.setSpacing(6)
+        self.preview_label = QLabel("")
+        self.preview_label.setTextFormat(Qt.RichText)
+        self.preview_label.setStyleSheet("color: #d7e0e8;")
+        compare_layout.addWidget(self.preview_label, 1)
+        self.preview_before_btn = QPushButton("Before")
+        self.preview_before_btn.setCheckable(True)
+        self.preview_after_btn = QPushButton("After")
+        self.preview_after_btn.setCheckable(True)
+        self.preview_after_btn.setChecked(True)
+        self._preview_group = QButtonGroup(self)
+        self._preview_group.setExclusive(True)
+        self._preview_group.addButton(self.preview_before_btn)
+        self._preview_group.addButton(self.preview_after_btn)
+        self.preview_before_btn.toggled.connect(self._on_preview_view_changed)
+        compare_layout.addWidget(self.preview_before_btn)
+        compare_layout.addWidget(self.preview_after_btn)
+        self.apply_preview_btn = QPushButton("Apply")
+        self.apply_preview_btn.setToolTip("Keep this result (Ctrl+Enter)")
+        self.apply_preview_btn.clicked.connect(self._accept_preview)
+        compare_layout.addWidget(self.apply_preview_btn)
+        self.cancel_preview_btn = QPushButton("Cancel")
+        self.cancel_preview_btn.setToolTip("Discard this preview (Esc)")
+        self.cancel_preview_btn.clicked.connect(self._cancel_preview)
+        compare_layout.addWidget(self.cancel_preview_btn)
+        self.compare_bar.setVisible(False)
+        view_layout.addWidget(self.compare_bar)
 
         self.report_panel = QFrame()
         self.report_panel.setObjectName("reportpanel")
@@ -1268,6 +1440,10 @@ class MainWindow(QMainWindow):
             "padding: 4px; background: transparent; color: #1f2933;"
         )
         report_layout.addWidget(self.status_label)
+        self.retry_diag_btn = QPushButton("Retry analysis")
+        self.retry_diag_btn.setVisible(False)
+        self.retry_diag_btn.clicked.connect(self._start_diagnose)
+        report_layout.addWidget(self.retry_diag_btn)
         self.report_panel.setVisible(False)
 
         self.plotter = QtInteractor(view_area)
@@ -1299,13 +1475,178 @@ class MainWindow(QMainWindow):
         self.busy_bar.setTextVisible(False)
         self.busy_bar.setFixedHeight(6)
         self.busy_bar.setFixedWidth(240)
+        self.cancel_task_btn = QPushButton("Cancel")
+        self.cancel_task_btn.setToolTip("Stop the running operation when it finishes")
+        self.cancel_task_btn.setVisible(False)
+        self.cancel_task_btn.clicked.connect(self._cancel_task)
         busy_layout.addWidget(self.busy_spin)
         busy_layout.addWidget(self.busy_label, 1)
         busy_layout.addWidget(self.busy_bar)
+        busy_layout.addWidget(self.cancel_task_btn)
         self.busy_frame.setVisible(False)
         view_layout.addWidget(self.busy_frame)
-        root.addWidget(view_area, 1)
+
+        self.inspector_scroll = QScrollArea()
+        self.inspector_scroll.setWidgetResizable(True)
+        self.inspector_scroll.setWidget(panel)
+        self.inspector_scroll.setFrameShape(QFrame.NoFrame)
+        self.inspector_scroll.setMinimumWidth(settings_store.INSPECTOR_MIN_WIDTH)
+        self.inspector_scroll.setMaximumWidth(settings_store.INSPECTOR_MAX_WIDTH)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(view_area)
+        self.splitter.addWidget(self.inspector_scroll)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.setSizes([1100, 360])
+        root.addWidget(self.splitter, 1)
         self.setCentralWidget(central)
+        self._build_status_bar()
+
+        self.inspector_btn.toggled.connect(self._on_inspector_toggled)
+        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        self._restore_window_state(settings)
+        visible = settings.value("window/inspector_visible", True, type=bool)
+        width = settings_store.inspector_width(settings)
+        self.splitter.setSizes([max(600, 1440 - width), width])
+        self.inspector_btn.setChecked(bool(visible))
+        self._on_inspector_toggled(bool(visible))
+        self._responsive_ready = True
+        self._apply_responsive_layout()
+        self._update_document_ui()
+
+    def _restore_window_state(self, settings):
+        geo = settings.value("window/geometry")
+        if geo is None:
+            return
+        if not self.restoreGeometry(geo):
+            return
+        frame = self.frameGeometry()
+        screens = QApplication.screens() or []
+        if any(s.availableGeometry().intersects(frame) for s in screens):
+            return
+        primary = QApplication.primaryScreen()
+        if primary is not None:
+            area = primary.availableGeometry()
+            self.move(area.center() - frame.center())
+
+    def _build_status_bar(self):
+        self.status_bar = QStatusBar()
+        self.status_bar.setSizeGripEnabled(True)
+        self.sb_mode = QLabel("")
+        self.sb_info = QLabel("")
+        self.sb_state = QLabel("")
+        self.sb_cancel_btn = QPushButton("Stop")
+        self.sb_cancel_btn.setToolTip("Stop the running operation")
+        self.sb_cancel_btn.clicked.connect(self._cancel_task)
+        self.sb_cancel_btn.setVisible(False)
+        self.status_bar.addWidget(self.sb_mode, 1)
+        self.status_bar.addPermanentWidget(self.sb_cancel_btn)
+        self.status_bar.addPermanentWidget(self.sb_info)
+        self.status_bar.addPermanentWidget(self.sb_state)
+        self.setStatusBar(self.status_bar)
+
+    def _update_status_bar(self):
+        if not hasattr(self, "status_bar"):
+            return
+        busy = self._busy
+        analyzing = self._analyzing
+        if busy:
+            label = self._op_label or self.doc.op_label or "Working"
+            if self.doc.op_cancelled:
+                self.sb_mode.setText(f"Stopping: {label}…")
+            else:
+                self.sb_mode.setText(f"Working: {label}…")
+        elif analyzing:
+            self.sb_mode.setText("Analyzing model…")
+        else:
+            self.sb_mode.setText(TOOL_STATUS.get(self.tool, self.tool))
+        if self.mesh is None:
+            self.sb_info.setText("No model · mm")
+        else:
+            self.sb_info.setText(
+                f"{len(self.mesh.faces):,} triangles · mm".replace(",", " ")
+            )
+        if self.mesh is None:
+            state = ""
+        elif self._diag is None:
+            state = "Analysis unavailable" if not analyzing else "Checking…"
+        elif self._diag.print_ready:
+            state = "Watertight"
+        else:
+            state = "Needs attention"
+        self.sb_state.setText(state)
+        self.sb_cancel_btn.setVisible(busy)
+        self.sb_cancel_btn.setEnabled(busy and not self.doc.op_cancelled)
+        self.sb_cancel_btn.setText("Stopping…" if self.doc.op_cancelled else "Stop")
+
+    def _apply_responsive_layout(self):
+        if not self._responsive_ready:
+            return
+        width = self.width()
+        if width < REPLACE_WIDTH:
+            mode = "replace"
+        elif width < NARROW_WIDTH:
+            mode = "compact"
+        else:
+            mode = "wide"
+        if mode == self._layout_mode:
+            return
+        self._layout_mode = mode
+        compact = mode != "wide"
+        self.view_extra.setVisible(not compact)
+        self.more_btn.setVisible(compact)
+        self.view_toggle_btn.setVisible(mode == "replace")
+        if mode == "replace":
+            self._narrow_params = self.inspector_btn.isChecked()
+            self._apply_narrow_pane()
+        else:
+            self.view_area.setVisible(True)
+            self.inspector_scroll.setVisible(self.inspector_btn.isChecked())
+
+    def _apply_narrow_pane(self):
+        self.view_area.setVisible(not self._narrow_params)
+        self.inspector_scroll.setVisible(self._narrow_params)
+        self.view_toggle_btn.setText(
+            "Show model" if self._narrow_params else "Show parameters"
+        )
+
+    def _toggle_narrow_pane(self):
+        self._narrow_params = not self._narrow_params
+        self._apply_narrow_pane()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply_responsive_layout()
+
+    def _add_inspector_tab(self, key: str, title: str):
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 8, 0, 0)
+        page_layout.setSpacing(8)
+        self.inspector_tabs.addTab(page, title)
+        return page_layout
+
+    def _on_inspector_toggled(self, checked: bool):
+        if self._layout_mode == "replace":
+            self._narrow_params = checked
+            self._apply_narrow_pane()
+        else:
+            self.inspector_scroll.setVisible(checked)
+        self.inspector_btn.setText(("▾ " if checked else "▸ ") + "Inspector")
+        if checked and self._layout_mode != "replace":
+            total = self.splitter.width()
+            width = self.inspector_scroll.width()
+            if total > 700 and width >= 280:
+                self.splitter.setSizes([max(400, total - width), width])
+
+    def _save_window_state(self):
+        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        settings.setValue("window/geometry", self.saveGeometry())
+        settings.setValue("window/inspector_visible", self.inspector_btn.isChecked())
+        settings.setValue("window/inspector_width", self.inspector_scroll.width())
+        settings.setValue(settings_store.SCHEMA_KEY, settings_store.SETTINGS_VERSION)
+        settings.sync()
 
     def _collapsible(self, title: str, expanded: bool = True):
         header = QPushButton()
@@ -1328,7 +1669,13 @@ class MainWindow(QMainWindow):
         def apply(checked: bool):
             content.setVisible(checked)
             header.setText(("▾ " if checked else "▸ ") + title)
+            settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+            key = "ui/sections/" + title.strip().lower().replace(" ", "_")
+            settings.setValue(key, bool(checked))
 
+        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        key = "ui/sections/" + title.strip().lower().replace(" ", "_")
+        expanded = settings.value(key, expanded, type=bool)
         header.toggled.connect(apply)
         apply(expanded)
         return header, content, body
@@ -1497,6 +1844,10 @@ class MainWindow(QMainWindow):
             shortcut(QKeySequence.StandardKey.Undo, self.undo),
             shortcut(QKeySequence.StandardKey.Redo, self.redo),
             shortcut("Ctrl+Shift+Z", self.redo),
+            shortcut(QKeySequence.StandardKey.Save, self.do_save),
+            shortcut(QKeySequence.StandardKey.Open, self.open_dialog),
+            shortcut("Ctrl+Return", self._accept_preview),
+            shortcut("Ctrl+Enter", self._accept_preview),
             shortcut(QKeySequence(Qt.Key.Key_Escape), self._escape),
             shortcut("B", lambda: self.set_tool("brush")),
             shortcut("R", lambda: self.set_tool("rect")),
@@ -1546,20 +1897,13 @@ class MainWindow(QMainWindow):
 
     def _load_repair_settings(self):
         settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
-        values = {}
-        for key, default in REPAIR_DEFAULTS.items():
-            if isinstance(default, bool):
-                values[key] = settings.value(f"repair/{key}", default, type=bool)
-            elif isinstance(default, int):
-                values[key] = settings.value(f"repair/{key}", default, type=int)
-            else:
-                values[key] = settings.value(f"repair/{key}", default, type=float)
-        self._apply_repair_settings(values)
+        self._apply_repair_settings(
+            settings_store.repair_values(settings, REPAIR_DEFAULTS)
+        )
 
     def _save_repair_settings(self):
         settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
-        for key, value in self._repair_settings().items():
-            settings.setValue(f"repair/{key}", value)
+        settings_store.save_repair_values(settings, self._repair_settings())
         settings.sync()
 
     def _on_repair_setting_changed(self, *_):
@@ -1572,7 +1916,7 @@ class MainWindow(QMainWindow):
         self.log("Auto Repair settings reset to defaults")
 
     def _update_repair_controls(self):
-        free = self._idle
+        free = self._idle and self.doc.preview is None
         self.fragment_spin.setEnabled(free and self.fragments_check.isChecked())
         self.hole_size_spin.setEnabled(free and self.fill_check.isChecked())
         self.smooth_steps_spin.setEnabled(free and self.smooth_check.isChecked())
@@ -1735,21 +2079,24 @@ class MainWindow(QMainWindow):
     def _update_ai_ui(self):
         enabled = self.ai_enabled_check.isChecked()
         busy = self._ai_busy
+        preview = self.doc.preview is not None
+        active = enabled and not busy and not preview
         show_suggest = (
             enabled
             and not busy
+            and not preview
             and self._ai_suggestion is not None
             and self.mesh is not None
         )
         show_conn = enabled and self.ai_conn_toggle.isChecked()
-        state = (enabled, busy, show_suggest, show_conn)
+        state = (enabled, busy, show_suggest, show_conn, preview)
         self.ai_body.setVisible(enabled)
         for btn in self.ai_quick_btns:
-            btn.setEnabled(enabled and not busy)
-        self.ai_send_btn.setEnabled(enabled and not busy)
-        self.ai_input.setEnabled(enabled and not busy)
-        self.ai_clear_btn.setEnabled(enabled and not busy)
-        self.ai_test_btn.setEnabled(enabled and not busy)
+            btn.setEnabled(active)
+        self.ai_send_btn.setEnabled(active)
+        self.ai_input.setEnabled(active)
+        self.ai_clear_btn.setEnabled(active)
+        self.ai_test_btn.setEnabled(active)
         for edit in (self.ai_url_edit, self.ai_model_edit, self.ai_key_edit):
             edit.setEnabled(enabled)
         working = self._ai_agent is not None and not self._ai_workers
@@ -1873,6 +2220,7 @@ class MainWindow(QMainWindow):
             and self.ai_enabled_check.isChecked()
             and self.mesh is not None
             and not self._ai_busy
+            and self.doc.preview is None
         )
 
     def _reset_ai_chat(self):
@@ -2184,6 +2532,15 @@ class MainWindow(QMainWindow):
             "wall_all_dir": self.wall_all_dir_combo.currentData(),
         }
         label = action.label
+        token = self.doc.begin_op("AI: " + label, allow_preview=True)
+        if token is None:
+            summary = f"{label}: skipped, another operation is running"
+            self.log("AI result: " + summary)
+            agent["results"].append(summary)
+            agent["index"] += 1
+            self._update_buttons()
+            self._ai_run_next_action()
+            return
         self._op_label = "AI: " + label
         agent["before_state"] = self._ai_mesh_state()
         self.log("AI action: " + label)
@@ -2192,8 +2549,12 @@ class MainWindow(QMainWindow):
             return self._ai_run_action_core(action, mesh, opts)
 
         worker = Worker(work, self)
-        worker.done.connect(lambda result: self._ai_action_done(action, result, None))
-        worker.failed.connect(lambda msg: self._ai_action_done(action, None, msg))
+        worker.done.connect(
+            lambda result: self._ai_action_done(token, worker, action, result, None)
+        )
+        worker.failed.connect(
+            lambda msg: self._ai_action_done(token, worker, action, None, msg)
+        )
         self._worker = worker
         self._update_busy_ui()
         self._update_buttons()
@@ -2273,12 +2634,23 @@ class MainWindow(QMainWindow):
     ):
         return actions.run_action_core(action, mesh, opts)
 
-    def _ai_action_done(self, action, result, error):
-        worker, self._worker = self._worker, None
+    def _ai_action_done(self, token, worker, action, result, error):
+        if self._worker is worker:
+            self._worker = None
         self._op_label = ""
-        if worker is not None:
-            worker.wait(2000)
+        status = self.doc.finish_op(token)
+        worker.wait(2000)
         agent = self._ai_agent
+        if status != "accepted":
+            if agent is not None:
+                if status == "cancelled":
+                    self.log("Cancelled — late AI result discarded")
+                    self._ai_append("AI note", "Stopped by user")
+                self._ai_agent = None
+            self._update_busy_ui()
+            self._update_buttons()
+            self._update_ai_ui()
+            return
         if error is not None:
             summary = f"{action.label}: failed — {error}"
             self.log("AI action failed: " + error)
@@ -2311,11 +2683,8 @@ class MainWindow(QMainWindow):
                 else:
                     if delta and delta != "no metric change":
                         summary = f"{summary} ({delta})"
-                    self.push_undo(action.label)
-                    self.set_mesh(mesh)
-                    self._diag = diag
-                    self.update_status()
-                    self._update_buttons()
+                    self._pending_label = action.label
+                    self._stage_result(mesh, summary)
                     if agent is not None:
                         agent["progress"] = True
                     if action.action == "auto_repair" and closed is not None:
@@ -2335,7 +2704,13 @@ class MainWindow(QMainWindow):
 
     def _apply_ai_suggestion(self):
         suggestion = self._ai_suggestion
-        if suggestion is None or self.mesh is None or self._busy or self._ai_busy:
+        if (
+            suggestion is None
+            or self.mesh is None
+            or self._busy
+            or self._ai_busy
+            or self.doc.preview is not None
+        ):
             return
         self._set_ai_suggestion(None)
         self.log("AI suggestion: " + suggestion.label)
@@ -2517,7 +2892,12 @@ class MainWindow(QMainWindow):
     def _update_busy_ui(self):
         active = self._busy or self._analyzing
         if active:
-            text = self._op_label if self._busy and self._op_label else "Analyzing model"
+            if self._busy:
+                text = self._op_label or self.doc.op_label or "Working"
+                if self.doc.op_cancelled:
+                    text = "Stopping"
+            else:
+                text = "Analyzing model"
             self.busy_label.setText(text + "…")
             if not self._spin_timer.isActive():
                 self._spin_timer.start()
@@ -2525,82 +2905,224 @@ class MainWindow(QMainWindow):
         else:
             self._spin_timer.stop()
             self.busy_frame.setVisible(False)
+        cancel_btn = getattr(self, "cancel_task_btn", None)
+        if cancel_btn is not None:
+            cancel_btn.setVisible(self._busy)
+            cancel_btn.setEnabled(self._busy and not self.doc.op_cancelled)
+        self._update_status_bar()
+
+    def _cancel_task(self):
+        if not self._busy:
+            return
+        self.doc.request_cancel()
+        self.log("Stopping current operation…")
+        self._update_busy_ui()
 
     def _update_buttons(self):
         has_mesh = self.mesh is not None
         idle = has_mesh and self._idle
+        preview = self.doc.preview is not None
+        editable = idle and not preview
         for btn in (
             self.repair_btn,
             self.model_apply_btn,
             self.save_btn,
             self.reset_btn,
         ):
-            btn.setEnabled(idle)
+            btn.setEnabled(editable)
         self.report_btn.setEnabled(has_mesh)
         for btn in self.tool_buttons.values():
-            btn.setEnabled(idle)
-        self.model_action_combo.setEnabled(idle)
-        has_sel = idle and self.selected is not None and bool(self.selected.any())
+            btn.setEnabled(editable)
+        self.model_action_combo.setEnabled(editable)
+        has_sel = editable and self.selected is not None and bool(self.selected.any())
         for btn in (
             self.sel_apply_btn,
             self.clear_sel_btn,
             self.invert_sel_btn,
         ):
             btn.setEnabled(has_sel)
-        self.undo_btn.setEnabled(idle and bool(self.undo_stack))
-        self.redo_btn.setEnabled(idle and bool(self.redo_stack))
-        undo_label = self.undo_stack[-1][1] if self.undo_stack else ""
-        redo_label = self.redo_stack[-1][1] if self.redo_stack else ""
+        self.undo_btn.setEnabled(idle and self.doc.can_undo)
+        self.redo_btn.setEnabled(idle and self.doc.can_redo)
+        undo_label = self.doc.undo_stack[-1].label if self.doc.can_undo else ""
+        redo_label = self.doc.redo_stack[-1].label if self.doc.can_redo else ""
         self.undo_btn.setToolTip(
             f"Back: {undo_label} (Ctrl+Z)" if undo_label else "Back (Ctrl+Z)"
         )
         self.redo_btn.setToolTip(
             f"Forward: {redo_label} (Ctrl+Y)" if redo_label else "Forward (Ctrl+Y)"
         )
-        self.history_label.setText(undo_label or "Original model")
-        self.undo_sel_btn.setEnabled(idle and bool(self._sel_history))
+        self.history_label.setText(self.doc.state_label or "Original model")
+        self.undo_sel_btn.setEnabled(editable and bool(self._sel_history))
         self.sel_actions_body.setVisible(has_sel)
         self.sel_actions_hint.setVisible(not has_sel)
         self.sel_action_combo.setEnabled(has_sel)
-        self.decimate_spin.setEnabled(idle)
-        self.smooth_combo.setEnabled(idle)
-        self.sel_smooth_combo.setEnabled(idle)
-        self.trim_spin.setEnabled(idle)
-        self.fill_all_max_spin.setEnabled(idle)
-        self.fill_all_trim_spin.setEnabled(idle)
-        self.fill_all_fair_check.setEnabled(idle)
-        self.fill_all_smooth_check.setEnabled(idle)
-        self.close_all_end_spin.setEnabled(idle)
-        self.close_all_smooth_check.setEnabled(idle)
-        self.wall_all_spin.setEnabled(idle)
-        self.wall_all_dir_combo.setEnabled(idle)
-        self.close_end_spin.setEnabled(idle)
-        self.wall_spin.setEnabled(idle)
-        self.wall_dir_combo.setEnabled(idle)
-        self.smooth_edge_check.setEnabled(idle)
-        self.front_only_check.setEnabled(idle)
+        self.decimate_spin.setEnabled(editable)
+        self.smooth_combo.setEnabled(editable)
+        self.sel_smooth_combo.setEnabled(editable)
+        self.trim_spin.setEnabled(editable)
+        self.fill_all_max_spin.setEnabled(editable)
+        self.fill_all_trim_spin.setEnabled(editable)
+        self.fill_all_fair_check.setEnabled(editable)
+        self.fill_all_smooth_check.setEnabled(editable)
+        self.close_all_end_spin.setEnabled(editable)
+        self.close_all_smooth_check.setEnabled(editable)
+        self.wall_all_spin.setEnabled(editable)
+        self.wall_all_dir_combo.setEnabled(editable)
+        self.close_end_spin.setEnabled(editable)
+        self.wall_spin.setEnabled(editable)
+        self.wall_dir_combo.setEnabled(editable)
+        self.smooth_edge_check.setEnabled(editable)
+        self.front_only_check.setEnabled(editable)
+        for name in (
+            "preview_before_btn",
+            "preview_after_btn",
+            "apply_preview_btn",
+            "cancel_preview_btn",
+        ):
+            btn = getattr(self, name, None)
+            if btn is not None:
+                btn.setEnabled(preview and not self._busy)
         self._update_repair_controls()
+        self._update_compare_ui()
+        self._update_document_ui()
         self._update_ai_ui()
 
-    def _run_bg(self, fn, on_done, label: str):
-        if self._busy:
+    def _update_compare_ui(self):
+        bar = getattr(self, "compare_bar", None)
+        if bar is None:
             return
+        preview = self.doc.preview
+        bar.setVisible(preview is not None)
+        if preview is None:
+            return
+        before = preview.base
+        after = preview.mesh
+        text = (
+            f"<b>{escape(preview.label)}</b> — preview · "
+            f"before: {len(before.faces):,} tris → after: {len(after.faces):,} tris"
+        ).replace(",", " ")
+        if self._preview_show_before:
+            text += " · showing <b>Before</b>"
+        else:
+            text += " · showing <b>After</b>"
+        if preview.summary:
+            text += " · " + escape(preview.summary)
+        self.preview_label.setText(text)
+
+    def _update_document_ui(self):
+        name = self.doc.file_name
+        dirty = self.doc.dirty and self.doc.preview is None
+        title = "meshfix — mesh repair"
+        if name:
+            title = f"meshfix — {name}{' •' if dirty else ''}"
+        if self.windowTitle() != title:
+            self.setWindowTitle(title)
+        if name:
+            suffix = " <span style='color:#ffb74d'>• modified</span>" if dirty else ""
+            self.file_label.setText(f"<b>{escape(name)}</b>{suffix}")
+        else:
+            self.file_label.setText(
+                "No model loaded — drop an STL / OBJ / PLY file here"
+            )
+        self._update_history_list()
+        self._update_status_bar()
+
+    def _update_history_list(self):
+        widget = getattr(self, "history_list", None)
+        if widget is None:
+            return
+        items = self.doc.history_items()
+        sig = tuple(
+            (
+                item["version"],
+                item["label"],
+                bool(item.get("current")),
+                bool(item.get("preview")),
+                bool(item.get("exported")),
+            )
+            for item in items
+        )
+        if sig == self._history_sig:
+            return
+        self._history_sig = sig
+        widget.blockSignals(True)
+        widget.clear()
+        for item in reversed(items):
+            label = item["label"] or "Original model"
+            marks = []
+            if item.get("current"):
+                marks.append("current")
+            if item.get("preview"):
+                marks.append("preview")
+            if item.get("exported"):
+                marks.append("exported")
+            suffix = f"  · {', '.join(marks)}" if marks else ""
+            entry = QListWidgetItem(f"v{item['version']}  {label}{suffix}")
+            entry.setData(Qt.ItemDataRole.UserRole, item["version"])
+            if item.get("current"):
+                font = entry.font()
+                font.setBold(True)
+                entry.setFont(font)
+            if item.get("preview"):
+                entry.setForeground(QColor("#ffb74d"))
+            elif item.get("exported"):
+                entry.setForeground(QColor("#81c784"))
+            widget.addItem(entry)
+        widget.blockSignals(False)
+
+    def _on_history_item_clicked(self, item):
+        if self._busy or self.doc.preview is not None:
+            return
+        version = item.data(Qt.ItemDataRole.UserRole)
+        if version is None or int(version) == self.doc.version:
+            return
+        target = next(
+            (i for i in self.doc.history_items() if i["version"] == int(version)),
+            None,
+        )
+        if target is None:
+            return
+        label = target["label"] or "Original"
+        self.doc.apply_change(target["mesh"].copy(), label)
+        self._pending_label = None
+        self._refresh_after_change()
+        self.log(f"Restored state: {label}")
+
+    def _run_bg(self, fn, on_done, label: str, allow_preview: bool = False):
+        token = self.doc.begin_op(label, allow_preview=allow_preview)
+        if token is None:
+            self._pending_label = None
+            return None
         self._op_label = label
         self.log(label + "…")
         worker = Worker(fn, self)
-        worker.done.connect(lambda result: self._finish_bg(result, on_done, None))
-        worker.failed.connect(lambda msg: self._finish_bg(None, None, msg))
+        worker.done.connect(
+            lambda result: self._finish_bg(token, worker, result, on_done, None)
+        )
+        worker.failed.connect(
+            lambda msg: self._finish_bg(token, worker, None, None, msg)
+        )
         self._worker = worker
         self._update_busy_ui()
         self._update_buttons()
         worker.start()
+        return token
 
-    def _finish_bg(self, result, on_done, error):
-        worker, self._worker = self._worker, None
+    def _finish_bg(self, token, worker, result, on_done, error):
+        if self._worker is worker:
+            self._worker = None
         self._op_label = ""
-        if worker is not None:
-            worker.wait(2000)
+        status = self.doc.finish_op(token)
+        worker.wait(2000)
+        if status != "accepted":
+            self._pending_label = None
+            if status == "cancelled":
+                self.log("Cancelled — late result discarded")
+            self._update_busy_ui()
+            self._update_buttons()
+            return
         if error is not None:
+            self._pending_label = None
             self.log(f"Error: {error}")
             QMessageBox.warning(self, "meshfix", f"Operation failed:\n{error}")
         elif on_done is not None:
@@ -2609,26 +3131,37 @@ class MainWindow(QMainWindow):
         self._update_buttons()
 
     def _start_diagnose(self):
-        self._diag_token += 1
-        token = self._diag_token
-        self._diag = None
         mesh = self.mesh
         if mesh is None:
+            self.doc.invalidate_diag()
+            self.update_status()
             return
+        token = self.doc.begin_diag()
+        self.update_status()
         worker = Worker(lambda: core.diagnose(mesh), self)
-        worker.done.connect(lambda result: self._finish_diagnose(token, worker, result))
-        worker.failed.connect(lambda msg: self._finish_diagnose(token, worker, None))
+        worker.done.connect(
+            lambda result: self._finish_diagnose(token, worker, result, None)
+        )
+        worker.failed.connect(
+            lambda msg: self._finish_diagnose(token, worker, None, msg)
+        )
         self._diag_workers.append((token, worker))
         self._update_busy_ui()
         self._update_buttons()
         worker.start()
 
-    def _finish_diagnose(self, token, worker, result):
+    def _finish_diagnose(self, token, worker, result, error=None):
         worker.wait(2000)
-        self._diag_workers = [(t, w) for t, w in self._diag_workers if w is not worker]
-        if token == self._diag_token and result is not None:
-            self._diag = result
-            self._update_plane_default()
+        self._diag_workers = [
+            (t, w) for t, w in self._diag_workers if w is not worker
+        ]
+        status = self.doc.finish_diag(token)
+        if status == "accepted":
+            if result is not None:
+                self._diag = result
+                self._update_plane_default()
+            elif error is not None:
+                self.log(f"Analysis failed: {error}")
         self.update_status()
         self._update_busy_ui()
         self._update_buttons()
@@ -2636,33 +3169,93 @@ class MainWindow(QMainWindow):
     def push_undo(self, label: str = ""):
         if self.mesh is None:
             return
-        self.undo_stack.append((self.mesh.copy(), label))
-        if len(self.undo_stack) > 10:
-            self.undo_stack.pop(0)
-        self.redo_stack.clear()
+        self._pending_label = label
 
-    def _refresh_after_change(self, reset_camera: bool = False):
+    def _discard_pending(self):
+        self._pending_label = None
+
+    def _refresh_after_change(
+        self, reset_camera: bool = False, clear_selection: bool = True
+    ):
         if self._ai_suggestion is not None:
             self._set_ai_suggestion(None)
-        self.render_mesh(reset_camera)
-        self._diag = None
+        self.render_mesh(reset_camera, clear_selection=clear_selection)
         self.update_status()
         self._update_decimate_preview()
         self._update_buttons()
         self._start_diagnose()
 
     def set_mesh(self, mesh: core.Mesh, reset_camera: bool = False):
-        self.mesh = mesh
+        label = self._pending_label or "Edit"
+        self._pending_label = None
+        self.doc.apply_change(mesh, label)
+        self._preview_show_before = False
         self._refresh_after_change(reset_camera)
+
+    def _stage_result(self, mesh: core.Mesh, summary: str = ""):
+        replace = self.doc.preview is not None
+        label = self._pending_label or ""
+        self._pending_label = None
+        preview = self.doc.stage_preview(
+            mesh, label=label, summary=summary, replace=replace
+        )
+        if preview is None:
+            return
+        self._preview_show_before = False
+        before_btn = getattr(self, "preview_before_btn", None)
+        after_btn = getattr(self, "preview_after_btn", None)
+        if before_btn is not None and after_btn is not None:
+            before_btn.setChecked(False)
+            after_btn.setChecked(True)
+        self._refresh_after_change()
 
     def _apply_result(self, mesh: core.Mesh, message: str):
         self.log(message)
-        self.set_mesh(mesh)
+        self._stage_result(mesh, message)
 
-    def render_mesh(self, reset_camera: bool = False):
-        if self.mesh is None:
+    def _accept_preview(self):
+        if self._busy or self.doc.preview is None:
             return
-        m = self.mesh
+        preview = self.doc.apply_preview()
+        if preview is None:
+            return
+        self._preview_show_before = False
+        self.log(f"Applied: {preview.label}")
+        self._refresh_after_change()
+        self._update_buttons()
+
+    def _cancel_preview(self):
+        if self._busy or self.doc.preview is None:
+            return
+        preview = self.doc.cancel_preview()
+        if preview is None:
+            return
+        self._preview_show_before = False
+        self.log(f"Preview cancelled: {preview.label}")
+        self._refresh_after_change(clear_selection=False)
+        self._update_buttons()
+
+    def _on_preview_view_changed(self, *_):
+        if self.doc.preview is None:
+            return
+        self._preview_show_before = self.preview_before_btn.isChecked()
+        self.render_mesh(clear_selection=False)
+        self._update_compare_ui()
+
+    def render_mesh(
+        self,
+        reset_camera: bool = False,
+        clear_selection: bool = True,
+        mesh: core.Mesh | None = None,
+    ):
+        m = mesh
+        if m is None:
+            if self._preview_show_before and self.doc.preview is not None:
+                m = self.doc.preview.base
+            else:
+                m = self.mesh
+        if m is None:
+            return
         faces_pv = np.hstack(
             [np.full((len(m.faces), 1), 3, dtype=np.int64), m.faces.astype(np.int64)]
         ).ravel()
@@ -2685,25 +3278,40 @@ class MainWindow(QMainWindow):
         self._centers = None
         self._normals = None
         self._part_index = None
-        self.selected = np.zeros(len(m.faces), dtype=bool)
-        self._sel_history.clear()
         self._gesture_mode = "replace"
         self._gesture_before = None
         self._rect_start = None
         self._hide_rect()
-        self.sel_info.setText("Nothing selected")
-        self.sel_info.setStyleSheet("color: #aaaaaa;")
-        self.plotter.render()
+        if clear_selection:
+            self.selected = np.zeros(len(m.faces), dtype=bool)
+            self._sel_history.clear()
+            self.sel_info.setText("Nothing selected")
+            self.sel_info.setStyleSheet("color: #aaaaaa;")
+            self.plotter.render()
+        else:
+            self._update_selection()
 
     def update_status(self):
+        self._update_status_bar()
+        retry = getattr(self, "retry_diag_btn", None)
+        if retry is not None:
+            retry.setVisible(
+                self.mesh is not None and self._diag is None and not self._analyzing
+            )
         if self.mesh is None:
             self.status_label.setText("")
             return
         d = self._diag
         if d is None:
-            self.status_label.setText(
-                "<div style='color:#555'>Analyzing model…</div>"
-            )
+            if self._analyzing:
+                self.status_label.setText(
+                    "<div style='color:#555'>Analyzing model…</div>"
+                )
+            else:
+                self.status_label.setText(
+                    "<div style='color:#b26a00'>Analysis unavailable — "
+                    "use Retry in the Model report.</div>"
+                )
             return
 
         def mark(ok: bool) -> str:
@@ -2754,6 +3362,7 @@ class MainWindow(QMainWindow):
 </table>{reasons_html}"""
         self.status_label.setText(html.replace(",", " "))
         self._position_report_overlay()
+        self._update_status_bar()
 
     def _update_decimate_preview(self):
         if self.mesh is None:
@@ -2774,27 +3383,41 @@ class MainWindow(QMainWindow):
     def open_path(self, path: str):
         if self._busy:
             return
+        if not self._confirm_discard(
+            "Open another model",
+            "The current model has unsaved changes. Discard them and open another model?",
+        ):
+            return
 
         def work():
             return core.load_mesh(path)
 
         def done(mesh: core.Mesh):
-            self.original = mesh.copy()
-            self.undo_stack.clear()
-            self.redo_stack.clear()
-            self._file_name = Path(path).name
+            name = Path(path).name
+            self.doc.load(mesh, name, str(path))
+            self._pending_label = None
+            self._preview_show_before = False
             self._last_repair_summary = ""
             self._reset_ai_chat()
-            self.file_label.setText(f"<b>{Path(path).name}</b>")
             self.decimate_spin.setValue(min(300_000, max(1000, len(mesh.faces))))
-            self.set_mesh(mesh, reset_camera=True)
+            self._refresh_after_change(reset_camera=True)
             self.log(
-                f"Loaded: {Path(path).name} ({len(mesh.faces):,} triangles)".replace(
-                    ",", " "
-                )
+                f"Loaded: {name} ({len(mesh.faces):,} triangles)".replace(",", " ")
             )
 
         self._run_bg(work, done, "Loading file")
+
+    def _confirm_discard(self, title: str, question: str) -> bool:
+        if not self.doc.dirty and self.doc.preview is None:
+            return True
+        answer = QMessageBox.question(
+            self,
+            title,
+            question,
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        return answer == QMessageBox.Yes
 
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls()
@@ -2870,7 +3493,7 @@ class MainWindow(QMainWindow):
                 if answer == QMessageBox.Yes:
                     fixed = core.keep_largest_component(fixed)
                     self.log("  • Kept only the largest shell")
-            self.set_mesh(fixed)
+            self._stage_result(fixed, self._last_repair_summary)
             if fill_enabled and report.holes_left > 0:
                 skips = report.hole_skips or {}
                 if skips:
@@ -3005,7 +3628,11 @@ class MainWindow(QMainWindow):
     def do_poisson(self):
         if self.mesh is None or self._busy:
             return
-        self.push_undo("Poisson")
+        continuation = self.doc.preview is not None
+        if not continuation:
+            self.push_undo("Poisson")
+        else:
+            self._pending_label = "Poisson"
         mesh = self.mesh
 
         def work():
@@ -3022,7 +3649,12 @@ class MainWindow(QMainWindow):
             self.log("Poisson check: " + core.reconstruction_summary(assessment))
             self._apply_result(fixed, summary)
 
-        self._run_bg(work, done, "Reconstructing surface (Poisson)")
+        self._run_bg(
+            work,
+            done,
+            "Reconstructing surface (Poisson)",
+            allow_preview=continuation,
+        )
 
     def do_place(self):
         if self.mesh is None or self._busy:
@@ -3104,8 +3736,7 @@ class MainWindow(QMainWindow):
         def done(result):
             fixed, moved = result
             if moved == 0:
-                if self.undo_stack:
-                    self.undo_stack.pop()
+                self._discard_pending()
                 self.log("No spikes found")
                 self._update_buttons()
                 return
@@ -3129,8 +3760,7 @@ class MainWindow(QMainWindow):
         def done(result):
             fixed, shells, faces = result
             if shells == 0:
-                if self.undo_stack:
-                    self.undo_stack.pop()
+                self._discard_pending()
                 self.log("No loose parts found")
                 self._update_buttons()
                 return
@@ -3146,8 +3776,7 @@ class MainWindow(QMainWindow):
     def _apply_fill(self, result):
         mesh, count = result
         if count == 0:
-            if self.undo_stack:
-                self.undo_stack.pop()
+            self._discard_pending()
             self.log("No holes found")
             self._update_buttons()
             return
@@ -3189,8 +3818,7 @@ class MainWindow(QMainWindow):
     def _apply_close_end(self, result, length: float):
         mesh, count = result
         if count == 0:
-            if self.undo_stack:
-                self.undo_stack.pop()
+            self._discard_pending()
             self.log("No open boundary found")
             self._update_buttons()
             return
@@ -3342,33 +3970,34 @@ class MainWindow(QMainWindow):
         self._grow_shrink(False)
 
     def undo(self):
-        if self._busy or not self.undo_stack:
+        if self._busy or self.doc.preview is not None:
             return
-        mesh, label = self.undo_stack.pop()
-        self.redo_stack.append((self.mesh.copy(), label))
-        self.mesh = mesh
+        label = self.doc.state_label
+        step = self.doc.undo()
+        if step is None:
+            return
         self._refresh_after_change()
         self.log(f"Undo: {label}" if label else "Undo")
 
     def redo(self):
-        if self._busy or not self.redo_stack:
+        if self._busy or self.doc.preview is not None:
             return
-        mesh, label = self.redo_stack.pop()
-        self.undo_stack.append((self.mesh.copy(), label))
-        self.mesh = mesh
+        step = self.doc.redo()
+        if step is None:
+            return
         self._refresh_after_change()
-        self.log(f"Redo: {label}" if label else "Redo")
+        self.log(f"Redo: {step.label}" if step.label else "Redo")
 
     def reset(self):
-        if self._busy or self.original is None:
+        if self._busy or self.doc.original is None or self.doc.preview is not None:
             return
-        self.push_undo("Reset")
-        self.mesh = self.original.copy()
+        self.doc.apply_change(self.doc.original.copy(), "Reset")
+        self._pending_label = None
         self._refresh_after_change(True)
         self.log("Reset to original model")
 
     def do_save(self):
-        if self.mesh is None or self._busy:
+        if self.mesh is None or self._busy or self.doc.preview is not None:
             return
         src = Path(self.mesh.source) if self.mesh.source else Path("model.stl")
         default = src.with_name(src.stem + "_fixed.stl")
@@ -3393,6 +4022,8 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "meshfix", f"Could not save:\n{exc}")
             return
+        self.doc.mark_exported()
+        self._update_buttons()
         self.log(f"Saved: {path}")
 
     def set_tool(self, tool: str):
@@ -3402,6 +4033,7 @@ class MainWindow(QMainWindow):
         self.tool = tool
         self._sync_tool_buttons()
         self.tool_hint.setText(TOOL_HINTS.get(tool, ""))
+        self._update_status_bar()
         if tool != "brush":
             self._picking = False
         self._rect_start = None
@@ -3410,6 +4042,9 @@ class MainWindow(QMainWindow):
         self.plotter.setCursor(Qt.CrossCursor if tool != "orbit" else Qt.ArrowCursor)
 
     def _escape(self):
+        if self.doc.preview is not None and not self._busy:
+            self._cancel_preview()
+            return
         self._picking = False
         self._rect_start = None
         self._hide_rect()
@@ -3746,13 +4381,69 @@ class MainWindow(QMainWindow):
         self.plotter.render()
         self._update_buttons()
 
+    def _stop_workers(self):
+        workers = []
+        if self._worker is not None:
+            workers.append(self._worker)
+        workers.extend(w for _, w in list(self._diag_workers))
+        workers.extend(list(self._ai_workers))
+        for worker in workers:
+            if not worker.isRunning():
+                continue
+            for _ in range(40):
+                if not worker.isRunning():
+                    break
+                QApplication.processEvents()
+                worker.wait(50)
+            if worker.isRunning():
+                worker.terminate()
+                worker.wait(1000)
+
     def closeEvent(self, event):
         if self._worker is not None:
-            self._worker.wait(2000)
-        for _, worker in list(self._diag_workers):
-            worker.wait(2000)
-        for worker in list(self._ai_workers):
-            worker.wait(2000)
+            answer = QMessageBox.question(
+                self,
+                "meshfix",
+                "An operation is still running. Stop it and close?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                event.ignore()
+                return
+            self.doc.request_cancel()
+        self._stop_workers()
+        if self.doc.preview is not None:
+            answer = QMessageBox.question(
+                self,
+                "meshfix",
+                "A preview is not applied. Discard it and close?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                event.ignore()
+                return
+            self.doc.cancel_preview()
+        if self.doc.dirty:
+            box = QMessageBox(self)
+            box.setWindowTitle("meshfix")
+            box.setText("Save changes before closing?")
+            box.setStandardButtons(
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel
+            )
+            box.setDefaultButton(QMessageBox.Save)
+            answer = box.exec()
+            if answer == QMessageBox.Cancel:
+                event.ignore()
+                return
+            if answer == QMessageBox.Save:
+                self.do_save()
+                if self.doc.dirty:
+                    event.ignore()
+                    return
+        self._stop_workers()
+        self._save_window_state()
         try:
             self.plotter.close()
         except Exception:
