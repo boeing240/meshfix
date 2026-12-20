@@ -306,3 +306,43 @@ def noisy_sphere(
     dirs = v / np.linalg.norm(v, axis=1, keepdims=True)
     v += dirs * rng.normal(0.0, sigma, (len(v), 1))
     return clean, core.Mesh(v, clean.faces.copy())
+
+
+def channel_body(
+    outer_radius: float = 5.0,
+    channel_radius: float = 1.0,
+    height: float = 10.0,
+    sections: int = 96,
+    rows: int = 20,
+) -> core.Mesh:
+    angles = np.linspace(0.0, 2.0 * np.pi, sections, endpoint=False)
+    zs = np.linspace(0.0, height, rows + 1)
+    verts = []
+    faces = []
+
+    def add_vertex(x: float, y: float, z: float) -> int:
+        verts.append((x, y, z))
+        return len(verts) - 1
+
+    def quad(a: int, b: int, c: int, d: int) -> None:
+        faces.append((a, b, c))
+        faces.append((a, c, d))
+
+    outer = [
+        [add_vertex(outer_radius * np.cos(a), outer_radius * np.sin(a), z) for a in angles]
+        for z in zs
+    ]
+    inner = [
+        [add_vertex(channel_radius * np.cos(a), channel_radius * np.sin(a), z) for a in angles]
+        for z in zs
+    ]
+    for k in range(rows):
+        for i in range(sections):
+            j = (i + 1) % sections
+            quad(outer[k][i], outer[k][j], outer[k + 1][j], outer[k + 1][i])
+            quad(inner[k][i], inner[k + 1][i], inner[k + 1][j], inner[k][j])
+    for i in range(sections):
+        j = (i + 1) % sections
+        quad(outer[0][i], inner[0][i], inner[0][j], outer[0][j])
+        quad(outer[-1][i], outer[-1][j], inner[-1][j], inner[-1][i])
+    return core.Mesh(np.asarray(verts, dtype=np.float64), np.asarray(faces, dtype=np.int32))

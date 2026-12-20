@@ -203,7 +203,11 @@ def _eps(vertices: np.ndarray) -> float:
 
 
 def point_to_surface(
-    points: np.ndarray, vertices: np.ndarray, faces: np.ndarray, k: int = 8
+    points: np.ndarray,
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    k: int = 8,
+    refine: bool = True,
 ) -> np.ndarray:
     pts = np.asarray(points, dtype=np.float64)
     if len(pts) == 0:
@@ -222,8 +226,33 @@ def point_to_surface(
     flat_tri = tri[idx.reshape(-1)]
     flat_pts = np.repeat(pts, kk, axis=0)
     closest = _triangles.closest_point(flat_tri, flat_pts)
-    dist = np.linalg.norm(closest - flat_pts, axis=1).reshape(len(pts), kk)
-    return dist.min(axis=1)
+    dist = np.linalg.norm(closest - flat_pts, axis=1).reshape(len(pts), kk).min(axis=1)
+    if not refine or len(f) <= kk:
+        return dist
+    radii = np.linalg.norm(tri - centroids[:, None, :], axis=2).max(axis=1)
+    diag = float(np.linalg.norm(v.max(axis=0) - v.min(axis=0)))
+    eps = 1e-11 * max(diag, 1.0)
+    if radii.max() <= 2.5 * max(float(np.median(radii)), 1e-300):
+        return dist
+    mask = dist > eps
+    if not mask.any():
+        return dist
+    try:
+        import trimesh
+
+        rtree = trimesh.Trimesh(v, f, process=False).triangles_tree
+        sub = pts[mask]
+        half = dist[mask, None] + eps
+        ids, counts = rtree.intersection_v(sub - half, sub + half)
+        counts = np.asarray(counts, dtype=np.int64)
+        if len(ids):
+            tile = np.repeat(np.arange(len(sub)), counts)
+            closest = _triangles.closest_point(tri[ids], sub[tile])
+            refined = np.linalg.norm(closest - sub[tile], axis=1)
+            np.minimum.at(dist, np.nonzero(mask)[0][tile], refined)
+    except Exception:
+        pass
+    return dist
 
 
 def deviation_points(
@@ -361,11 +390,19 @@ def section_points(
     if len(f) == 0:
         return np.zeros((0, 3))
     d = v @ n - float(offset)
+    scale = max(float(np.abs(v).max()) if len(v) else 1.0, 1.0)
+    eps = 1e-12 * scale
     out = []
     for i, j in ((0, 1), (1, 2), (2, 0)):
         da = d[f[:, i]]
         db = d[f[:, j]]
-        cross = (da * db) < 0
+        a_on = np.abs(da) <= eps
+        b_on = np.abs(db) <= eps
+        if a_on.any():
+            out.append(v[f[a_on, i]])
+        if b_on.any():
+            out.append(v[f[b_on, j]])
+        cross = ((da > eps) & (db < -eps)) | ((da < -eps) & (db > eps))
         if not cross.any():
             continue
         a = v[f[cross, i]]
@@ -377,14 +414,127 @@ def section_points(
     return np.vstack(out)
 
 
+def _section_segments(
+    vertices: np.ndarray, faces: np.ndarray, normal: object, offset: float
+) -> np.ndarray:
+    v = np.asarray(vertices, dtype=np.float64)
+    f = np.asarray(faces, dtype=np.int64)
+    n = np.asarray(normal, dtype=np.float64)
+    norm = float(np.linalg.norm(n))
+    if norm == 0.0:
+        raise ValueError("section normal must be non-zero")
+    n = n / norm
+    if len(f) == 0:
+        return np.zeros((0, 2, 3))
+    d = v @ n - float(offset)
+    scale = max(float(np.abs(v).max()) if len(v) else 1.0, 1.0)
+    eps = 1e-12 * scale
+    face_ids = []
+    points = []
+    for i, j in ((0, 1), (1, 2), (2, 0)):
+        da = d[f[:, i]]
+        db = d[f[:, j]]
+        a_on = np.abs(da) <= eps
+        b_on = np.abs(db) <= eps
+        if a_on.any():
+            face_ids.append(np.nonzero(a_on)[0])
+            points.append(v[f[a_on, i]])
+        if b_on.any():
+            face_ids.append(np.nonzero(b_on)[0])
+            points.append(v[f[b_on, j]])
+        cross = ((da > eps) & (db < -eps)) | ((da < -eps) & (db > eps))
+        if cross.any():
+            a = v[f[cross, i]]
+            b = v[f[cross, j]]
+            t = da[cross] / (da[cross] - db[cross])
+            face_ids.append(np.nonzero(cross)[0])
+            points.append(a + t[:, None] * (b - a))
+    if not face_ids:
+        return np.zeros((0, 2, 3))
+    ids = np.concatenate(face_ids)
+    pts = np.vstack(points)
+    order = np.argsort(ids)
+    ids = ids[order]
+    pts = pts[order]
+    uniq, starts = np.unique(ids, return_index=True)
+    bounds = list(starts) + [len(ids)]
+    segs = []
+    for k in range(len(uniq)):
+        group = pts[bounds[k] : bounds[k + 1]]
+        unique: list[np.ndarray] = []
+        for p in group:
+            if not any(np.linalg.norm(p - q) <= eps for q in unique):
+                unique.append(p)
+        if len(unique) == 2:
+            segs.append((unique[0], unique[1]))
+        elif len(unique) >= 3:
+            for i in range(len(unique)):
+                for j in range(i + 1, len(unique)):
+                    if np.linalg.norm(unique[i] - unique[j]) > eps:
+                        segs.append((unique[i], unique[j]))
+    if not segs:
+        return np.zeros((0, 2, 3))
+    return np.asarray(segs, dtype=np.float64)
+
+
+def _sample_segments(segments: np.ndarray, samples: int = 5) -> np.ndarray:
+    if len(segments) == 0:
+        return np.zeros((0, 3))
+    t = np.linspace(0.0, 1.0, samples)[None, :, None]
+    a = segments[:, 0][:, None, :]
+    b = segments[:, 1][:, None, :]
+    pts = a + t * (b - a)
+    return pts.reshape(-1, 3)
+
+
+def _point_to_segments(points: np.ndarray, segments: np.ndarray) -> np.ndarray:
+    if len(points) == 0 or len(segments) == 0:
+        return np.zeros(0)
+    a = segments[:, 0]
+    b = segments[:, 1]
+    ab = b - a
+    denom = (ab * ab).sum(axis=1)
+    safe = np.where(denom > 0.0, denom, 1.0)
+    out = np.empty(len(points), dtype=np.float64)
+    for start in range(0, len(points), 256):
+        chunk = points[start : start + 256]
+        ap = chunk[:, None, :] - a[None, :, :]
+        t = np.clip((ap * ab[None, :, :]).sum(axis=2) / safe[None, :], 0.0, 1.0)
+        closest = a[None, :, :] + t[:, :, None] * ab[None, :, :]
+        distances = np.linalg.norm(chunk[:, None, :] - closest, axis=2)
+        out[start : start + 256] = distances.min(axis=1)
+    return out
+
+
 def section_distance(
-    prev: Any, cand: Any, sections: list[tuple[np.ndarray, float]]
+    prev: Any,
+    cand: Any,
+    sections: list[tuple[np.ndarray, float]],
+    *,
+    contour: bool = False,
 ) -> list[dict[str, Any]]:
     pv, pf = _mesh_arrays(prev)
     cv, cf = _mesh_arrays(cand)
     out: list[dict[str, Any]] = []
     for normal, offset in sections:
         n = np.asarray(normal, dtype=np.float64)
+        if contour:
+            seg_p = _section_segments(pv, pf, n, float(offset))
+            seg_c = _section_segments(cv, cf, n, float(offset))
+            if len(seg_p) and len(seg_c):
+                pts_p = _sample_segments(seg_p)
+                pts_c = _sample_segments(seg_c)
+                d1 = _point_to_segments(pts_p, seg_c)
+                d2 = _point_to_segments(pts_c, seg_p)
+                dist = float(max(float(d1.max()), float(d2.max())))
+                out.append(
+                    {
+                        "normal": [float(x) for x in n],
+                        "offset": float(offset),
+                        "distance": dist,
+                    }
+                )
+                continue
         sp = section_points(pv, pf, n, float(offset))
         sc = section_points(cv, cf, n, float(offset))
         if len(sp) == 0 and len(sc) == 0:
@@ -634,7 +784,7 @@ class StepExecutor:
             )
         sections = list(self.policy.sections or [])
         if sections:
-            measured = section_distance(prev, cand, sections)
+            measured = section_distance(prev, cand, sections, contour=True)
             dev["sections"] = measured
             for item in measured:
                 if np.isfinite(item["distance"]):

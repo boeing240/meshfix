@@ -19,7 +19,9 @@ from .steps import (
     StepExecutor,
     geometrically_equal,
     match_snapshots,
+    measure_rebuild_deviation,
     point_to_surface,
+    section_distance,
     snap_matches,
     snapshot_loop,
     validate_mask,
@@ -1980,14 +1982,63 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
     if params.simplify and len(executor.current.faces) > params.decimate_threshold:
         before_faces = len(executor.current.faces)
         target = int(params.decimate_target)
+        simplify_info: dict = {}
 
         def _simplify(m: Mesh) -> Mesh:
-            return decimate(m, target)
-
-        if run_step("Simplify", _simplify, params_used={"target_faces": target}):
-            steps.append(
-                f"Simplified: {before_faces} → {len(executor.current.faces)} triangles"
+            return decimate(
+                m,
+                target,
+                tolerance=policy.tolerance,
+                max_attempts=6,
+                reference=mesh,
+                sections=policy.sections,
+                info=simplify_info,
             )
+
+        if run_step(
+            "Simplify",
+            _simplify,
+            params_used={
+                "target_faces": target,
+                "requested_faces": target,
+                "tolerance": policy.tolerance,
+                "max_attempts": 6,
+            },
+        ):
+            rec = executor.records[-1]
+            actual = len(executor.current.faces)
+            reason = simplify_info.get("stop_reason", "target reached")
+            rec["params"].update(
+                {
+                    "actual_faces": actual,
+                    "attempts": simplify_info.get("attempts", 1),
+                    "stop_reason": reason,
+                }
+            )
+            rec["reason"] = reason
+            if actual > target:
+                steps.append(
+                    f"Simplified: {before_faces} → {actual} triangles "
+                    f"(requested {target}; {reason})"
+                )
+            else:
+                steps.append(
+                    f"Simplified: {before_faces} → {actual} triangles"
+                )
+        elif executor.records:
+            rec = executor.records[-1]
+            if rec.get("name") == "Simplify":
+                rec["params"].update(
+                    {
+                        "actual_faces": len(executor.current.faces),
+                        "attempts": simplify_info.get("attempts", 0),
+                        "stop_reason": simplify_info.get("stop_reason", rec["reason"]),
+                    }
+                )
+                if rec.get("status") == "skipped" and simplify_info.get("stop_reason"):
+                    rec["reason"] = simplify_info["stop_reason"]
+                    if simplify_info["stop_reason"] != "no change":
+                        skipped.append(f"Simplify: {simplify_info['stop_reason']}")
     elif not params.simplify:
         executor.skip("Simplify", "disabled")
         skipped.append("Simplify")
@@ -2065,16 +2116,163 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         report.reason = failed_steps[0]["reason"]
     return work, report
 
-def decimate(mesh: Mesh, target_faces: int) -> Mesh:
-    if len(mesh.faces) <= target_faces:
-        return mesh.copy()
-    ms = _to_ms(mesh)
-    ms.set_selection_none()
-    ms.meshing_decimation_quadric_edge_collapse(targetfacenum=int(target_faces))
-    ms.meshing_repair_non_manifold_edges()
-    ms.meshing_repair_non_manifold_vertices()
-    ms.meshing_remove_unreferenced_vertices()
-    return _from_ms(ms, mesh.source)
+def decimate(
+    mesh: Mesh,
+    target_faces: int,
+    tolerance: float | None = None,
+    max_attempts: int = 6,
+    *,
+    reference: Mesh | None = None,
+    sections: list[tuple[np.ndarray, float]] | None = None,
+    info: dict | None = None,
+) -> Mesh:
+    target = int(target_faces)
+    if target < 0:
+        raise ValueError("target_faces must be non-negative")
+    attempts_limit = int(max_attempts)
+    if attempts_limit < 1:
+        raise ValueError("max_attempts must be at least 1")
+    tol = None if tolerance is None else float(tolerance)
+    if tol is not None and (not np.isfinite(tol) or tol < 0.0):
+        raise ValueError("tolerance must be a finite non-negative number")
+    result_info = {} if info is None else info
+    before = len(mesh.faces)
+
+    def finish(result: Mesh, reason: str, attempts: int, worst: float | None) -> Mesh:
+        result_info.update(
+            {
+                "requested_faces": target,
+                "actual_faces": len(result.faces),
+                "attempts": attempts,
+                "stop_reason": reason,
+                "tolerance": tol,
+                "max_attempts": attempts_limit,
+                "deviation_max": None if worst is None else float(worst),
+            }
+        )
+        return result
+
+    if before <= target:
+        return finish(mesh.copy(), "already at or below target", 0, None)
+
+    def candidate(n: int) -> Mesh:
+        ms = _to_ms(mesh)
+        ms.set_selection_none()
+        ms.meshing_decimation_quadric_edge_collapse(
+            targetfacenum=int(n),
+            preserveboundary=True,
+            preservetopology=True,
+            qualitythr=0.1,
+            optimalplacement=False,
+            autoclean=True,
+        )
+        ms.meshing_repair_non_manifold_edges()
+        ms.meshing_repair_non_manifold_vertices()
+        ms.meshing_remove_unreferenced_vertices()
+        return _from_ms(ms, mesh.source)
+
+    ref = mesh if reference is None else reference
+    ref_same = (
+        len(ref.vertices) == len(mesh.vertices)
+        and len(ref.faces) == len(mesh.faces)
+        and np.array_equal(ref.vertices, mesh.vertices)
+        and np.array_equal(ref.faces, mesh.faces)
+    )
+    diag = float(
+        np.linalg.norm(
+            np.asarray(ref.vertices, dtype=np.float64).max(axis=0)
+            - np.asarray(ref.vertices, dtype=np.float64).min(axis=0)
+        )
+    )
+    eps = 1e-8 * max(diag, 1.0)
+
+    def acceptable(cand: Mesh) -> tuple[bool, float | None]:
+        if tol is None:
+            return True, None
+        dev = measure_rebuild_deviation(mesh, cand)
+        worst = max(dev["source_to_candidate_max"], dev["candidate_to_source_max"])
+        if not ref_same:
+            dev_ref = measure_rebuild_deviation(ref, cand)
+            worst = max(
+                worst,
+                dev_ref["source_to_candidate_max"],
+                dev_ref["candidate_to_source_max"],
+            )
+        if sections:
+            for item in section_distance(mesh, cand, sections, contour=True):
+                value = float(item["distance"])
+                worst = max(worst, value if np.isfinite(value) else float("inf"))
+            if not ref_same:
+                for item in section_distance(ref, cand, sections, contour=True):
+                    value = float(item["distance"])
+                    worst = max(
+                        worst, value if np.isfinite(value) else float("inf")
+                    )
+        return worst <= tol + eps, worst
+
+    attempts = 0
+    worst_seen: float | None = None
+
+    def try_target(n: int) -> tuple[Mesh, bool, float | None]:
+        nonlocal attempts, worst_seen
+        attempts += 1
+        cand = candidate(n)
+        ok, worst = acceptable(cand)
+        if worst is not None:
+            worst_seen = worst if worst_seen is None else max(worst_seen, worst)
+        return cand, ok, worst
+
+    first, ok, first_worst = try_target(target)
+    if ok:
+        actual = len(first.faces)
+        if actual <= target:
+            return finish(first, "target reached", attempts, first_worst)
+        if actual < before:
+            return finish(
+                first,
+                "target not reachable; kept smallest available",
+                attempts,
+                first_worst,
+            )
+        return finish(
+            mesh.copy(),
+            "target not reachable; kept original",
+            attempts,
+            first_worst,
+        )
+
+    low = target
+    high = before
+    best: Mesh | None = None
+    best_faces = before
+    best_worst: float | None = None
+    while attempts < attempts_limit:
+        mid = (low + high) // 2
+        if mid <= low or mid >= high:
+            break
+        cand, ok, worst = try_target(mid)
+        if ok:
+            actual = len(cand.faces)
+            if best is None or actual < best_faces:
+                best = cand
+                best_faces = actual
+                best_worst = worst
+            high = min(mid, actual)
+        else:
+            low = mid
+    if best is None:
+        return finish(
+            mesh.copy(),
+            "tolerance exceeded; kept original",
+            attempts,
+            worst_seen,
+        )
+    return finish(
+        best,
+        "target not reached within tolerance; kept denser mesh",
+        attempts,
+        best_worst,
+    )
 
 
 def reconstruct_poisson(mesh: Mesh, depth: int = 8) -> Mesh:
