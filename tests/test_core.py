@@ -771,11 +771,17 @@ class NewToolsTests(unittest.TestCase):
                 base += 3
             return core.Mesh(np.vstack([cube.vertices, *tris]), np.array(faces[0], dtype=np.int32))
 
+        def refined(mesh: core.Mesh) -> int:
+            mask = np.zeros(len(mesh.faces), dtype=bool)
+            mask[-2:] = True
+            return int(core._refine_self_intersection_mask(mesh, mask).sum())
+
         wall = np.array([pt(0.0, 0.0), pt(1.0, 0.0), pt(1.0, 1.0)])
         disjoint = with_triangles(wall, np.array([pt(0.0, 0.5), pt(1.0, 3.0), pt(0.0, 2.0)]))
+        self.assertEqual(refined(disjoint), 0)
         self.assertEqual(core.diagnose(disjoint).self_intersections, 0)
         overlap = with_triangles(wall, np.array([pt(0.1, 0.1), pt(0.9, 0.1), pt(0.9, 0.5)]))
-        self.assertEqual(core.diagnose(overlap).self_intersections, 2)
+        self.assertEqual(refined(overlap), 2)
         tilted = with_triangles(
             wall,
             np.array(
@@ -786,7 +792,12 @@ class NewToolsTests(unittest.TestCase):
                 ]
             ),
         )
-        self.assertEqual(core.diagnose(tilted).self_intersections, 2)
+        self.assertEqual(refined(tilted), 2)
+        touching = with_triangles(
+            wall,
+            np.array([pt(0.0, 0.0), pt(0.0, 1.0), pt(-1.0, 1.0)]),
+        )
+        self.assertEqual(refined(touching), 0)
 
     def test_selection_masks(self):
         two = overlapping_boxes()
