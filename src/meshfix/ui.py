@@ -6,13 +6,26 @@ from pathlib import Path
 
 import numpy as np
 import pyvista as pv
-from PySide6.QtCore import QEvent, QPointF, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QPointF,
+    QRectF,
+    QSettings,
+    QSize,
+    Qt,
+    QThread,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
+    QIcon,
     QImage,
     QKeySequence,
     QPainter,
+    QPainterPath,
     QPen,
+    QPixmap,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -25,6 +38,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -46,7 +60,7 @@ from vtkmodules.vtkRenderingCore import (
     vtkPolyDataMapper2D,
 )
 
-from . import core
+from . import ai, core
 
 MODEL_FILTER = "3D models (*.stl *.obj *.ply *.3mf);;All files (*)"
 MODEL_SUFFIXES = {".stl", ".obj", ".ply", ".3mf"}
@@ -75,11 +89,17 @@ REPAIR_DEFAULTS = {
     "decimate_target": 300_000,
 }
 TOOL_HINTS = {
-    "orbit": "View: drag to rotate, wheel to zoom",
+    "orbit": "No selection mode: drag to rotate, wheel to zoom. Pick a mode above; Esc clears it.",
     "brush": "Brush: drag over the model · Ctrl adds · Alt removes · right-drag rotates",
     "rect": "Box: drag a rectangle · Ctrl adds · Alt removes · right-drag rotates",
     "hole": "Hole: click a hole · Ctrl adds · Alt removes · right-drag rotates",
     "part": "Part: click a face to select its smooth piece · Ctrl adds · Alt removes",
+}
+TOOL_TIPS = {
+    "brush": "Brush (B): paint faces under the cursor",
+    "rect": "Box (R): drag a rectangle to select faces",
+    "hole": "Hole (H): click a hole to select its rim",
+    "part": "Part (P): click a face to select its smooth piece",
 }
 SEL_ACTION_LABELS = {
     "fill": "Fill Hole",
@@ -96,19 +116,52 @@ SEL_ACTION_HINTS = {
     "delete": "Delete the selected faces (Undo restores them)",
 }
 MODEL_ACTION_LABELS = {
+    "fill_all": "Fill Holes",
+    "close_all": "Close Ends",
+    "wall_all": "Make Wall",
     "poisson": "Reconstruct Surface",
     "loose": "Remove Loose Parts",
     "smooth": "Smooth Model",
     "simplify": "Simplify",
-    "place": "Place on Bed",
+    "place": "Place on Ground",
+    "plane_cut": "Cut by Plane + Cap",
+    "remesh": "Remesh (isotropic)",
+    "normals": "Fix Normals",
+    "meshfix": "Fix with MeshFix",
+    "spikes": "Remove Spikes",
 }
 MODEL_ACTION_HINTS = {
+    "fill_all": "Fill holes in the whole model (no selection needed); Max hole keeps large real openings open",
+    "close_all": "Cap every open boundary of the whole model; End length extrudes it first",
+    "wall_all": "Turn the whole open surface into a closed wall of the chosen thickness",
     "poisson": "Rebuild the surface from the mesh — closes large holes and bad scans",
     "loose": "Removes all floating shells except the largest one. Undo restores them.",
     "smooth": "Smooth the whole model; keeps sharp edges, size and shape",
     "simplify": "Reduce the triangle count to the target; keeps shape and watertightness",
-    "place": "Center the model on the bed: center XY, bottom at Z = 0",
+    "place": "Center the model in XY with its lowest point at Z = 0",
+    "plane_cut": "Cut the model with a plane and cap the cut with faces",
+    "remesh": "Rebuild the surface with uniform triangles about the target edge length",
+    "normals": "Make all faces point consistently outward (fixes inverted normals)",
+    "meshfix": "Repair self-intersections and broken topology with MeshFix",
+    "spikes": "Pull needle vertices back to their neighbours (removes spikes)",
 }
+SMART_SELECTS = [
+    ("defects", "Defect holes"),
+    ("holes", "All holes"),
+    ("boundary", "Open boundary"),
+    ("sharp", "Sharp edges (rim)"),
+    ("planar", "Flat faces"),
+    ("planar_largest", "Largest flat face"),
+    ("front", "Front side (facing view)"),
+    ("outer", "Outer surface"),
+    ("inner", "Inner / recessed"),
+    ("rough", "Rough scan (noise)"),
+    ("spikes", "Spikes"),
+    ("selfint", "Self-intersections"),
+    ("nonmanifold", "Non-manifold places"),
+    ("shell_largest", "Largest shell"),
+    ("shell_others", "Other shells"),
+]
 
 
 class Worker(QThread):
@@ -131,7 +184,7 @@ class Worker(QThread):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("meshfix — mesh repair for 3D printing")
+        self.setWindowTitle("meshfix — mesh repair")
         self.resize(1440, 900)
         self.setAcceptDrops(True)
 
@@ -164,6 +217,12 @@ class MainWindow(QMainWindow):
         self._diag: core.Diagnostics | None = None
         self._spin_index = 0
         self._mesh_actor = None
+        self._file_name = ""
+        self._last_repair_summary = ""
+        self._ai_history: list[dict] = []
+        self._ai_workers: list[Worker] = []
+        self._ai_suggestion: ai.AISuggestion | None = None
+        self._ai_agent: dict | None = None
 
         self._build_ui()
         self._on_sel_action_changed()
@@ -187,6 +246,10 @@ class MainWindow(QMainWindow):
     @property
     def _idle(self) -> bool:
         return not self._busy and not self._analyzing
+
+    @property
+    def _ai_busy(self) -> bool:
+        return bool(self._ai_workers) or self._ai_agent is not None
 
     def _build_ui(self):
         check_icon = self._write_check_icon()
@@ -221,7 +284,7 @@ class MainWindow(QMainWindow):
         header_row.setSpacing(8)
         title = QLabel("meshfix")
         title.setStyleSheet("font-size: 22px; font-weight: 700;")
-        subtitle = QLabel("Mesh repair for 3D printing")
+        subtitle = QLabel("Mesh repair")
         subtitle.setStyleSheet("color: #999;")
         header_row.addWidget(title)
         header_row.addWidget(subtitle, 0, Qt.AlignmentFlag.AlignBottom)
@@ -390,67 +453,44 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.repair_header)
         layout.addWidget(self.repair_content)
 
-        self.busy_frame = QFrame()
-        busy_layout = QVBoxLayout(self.busy_frame)
-        busy_layout.setContentsMargins(0, 2, 0, 2)
-        busy_layout.setSpacing(4)
-        busy_row = QHBoxLayout()
-        busy_row.setSpacing(8)
-        self.busy_spin = QLabel(SPINNER[0])
-        self.busy_spin.setStyleSheet("font-size: 18px;")
-        self.busy_label = QLabel("Working…")
-        busy_row.addWidget(self.busy_spin)
-        busy_row.addWidget(self.busy_label, 1)
-        busy_layout.addLayout(busy_row)
-        self.busy_bar = QProgressBar()
-        self.busy_bar.setRange(0, 0)
-        self.busy_bar.setTextVisible(False)
-        self.busy_bar.setFixedHeight(6)
-        busy_layout.addWidget(self.busy_bar)
-        layout.addWidget(self.busy_frame)
-
-        self.status_header, self.status_content, status_layout = self._collapsible(
-            "Model report"
-        )
-        self.status_label = QLabel("")
-        self.status_label.setWordWrap(True)
-        self.status_label.setTextFormat(Qt.RichText)
-        self.status_label.setFrameShape(QFrame.StyledPanel)
-        self.status_label.setStyleSheet(
-            "padding: 8px; background: #f7f9fb; color: #1f2933; border-radius: 4px;"
-        )
-        status_layout.addWidget(self.status_label)
-        layout.addWidget(self.status_header)
-        layout.addWidget(self.status_content)
-
-        tools_group = QGroupBox("Tool")
-        tools_layout = QVBoxLayout(tools_group)
-        tools_layout.setSpacing(6)
-        self.tool_combo = QComboBox()
-        for key, text in (
-            ("orbit", "View"),
-            ("brush", "Brush"),
-            ("rect", "Box"),
-            ("hole", "Hole"),
-            ("part", "Part"),
-        ):
-            self.tool_combo.addItem(text, key)
-        self.tool_combo.setToolTip(
-            "View (V): rotate and zoom · Brush (B): paint faces · Box (R): drag a rectangle · "
-            "Hole (H): click a hole · Part (P): click a smooth piece"
-        )
-        self.tool_combo.currentIndexChanged.connect(self._on_tool_combo_changed)
-        tools_layout.addWidget(self.tool_combo)
+        sel_group = QGroupBox("Selection")
+        sel_layout = QVBoxLayout(sel_group)
+        sel_layout.setSpacing(6)
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(6)
+        self.tool_buttons: dict[str, QPushButton] = {}
+        for key in ("brush", "rect", "hole", "part"):
+            btn = QPushButton()
+            btn.setCheckable(True)
+            btn.setIcon(self._tool_icon(key))
+            btn.setIconSize(QSize(22, 22))
+            btn.setMinimumHeight(34)
+            btn.setToolTip(TOOL_TIPS[key])
+            btn.clicked.connect(
+                lambda checked=False, k=key: self._on_tool_btn_clicked(k, checked)
+            )
+            mode_row.addWidget(btn, 1)
+            self.tool_buttons[key] = btn
+        sel_layout.addLayout(mode_row)
         self.tool_hint = QLabel(TOOL_HINTS["orbit"])
         self.tool_hint.setWordWrap(True)
         self.tool_hint.setMinimumHeight(32)
         self.tool_hint.setStyleSheet("color: #888; font-size: 11px;")
-        tools_layout.addWidget(self.tool_hint)
-        layout.addWidget(tools_group)
-
-        sel_group = QGroupBox("Selection")
-        sel_layout = QVBoxLayout(sel_group)
-        sel_layout.setSpacing(6)
+        sel_layout.addWidget(self.tool_hint)
+        smart_row = QHBoxLayout()
+        self.smart_sel_combo = QComboBox()
+        for key, text in SMART_SELECTS:
+            self.smart_sel_combo.addItem(text, key)
+        self.smart_sel_combo.setToolTip(
+            "Select a region automatically: holes, rim, flat faces, outer/inner "
+            "surface, rough scan, spikes, self-intersections, shells"
+        )
+        smart_row.addWidget(self.smart_sel_combo, 1)
+        self.smart_sel_btn = QPushButton("Select")
+        self.smart_sel_btn.setToolTip("Select the chosen region on the model")
+        self.smart_sel_btn.clicked.connect(self.sel_smart)
+        smart_row.addWidget(self.smart_sel_btn)
+        sel_layout.addLayout(smart_row)
         self.sel_info = QLabel("Nothing selected")
         self.sel_info.setStyleSheet("color: #aaaaaa;")
         sel_layout.addWidget(self.sel_info)
@@ -468,6 +508,16 @@ class MainWindow(QMainWindow):
         self.invert_sel_btn.clicked.connect(self.sel_invert)
         sel_buttons.addWidget(self.invert_sel_btn)
         sel_layout.addLayout(sel_buttons)
+        grow_row = QHBoxLayout()
+        self.grow_sel_btn = QPushButton("Grow +")
+        self.grow_sel_btn.setToolTip("Add one ring of faces around the selection")
+        self.grow_sel_btn.clicked.connect(self.sel_grow)
+        grow_row.addWidget(self.grow_sel_btn)
+        self.shrink_sel_btn = QPushButton("Shrink −")
+        self.shrink_sel_btn.setToolTip("Remove one ring of faces from the selection edge")
+        self.shrink_sel_btn.clicked.connect(self.sel_shrink)
+        grow_row.addWidget(self.shrink_sel_btn)
+        sel_layout.addLayout(grow_row)
         self.front_only_check = QCheckBox("Front side only")
         self.front_only_check.setChecked(True)
         self.front_only_check.setToolTip(
@@ -487,7 +537,8 @@ class MainWindow(QMainWindow):
         sel_actions_layout = QVBoxLayout(self.sel_actions_group)
         sel_actions_layout.setSpacing(6)
         self.sel_actions_hint = QLabel(
-            "Select faces on the model to enable actions."
+            "Select faces on the model to enable these actions, or use "
+            "Fill Holes / Close Ends / Make Wall in Whole model."
         )
         self.sel_actions_hint.setWordWrap(True)
         self.sel_actions_hint.setStyleSheet("color: #888; font-size: 11px;")
@@ -539,6 +590,11 @@ class MainWindow(QMainWindow):
         )
         trim_row.addWidget(self.trim_spin, 1)
         fill_layout.addLayout(trim_row)
+        self.fair_check = QCheckBox("Fair patch (smooth large holes)")
+        self.fair_check.setToolTip(
+            "Relax the filled patch into a smooth surface instead of flat triangles"
+        )
+        fill_layout.addWidget(self.fair_check)
         fill_layout.addWidget(
             self._hint_label(
                 "Fills the hole touched by the selection flush with the surface."
@@ -648,17 +704,132 @@ class MainWindow(QMainWindow):
         model_action_row.addWidget(QLabel("Action:"))
         self.model_action_combo = QComboBox()
         for key, text in (
+            ("fill_all", "Fill Holes"),
+            ("close_all", "Close Ends"),
+            ("wall_all", "Make Wall"),
             ("poisson", "Reconstruct Surface (Poisson)"),
             ("loose", "Remove Loose Parts"),
             ("smooth", "Smooth Model"),
             ("simplify", "Simplify"),
-            ("place", "Place on Bed"),
+            ("place", "Place on Ground"),
+            ("plane_cut", "Cut by Plane + Cap"),
+            ("remesh", "Remesh (isotropic)"),
+            ("normals", "Fix Normals"),
+            ("meshfix", "Fix with MeshFix"),
+            ("spikes", "Remove Spikes"),
         ):
             self.model_action_combo.addItem(text, key)
         model_action_row.addWidget(self.model_action_combo, 1)
         model_layout.addLayout(model_action_row)
 
         self._model_pages: dict[str, QWidget] = {}
+
+        fill_all_page = QWidget()
+        fill_all_layout = QVBoxLayout(fill_all_page)
+        fill_all_layout.setContentsMargins(0, 0, 0, 0)
+        fill_all_layout.setSpacing(6)
+        fill_all_row = QHBoxLayout()
+        fill_all_row.addWidget(QLabel("Max hole:"))
+        self.fill_all_max_spin = QDoubleSpinBox()
+        self.fill_all_max_spin.setRange(0.0, 1000.0)
+        self.fill_all_max_spin.setDecimals(1)
+        self.fill_all_max_spin.setSingleStep(1.0)
+        self.fill_all_max_spin.setValue(0.0)
+        self.fill_all_max_spin.setSuffix(" mm")
+        self.fill_all_max_spin.setSpecialValueText("All holes")
+        self.fill_all_max_spin.setToolTip(
+            "Fill only holes up to this diameter (0 = all holes); "
+            "keeps large real openings open"
+        )
+        fill_all_row.addWidget(self.fill_all_max_spin, 1)
+        fill_all_layout.addLayout(fill_all_row)
+        trim_all_row = QHBoxLayout()
+        trim_all_row.addWidget(QLabel("Trim rim:"))
+        self.fill_all_trim_spin = QDoubleSpinBox()
+        self.fill_all_trim_spin.setRange(0.0, 100.0)
+        self.fill_all_trim_spin.setDecimals(1)
+        self.fill_all_trim_spin.setSingleStep(0.5)
+        self.fill_all_trim_spin.setValue(0.0)
+        self.fill_all_trim_spin.setSuffix(" mm")
+        self.fill_all_trim_spin.setToolTip(
+            "Cut a band around each hole before filling (0 = off)"
+        )
+        trim_all_row.addWidget(self.fill_all_trim_spin, 1)
+        fill_all_layout.addLayout(trim_all_row)
+        self.fill_all_fair_check = QCheckBox("Fair patch (smooth large holes)")
+        self.fill_all_fair_check.setToolTip(
+            "Relax filled patches into a smooth surface instead of flat triangles"
+        )
+        fill_all_layout.addWidget(self.fill_all_fair_check)
+        self.fill_all_smooth_check = QCheckBox("Smooth edge (even out ragged rim)")
+        self.fill_all_smooth_check.setToolTip(
+            "Even out ragged rims before filling them"
+        )
+        fill_all_layout.addWidget(self.fill_all_smooth_check)
+        fill_all_layout.addWidget(
+            self._hint_label(
+                "Fills holes in the whole model — no selection needed."
+            )
+        )
+        self._model_pages["fill_all"] = fill_all_page
+
+        close_all_page = QWidget()
+        close_all_layout = QVBoxLayout(close_all_page)
+        close_all_layout.setContentsMargins(0, 0, 0, 0)
+        close_all_layout.setSpacing(6)
+        close_all_row = QHBoxLayout()
+        close_all_row.addWidget(QLabel("End length:"))
+        self.close_all_end_spin = QDoubleSpinBox()
+        self.close_all_end_spin.setRange(0.0, 1000.0)
+        self.close_all_end_spin.setDecimals(1)
+        self.close_all_end_spin.setSingleStep(1.0)
+        self.close_all_end_spin.setValue(0.0)
+        self.close_all_end_spin.setSuffix(" mm")
+        self.close_all_end_spin.setToolTip(
+            "How far to extrude every opening outward before closing it "
+            "(0 = cap flush)"
+        )
+        close_all_row.addWidget(self.close_all_end_spin, 1)
+        close_all_layout.addLayout(close_all_row)
+        self.close_all_smooth_check = QCheckBox("Smooth edge (even out ragged rim)")
+        close_all_layout.addWidget(self.close_all_smooth_check)
+        close_all_layout.addWidget(
+            self._hint_label(
+                "Caps every open boundary of the whole model — no selection needed."
+            )
+        )
+        self._model_pages["close_all"] = close_all_page
+
+        wall_all_page = QWidget()
+        wall_all_layout = QVBoxLayout(wall_all_page)
+        wall_all_layout.setContentsMargins(0, 0, 0, 0)
+        wall_all_layout.setSpacing(6)
+        wall_all_row = QHBoxLayout()
+        wall_all_row.addWidget(QLabel("Thickness:"))
+        self.wall_all_spin = QDoubleSpinBox()
+        self.wall_all_spin.setRange(0.1, 1000.0)
+        self.wall_all_spin.setDecimals(1)
+        self.wall_all_spin.setSingleStep(0.5)
+        self.wall_all_spin.setValue(2.0)
+        self.wall_all_spin.setSuffix(" mm")
+        self.wall_all_spin.setToolTip("Wall thickness")
+        wall_all_row.addWidget(self.wall_all_spin, 1)
+        self.wall_all_dir_combo = QComboBox()
+        self.wall_all_dir_combo.addItem("Outward", "outward")
+        self.wall_all_dir_combo.addItem("Inward", "inward")
+        self.wall_all_dir_combo.addItem("Both", "both")
+        self.wall_all_dir_combo.setToolTip(
+            "Direction the wall grows from the whole open surface"
+        )
+        wall_all_row.addWidget(self.wall_all_dir_combo, 1)
+        wall_all_layout.addLayout(wall_all_row)
+        wall_all_layout.addWidget(
+            self._hint_label(
+                "Turns the whole open surface into a closed wall; "
+                "needs an open surface (not watertight)."
+            )
+        )
+        self._model_pages["wall_all"] = wall_all_page
 
         poisson_page = QWidget()
         poisson_layout = QVBoxLayout(poisson_page)
@@ -726,10 +897,104 @@ class MainWindow(QMainWindow):
         place_layout.setSpacing(6)
         place_layout.addWidget(
             self._hint_label(
-                "Centers the model on the bed: center XY, bottom at Z = 0."
+                "Centers the model in XY with its lowest point at Z = 0."
             )
         )
         self._model_pages["place"] = place_page
+
+        plane_page = QWidget()
+        plane_layout = QVBoxLayout(plane_page)
+        plane_layout.setContentsMargins(0, 0, 0, 0)
+        plane_layout.setSpacing(6)
+        plane_row = QHBoxLayout()
+        self.plane_axis_combo = QComboBox()
+        self.plane_axis_combo.addItem("X", "x")
+        self.plane_axis_combo.addItem("Y", "y")
+        self.plane_axis_combo.addItem("Z", "z")
+        self.plane_axis_combo.setCurrentIndex(2)
+        self.plane_axis_combo.currentIndexChanged.connect(self._update_plane_default)
+        plane_row.addWidget(QLabel("Axis:"))
+        plane_row.addWidget(self.plane_axis_combo, 1)
+        plane_row.addWidget(QLabel("At:"))
+        self.plane_at_spin = QDoubleSpinBox()
+        self.plane_at_spin.setRange(-100000.0, 100000.0)
+        self.plane_at_spin.setDecimals(2)
+        self.plane_at_spin.setSingleStep(1.0)
+        self.plane_at_spin.setValue(0.0)
+        self.plane_at_spin.setSuffix(" mm")
+        self.plane_at_spin.setToolTip(
+            "Coordinate of the cutting plane along the chosen axis"
+        )
+        plane_row.addWidget(self.plane_at_spin, 1)
+        self.plane_keep_combo = QComboBox()
+        self.plane_keep_combo.addItem("Keep below", "below")
+        self.plane_keep_combo.addItem("Keep above", "above")
+        plane_row.addWidget(self.plane_keep_combo, 1)
+        plane_layout.addLayout(plane_row)
+        plane_layout.addWidget(
+            self._hint_label(
+                "Cuts the model with a plane and caps the cut with faces."
+            )
+        )
+        self._model_pages["plane_cut"] = plane_page
+
+        remesh_page = QWidget()
+        remesh_layout = QVBoxLayout(remesh_page)
+        remesh_layout.setContentsMargins(0, 0, 0, 0)
+        remesh_layout.setSpacing(6)
+        remesh_row = QHBoxLayout()
+        remesh_row.addWidget(QLabel("Target edge:"))
+        self.remesh_spin = QDoubleSpinBox()
+        self.remesh_spin.setRange(0.05, 100.0)
+        self.remesh_spin.setDecimals(2)
+        self.remesh_spin.setSingleStep(0.1)
+        self.remesh_spin.setValue(1.0)
+        self.remesh_spin.setSuffix(" mm")
+        self.remesh_spin.setToolTip(
+            "Desired triangle edge length; smaller = finer mesh"
+        )
+        remesh_row.addWidget(self.remesh_spin, 1)
+        remesh_layout.addLayout(remesh_row)
+        remesh_layout.addWidget(
+            self._hint_label(
+                "Rebuilds the surface with near-uniform triangles; keeps the shape."
+            )
+        )
+        self._model_pages["remesh"] = remesh_page
+
+        normals_page = QWidget()
+        normals_layout = QVBoxLayout(normals_page)
+        normals_layout.setContentsMargins(0, 0, 0, 0)
+        normals_layout.setSpacing(6)
+        normals_layout.addWidget(
+            self._hint_label(
+                "Makes all faces point consistently outward (fixes inverted normals)."
+            )
+        )
+        self._model_pages["normals"] = normals_page
+
+        meshfix_page = QWidget()
+        meshfix_layout = QVBoxLayout(meshfix_page)
+        meshfix_layout.setContentsMargins(0, 0, 0, 0)
+        meshfix_layout.setSpacing(6)
+        meshfix_layout.addWidget(
+            self._hint_label(
+                "Repairs self-intersections and broken topology with MeshFix; "
+                "may take a few seconds and slightly change the shape."
+            )
+        )
+        self._model_pages["meshfix"] = meshfix_page
+
+        spikes_page = QWidget()
+        spikes_layout = QVBoxLayout(spikes_page)
+        spikes_layout.setContentsMargins(0, 0, 0, 0)
+        spikes_layout.setSpacing(6)
+        spikes_layout.addWidget(
+            self._hint_label(
+                "Pulls needle vertices back to their neighbours (removes spikes)."
+            )
+        )
+        self._model_pages["spikes"] = spikes_page
 
         for page in self._model_pages.values():
             model_layout.addWidget(page)
@@ -765,12 +1030,182 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.log_header)
         layout.addWidget(self.log_content, 1)
 
+        ai_panel = QFrame()
+        ai_panel.setObjectName("aipanel")
+        ai_panel.setStyleSheet(
+            "#aipanel { background: #232323; border: 1px solid #3c3c3c;"
+            " border-radius: 6px; }"
+        )
+        ai_panel_layout = QVBoxLayout(ai_panel)
+        ai_panel_layout.setContentsMargins(12, 8, 12, 10)
+        ai_panel_layout.setSpacing(6)
+
+        self.ai_header, self.ai_content, ai_layout = self._collapsible(
+            "AI Assistant", expanded=True
+        )
+        self.ai_enabled_check = QCheckBox("Use AI assistant")
+        self.ai_enabled_check.setToolTip(
+            "Off by default: nothing is sent anywhere. On: your question and the "
+            "model state (diagnostics, settings, log tail) go to the server below."
+        )
+        ai_layout.addWidget(self.ai_enabled_check)
+        self.ai_status_label = QLabel("")
+        self.ai_status_label.setWordWrap(True)
+        self.ai_status_label.setStyleSheet("color: #999; font-size: 11px;")
+        ai_layout.addWidget(self.ai_status_label)
+
+        self.ai_body = QWidget()
+        ai_body_layout = QVBoxLayout(self.ai_body)
+        ai_body_layout.setContentsMargins(0, 0, 0, 0)
+        ai_body_layout.setSpacing(6)
+
+        self.ai_conn_toggle = QPushButton("▸ Connection settings")
+        self.ai_conn_toggle.setCheckable(True)
+        self.ai_conn_toggle.setStyleSheet(
+            "QPushButton { text-align: left; font-weight: 600; color: #999;"
+            " background: transparent; border: none; padding: 2px 0; }"
+            "QPushButton:hover { color: #ccc; }"
+            "QPushButton:pressed { background: transparent; color: #fff; }"
+            "QPushButton:checked { background: transparent; color: #ccc;"
+            " border: none; }"
+            "QPushButton:checked:hover { background: transparent; color: #fff; }"
+        )
+        self.ai_conn_toggle.toggled.connect(lambda _: self._update_ai_ui())
+        ai_body_layout.addWidget(self.ai_conn_toggle)
+
+        self.ai_conn_widget = QWidget()
+        ai_conn_layout = QVBoxLayout(self.ai_conn_widget)
+        ai_conn_layout.setContentsMargins(0, 0, 0, 0)
+        ai_conn_layout.setSpacing(6)
+        url_row = QHBoxLayout()
+        url_row.addWidget(QLabel("Server:"))
+        self.ai_url_edit = QLineEdit()
+        self.ai_url_edit.setPlaceholderText(ai.DEFAULT_URL)
+        self.ai_url_edit.setToolTip(
+            "OpenAI-compatible API address: a local llama-server / Ollama / LM Studio "
+            "or a cloud provider (OpenAI, OpenRouter, …)"
+        )
+        url_row.addWidget(self.ai_url_edit, 1)
+        ai_conn_layout.addLayout(url_row)
+        model_row = QHBoxLayout()
+        model_row.addWidget(QLabel("Model:"))
+        self.ai_model_edit = QLineEdit()
+        self.ai_model_edit.setPlaceholderText("auto (first model on the server)")
+        self.ai_model_edit.setToolTip(
+            "Model name sent to the server; leave empty to use the first model "
+            "the server lists"
+        )
+        model_row.addWidget(self.ai_model_edit, 1)
+        ai_conn_layout.addLayout(model_row)
+        key_row = QHBoxLayout()
+        key_row.addWidget(QLabel("API key:"))
+        self.ai_key_edit = QLineEdit()
+        self.ai_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ai_key_edit.setPlaceholderText("optional — for cloud servers")
+        self.ai_key_edit.setToolTip(
+            "Bearer token for cloud servers; leave empty for a local server. "
+            "Stored in the local app settings."
+        )
+        key_row.addWidget(self.ai_key_edit, 1)
+        ai_conn_layout.addLayout(key_row)
+        test_row = QHBoxLayout()
+        self.ai_test_btn = QPushButton("Test connection")
+        self.ai_test_btn.clicked.connect(self.ai_test_connection)
+        test_row.addWidget(self.ai_test_btn)
+        self.ai_conn_label = QLabel("")
+        self.ai_conn_label.setWordWrap(True)
+        self.ai_conn_label.setStyleSheet("color: #999; font-size: 11px;")
+        test_row.addWidget(self.ai_conn_label, 1)
+        ai_conn_layout.addLayout(test_row)
+        self.ai_hint = self._hint_label(
+            "Any OpenAI-compatible server works — local or cloud. Only the "
+            "model state text and your question are sent, never the mesh file."
+        )
+        ai_conn_layout.addWidget(self.ai_hint)
+        ai_body_layout.addWidget(self.ai_conn_widget)
+
+        quick_row = QHBoxLayout()
+        self.ai_quick_btns: list[QPushButton] = []
+        for label, prompt, agent_mode in (
+            (
+                "What's wrong?",
+                "What is wrong with this model?",
+                False,
+            ),
+            (
+                "What next?",
+                "What should I do next to fix this model?",
+                False,
+            ),
+            (
+                "Fix it",
+                "Fix the model yourself: run the safe repair steps, then explain what you did.",
+                True,
+            ),
+        ):
+            btn = QPushButton(label)
+            btn.clicked.connect(
+                lambda _=False, p=prompt, a=agent_mode: self._ai_quick(p, a)
+            )
+            quick_row.addWidget(btn)
+            self.ai_quick_btns.append(btn)
+        ai_body_layout.addLayout(quick_row)
+
+        self.ai_chat = QPlainTextEdit()
+        self.ai_chat.setReadOnly(True)
+        self.ai_chat.setMinimumHeight(90)
+        self.ai_chat.setMaximumHeight(150)
+        self.ai_chat.setPlaceholderText("Ask about the loaded model…")
+        ai_body_layout.addWidget(self.ai_chat)
+
+        self.ai_suggest_btn = QPushButton("")
+        self.ai_suggest_btn.setToolTip(
+            "Run the step suggested by the assistant (Undo reverts it)"
+        )
+        self.ai_suggest_btn.clicked.connect(self._apply_ai_suggestion)
+        self.ai_suggest_btn.setVisible(False)
+        ai_body_layout.addWidget(self.ai_suggest_btn)
+
+        ask_row = QHBoxLayout()
+        self.ai_input = QLineEdit()
+        self.ai_input.setPlaceholderText("Ask the assistant…")
+        self.ai_input.returnPressed.connect(lambda: self.ai_ask())
+        ask_row.addWidget(self.ai_input, 1)
+        self.ai_send_btn = QPushButton("Ask")
+        self.ai_send_btn.clicked.connect(lambda: self.ai_ask())
+        ask_row.addWidget(self.ai_send_btn)
+        self.ai_clear_btn = QPushButton("Clear")
+        self.ai_clear_btn.setToolTip("Clear the chat history")
+        self.ai_clear_btn.clicked.connect(self._clear_ai_chat)
+        ask_row.addWidget(self.ai_clear_btn)
+        ai_body_layout.addLayout(ask_row)
+        self.ai_busy_label = QLabel("AI is thinking…")
+        self.ai_busy_label.setStyleSheet("color: #ffb74d; font-size: 11px;")
+        self.ai_busy_label.setVisible(False)
+        ai_body_layout.addWidget(self.ai_busy_label)
+        ai_layout.addWidget(self.ai_body)
+
+        ai_panel_layout.addWidget(self.ai_header)
+        ai_panel_layout.addWidget(self.ai_content)
+
+        self._load_ai_settings()
+        self.ai_enabled_check.toggled.connect(self._on_ai_toggled)
+        for edit in (self.ai_url_edit, self.ai_model_edit, self.ai_key_edit):
+            edit.editingFinished.connect(self._on_ai_settings_edited)
+        self.ai_header.toggled.connect(lambda _: self._update_ai_ui())
+        self._update_ai_ui()
+
+        left_col = QWidget()
+        left_col.setFixedWidth(400)
+        left_layout = QVBoxLayout(left_col)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(0)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(panel)
-        scroll.setFixedWidth(400)
         scroll.setFrameShape(QFrame.NoFrame)
-        root.addWidget(scroll)
+        left_layout.addWidget(scroll, 1)
+        root.addWidget(left_col)
 
         view_area = QWidget()
         view_layout = QVBoxLayout(view_area)
@@ -810,10 +1245,64 @@ class MainWindow(QMainWindow):
         self.edges_check = QCheckBox("Show edges")
         self.edges_check.toggled.connect(lambda _: self.render_mesh(False))
         bar.addWidget(self.edges_check)
+        self.report_btn = QPushButton("▸ Model report")
+        self.report_btn.setCheckable(True)
+        self.report_btn.setToolTip("Show or hide the model report")
+        self.report_btn.toggled.connect(self._on_report_toggled)
+        bar.addWidget(self.report_btn)
         view_layout.addWidget(topbar)
+
+        self.report_panel = QFrame()
+        self.report_panel.setObjectName("reportpanel")
+        self.report_panel.setStyleSheet(
+            "#reportpanel { background: #f7f9fb; border: 1px solid #c9d3dd;"
+            " border-radius: 6px; }"
+        )
+        report_layout = QVBoxLayout(self.report_panel)
+        report_layout.setContentsMargins(8, 8, 8, 8)
+        self.status_label = QLabel("")
+        self.status_label.setWordWrap(True)
+        self.status_label.setTextFormat(Qt.RichText)
+        self.status_label.setStyleSheet(
+            "padding: 4px; background: transparent; color: #1f2933;"
+        )
+        report_layout.addWidget(self.status_label)
+        self.report_panel.setVisible(False)
 
         self.plotter = QtInteractor(view_area)
         view_layout.addWidget(self.plotter, 1)
+
+        self.view_area = view_area
+        self.ai_panel = ai_panel
+        self.ai_panel.setParent(view_area)
+        self.ai_panel.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+        self.report_panel.setParent(view_area)
+        self.report_panel.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+        view_area.installEventFilter(self)
+        self.ai_panel.installEventFilter(self)
+        self.report_panel.installEventFilter(self)
+
+        self.busy_frame = QFrame()
+        self.busy_frame.setObjectName("busybar")
+        self.busy_frame.setStyleSheet(
+            "#busybar { background: #262626; border-top: 1px solid #3c3c3c; }"
+        )
+        busy_layout = QHBoxLayout(self.busy_frame)
+        busy_layout.setContentsMargins(10, 6, 10, 6)
+        busy_layout.setSpacing(8)
+        self.busy_spin = QLabel(SPINNER[0])
+        self.busy_spin.setStyleSheet("font-size: 18px;")
+        self.busy_label = QLabel("Working…")
+        self.busy_bar = QProgressBar()
+        self.busy_bar.setRange(0, 0)
+        self.busy_bar.setTextVisible(False)
+        self.busy_bar.setFixedHeight(6)
+        self.busy_bar.setFixedWidth(240)
+        busy_layout.addWidget(self.busy_spin)
+        busy_layout.addWidget(self.busy_label, 1)
+        busy_layout.addWidget(self.busy_bar)
+        self.busy_frame.setVisible(False)
+        view_layout.addWidget(self.busy_frame)
         root.addWidget(view_area, 1)
         self.setCentralWidget(central)
 
@@ -850,6 +1339,64 @@ class MainWindow(QMainWindow):
         return label
 
     @staticmethod
+    def _tool_icon(kind: str) -> QIcon:
+        size = 48
+        pm = QPixmap(size, size)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        ink = QColor("#e8edf2")
+        pen = QPen(ink, 3.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if kind == "brush":
+            p.drawLine(QPointF(37.0, 11.0), QPointF(24.0, 24.0))
+            path = QPainterPath()
+            path.moveTo(23.0, 23.0)
+            path.cubicTo(17.0, 25.0, 12.0, 31.0, 11.0, 38.0)
+            path.cubicTo(19.0, 39.0, 28.0, 35.0, 29.0, 26.0)
+            path.closeSubpath()
+            p.setBrush(ink)
+            p.drawPath(path)
+        elif kind == "rect":
+            dashed = QPen(ink, 3.0, Qt.PenStyle.DashLine)
+            dashed.setCapStyle(Qt.PenCapStyle.FlatCap)
+            p.setPen(dashed)
+            p.drawRect(QRectF(10.0, 12.0, 28.0, 24.0))
+            p.setPen(QPen(ink, 3.0))
+            p.setBrush(ink)
+            for cx, cy in ((10.0, 12.0), (38.0, 12.0), (10.0, 36.0), (38.0, 36.0)):
+                p.drawRect(QRectF(cx - 2.5, cy - 2.5, 5.0, 5.0))
+        elif kind == "hole":
+            path = QPainterPath()
+            path.setFillRule(Qt.FillRule.OddEvenFill)
+            path.addEllipse(QPointF(24.0, 24.0), 15.0, 15.0)
+            path.addEllipse(QPointF(24.0, 24.0), 7.5, 7.5)
+            p.setBrush(ink)
+            p.drawPath(path)
+        elif kind == "part":
+            path = QPainterPath()
+            path.moveTo(11.0, 17.0)
+            path.lineTo(18.0, 17.0)
+            path.cubicTo(17.0, 10.0, 31.0, 10.0, 30.0, 17.0)
+            path.lineTo(37.0, 17.0)
+            path.lineTo(37.0, 23.0)
+            path.cubicTo(30.0, 22.0, 30.0, 34.0, 37.0, 33.0)
+            path.lineTo(37.0, 39.0)
+            path.lineTo(11.0, 39.0)
+            path.closeSubpath()
+            fill = QColor(ink)
+            fill.setAlpha(70)
+            p.setBrush(fill)
+            p.drawPath(path)
+            p.setBrush(ink)
+            p.drawEllipse(QPointF(24.0, 17.0), 4.0, 4.0)
+        p.end()
+        return QIcon(pm)
+
+    @staticmethod
     def _write_check_icon() -> str:
         path = Path(tempfile.gettempdir()) / "meshfix_ui" / "check.png"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -868,10 +1415,19 @@ class MainWindow(QMainWindow):
         img.save(str(path))
         return path.as_posix()
 
-    def _on_tool_combo_changed(self, *_):
-        tool = self.tool_combo.currentData()
-        if tool:
-            self.set_tool(tool)
+    def _on_tool_btn_clicked(self, key: str, checked: bool):
+        self.set_tool(key if checked else "orbit")
+
+    def _sync_tool_buttons(self):
+        for key, btn in self.tool_buttons.items():
+            btn.setChecked(key == self.tool)
+
+    def _on_report_toggled(self, checked: bool):
+        self.report_panel.setVisible(checked)
+        self.report_btn.setText(("▾ " if checked else "▸ ") + "Model report")
+        if checked:
+            self._position_report_overlay()
+            self.report_panel.raise_()
 
     def _on_sel_action_changed(self, *_):
         action = self.sel_action_combo.currentData()
@@ -905,12 +1461,30 @@ class MainWindow(QMainWindow):
     def _apply_model_action(self):
         action = self.model_action_combo.currentData()
         {
+            "fill_all": self.do_fill_holes_all,
+            "close_all": self.do_close_ends_all,
+            "wall_all": self.do_make_wall_all,
             "poisson": self.do_poisson,
             "loose": self.do_remove_loose_parts,
             "smooth": self.do_smooth,
             "simplify": self.do_decimate,
             "place": self.do_place,
+            "plane_cut": self.do_plane_cut,
+            "remesh": self.do_remesh,
+            "normals": self.do_fix_normals,
+            "meshfix": self.do_meshfix,
+            "spikes": self.do_remove_spikes,
         }[action]()
+
+    def _update_plane_default(self, *_):
+        if self._diag is None:
+            return
+        axis = self.plane_axis_combo.currentData()
+        index = {"x": 0, "y": 1, "z": 2}.get(axis, 2)
+        center = 0.5 * (
+            float(self._diag.bbox_min[index]) + float(self._diag.bbox_max[index])
+        )
+        self.plane_at_spin.setValue(center)
 
     def _build_shortcuts(self):
         def shortcut(seq, handler):
@@ -923,7 +1497,6 @@ class MainWindow(QMainWindow):
             shortcut(QKeySequence.StandardKey.Redo, self.redo),
             shortcut("Ctrl+Shift+Z", self.redo),
             shortcut(QKeySequence(Qt.Key.Key_Escape), self._escape),
-            shortcut("V", lambda: self.set_tool("orbit")),
             shortcut("B", lambda: self.set_tool("brush")),
             shortcut("R", lambda: self.set_tool("rect")),
             shortcut("H", lambda: self.set_tool("hole")),
@@ -1034,6 +1607,1136 @@ class MainWindow(QMainWindow):
             )
         self.repair_summary.setText(" · ".join(parts) if parts else "All steps off")
 
+    def _load_ai_settings(self):
+        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        self.ai_enabled_check.setChecked(
+            settings.value("ai/enabled", False, type=bool)
+        )
+        self.ai_url_edit.setText(str(settings.value("ai/url", ai.DEFAULT_URL)))
+        self.ai_model_edit.setText(str(settings.value("ai/model", "")))
+        self.ai_key_edit.setText(str(settings.value("ai/key", "")))
+        self.ai_conn_toggle.blockSignals(True)
+        self.ai_conn_toggle.setChecked(self._ai_conn_filled())
+        self.ai_conn_toggle.blockSignals(False)
+
+    def _ai_conn_filled(self) -> bool:
+        url = self.ai_url_edit.text().strip()
+        return bool(
+            (url and url != ai.DEFAULT_URL)
+            or self.ai_model_edit.text().strip()
+            or self.ai_key_edit.text().strip()
+        )
+
+    def _save_ai_settings(self, *_):
+        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        settings.setValue("ai/enabled", self.ai_enabled_check.isChecked())
+        settings.setValue("ai/url", self.ai_url_edit.text().strip())
+        settings.setValue("ai/model", self.ai_model_edit.text().strip())
+        settings.setValue("ai/key", self.ai_key_edit.text().strip())
+        settings.sync()
+
+    def _on_ai_toggled(self, checked: bool):
+        self._save_ai_settings()
+        if checked:
+            url = self.ai_url_edit.text().strip() or "not set"
+            self.log(f"AI assistant on — server: {url}")
+        else:
+            self.log("AI assistant off — nothing is sent")
+        self._update_ai_ui()
+
+    def _on_ai_settings_edited(self):
+        self._save_ai_settings()
+        filled = self._ai_conn_filled()
+        if self.ai_conn_toggle.isChecked() != filled:
+            self.ai_conn_toggle.blockSignals(True)
+            self.ai_conn_toggle.setChecked(filled)
+            self.ai_conn_toggle.blockSignals(False)
+        self._update_ai_ui()
+
+    def _ai_config(self) -> ai.AIConfig:
+        return ai.AIConfig(
+            base_url=self.ai_url_edit.text().strip(),
+            model=self.ai_model_edit.text().strip(),
+            api_key=self.ai_key_edit.text().strip(),
+        )
+
+    def _relayout_ai(self):
+        self.ai_content.layout().activate()
+        self.ai_content.adjustSize()
+        parent = self.ai_content.parentWidget()
+        if parent is not None and parent.layout() is not None:
+            parent.layout().activate()
+        self._position_ai_overlay()
+
+    def _position_ai_overlay(self):
+        if getattr(self, "_positioning_ai", False):
+            return
+        panel = getattr(self, "ai_panel", None)
+        if panel is None or not hasattr(self, "plotter"):
+            return
+        geo = self.plotter.geometry()
+        if geo.width() <= 0 or geo.height() <= 0:
+            return
+        self._positioning_ai = True
+        try:
+            layout = panel.layout()
+            if layout is not None:
+                layout.activate()
+            width = min(380, max(240, geo.width() - 16))
+            height = panel.sizeHint().height()
+            if layout is not None and layout.hasHeightForWidth():
+                hfw = layout.heightForWidth(width)
+                if hfw > 0:
+                    height = hfw
+            panel.resize(width, max(height, panel.minimumSizeHint().height()))
+            x = geo.x() + geo.width() - width - 8
+            y = geo.y() + geo.height() - height - 8
+            x = max(geo.x() + 8, x)
+            y = max(0, y)
+            panel.move(x, y)
+            panel.raise_()
+            report = getattr(self, "report_panel", None)
+            if report is not None and report.isVisible():
+                report.raise_()
+        finally:
+            self._positioning_ai = False
+
+    def _position_report_overlay(self):
+        if getattr(self, "_positioning_report", False):
+            return
+        panel = getattr(self, "report_panel", None)
+        if panel is None or not hasattr(self, "plotter"):
+            return
+        geo = self.plotter.geometry()
+        if geo.width() <= 0 or geo.height() <= 0:
+            return
+        self._positioning_report = True
+        try:
+            layout = panel.layout()
+            if layout is not None:
+                layout.activate()
+            width = min(360, max(240, geo.width() - 16))
+            height = panel.sizeHint().height()
+            if layout is not None and layout.hasHeightForWidth():
+                hfw = layout.heightForWidth(width)
+                if hfw > 0:
+                    height = hfw
+            panel.resize(width, max(height, panel.minimumSizeHint().height()))
+            x = geo.x() + geo.width() - width - 8
+            y = geo.y() + 8
+            x = max(geo.x() + 8, x)
+            y = max(0, y)
+            panel.move(x, y)
+            panel.raise_()
+        finally:
+            self._positioning_report = False
+
+    def _update_ai_ui(self):
+        enabled = self.ai_enabled_check.isChecked()
+        busy = self._ai_busy
+        show_suggest = (
+            enabled
+            and not busy
+            and self._ai_suggestion is not None
+            and self.mesh is not None
+        )
+        show_conn = enabled and self.ai_conn_toggle.isChecked()
+        state = (enabled, busy, show_suggest, show_conn)
+        self.ai_body.setVisible(enabled)
+        for btn in self.ai_quick_btns:
+            btn.setEnabled(enabled and not busy)
+        self.ai_send_btn.setEnabled(enabled and not busy)
+        self.ai_input.setEnabled(enabled and not busy)
+        self.ai_clear_btn.setEnabled(enabled and not busy)
+        self.ai_test_btn.setEnabled(enabled and not busy)
+        for edit in (self.ai_url_edit, self.ai_model_edit, self.ai_key_edit):
+            edit.setEnabled(enabled)
+        working = self._ai_agent is not None and not self._ai_workers
+        self.ai_busy_label.setText("AI is working…" if working else "AI is thinking…")
+        self.ai_busy_label.setVisible(busy)
+        self.ai_suggest_btn.setVisible(show_suggest)
+        self.ai_conn_toggle.setVisible(enabled)
+        self.ai_conn_widget.setVisible(show_conn)
+        conn_text = ("▾ " if self.ai_conn_toggle.isChecked() else "▸ ") + "Connection settings"
+        if self.ai_conn_toggle.text() != conn_text:
+            self.ai_conn_toggle.setText(conn_text)
+        if self._ai_suggestion is not None:
+            self.ai_suggest_btn.setText("Apply: " + self._ai_suggestion.label)
+        if enabled:
+            url = self.ai_url_edit.text().strip() or "server not set"
+            status = f"AI is ON — server: {url}"
+            style = "color: #66bb6a; font-size: 11px;"
+        else:
+            status = "AI is OFF — nothing leaves this computer"
+            style = "color: #999; font-size: 11px;"
+        if self.ai_status_label.text() != status:
+            self.ai_status_label.setText(status)
+            self.ai_status_label.setStyleSheet(style)
+        arrow = "▾ " if self.ai_header.isChecked() else "▸ "
+        title = arrow + ("AI Assistant · ON" if enabled else "AI Assistant · off")
+        if self.ai_header.text() != title:
+            self.ai_header.setText(title)
+        if state != getattr(self, "_ai_ui_state", None):
+            self._ai_ui_state = state
+            self._relayout_ai()
+        self._position_ai_overlay()
+
+    @staticmethod
+    def _diag_state(d: core.Diagnostics) -> dict:
+        return {
+            "watertight": d.watertight,
+            "shells": d.components,
+            "hole_count": len(d.holes),
+            "hole_diameters": list(d.hole_diameters),
+            "hole_info": [
+                {
+                    "diameter": float(h.diameter),
+                    "edges": int(h.edges),
+                    "circularity": round(float(h.circularity), 3),
+                    "planarity": round(float(h.planarity), 3),
+                    "tube": round(float(h.tube), 3),
+                    "kind": h.kind,
+                    "reason": h.reason,
+                }
+                for h in d.hole_info
+            ],
+            "non_manifold_edges": d.non_manifold_edges,
+            "boundary_edges": d.boundary_edges,
+            "non_manifold_vertices": d.non_manifold_vertices,
+            "self_intersections": d.self_intersections,
+            "spikes": d.spikes,
+            "rough_faces": d.rough_faces,
+            "volume": float(d.volume),
+            "size": [float(x) for x in d.size],
+            "bbox_min": [float(x) for x in d.bbox_min],
+            "bbox_max": [float(x) for x in d.bbox_max],
+            "print_ready": d.print_ready,
+        }
+
+    def _hole_loops_info(self):
+        if self.mesh is None:
+            return [], []
+        loops = core.boundary_loops(self.mesh.faces, len(self.mesh.vertices))
+        if not loops:
+            return [], []
+        d = self._diag
+        if d is not None and len(d.hole_info) == len(loops):
+            info = d.hole_info
+        else:
+            info = core.classify_holes(self.mesh.vertices, self.mesh.faces, loops)
+        return loops, info
+
+    def _selected_hole_info(self, loops=None, info=None) -> list[dict]:
+        if (
+            self.mesh is None
+            or self.selected is None
+            or not self.selected.any()
+        ):
+            return []
+        if loops is None or info is None:
+            loops, info = self._hole_loops_info()
+        if not loops:
+            return []
+        sel_verts = set(np.unique(self.mesh.faces[self.selected]).tolist())
+        out: list[dict] = []
+        for i, (loop, hole) in enumerate(zip(loops, info)):
+            if any(int(v) in sel_verts for v in loop):
+                out.append(
+                    {
+                        "index": i + 1,
+                        "diameter": float(hole.diameter),
+                        "kind": hole.kind,
+                    }
+                )
+        return out
+
+    def _ai_state(self) -> dict:
+        d = self._diag
+        selected = self.selected is not None and bool(self.selected.any())
+        state: dict = {
+            "loaded": self.mesh is not None,
+            "file": self._file_name,
+            "settings": self._repair_settings(),
+            "last_repair": self._last_repair_summary,
+            "selected_faces": (
+                int(self.selected.sum()) if self.selected is not None else 0
+            ),
+            "selected_holes": (
+                self._selected_hole_info() if self.mesh is not None and selected else []
+            ),
+            "log_tail": self.report.toPlainText().splitlines()[-12:],
+        }
+        if self.mesh is not None:
+            state["triangles"] = len(self.mesh.faces)
+        if d is not None:
+            state.update(self._diag_state(d))
+        return state
+
+    def _ai_append(self, who: str, text: str):
+        self.ai_chat.appendPlainText(f"{who}: {text}")
+
+    def _ai_show_error(self, message: str):
+        self._ai_append("AI error", message)
+        self.log("AI error: " + message)
+
+    def _set_ai_suggestion(self, suggestion: ai.AISuggestion | None):
+        self._ai_suggestion = suggestion
+        if suggestion is not None:
+            self.ai_suggest_btn.setText("Apply: " + suggestion.label)
+        self.ai_suggest_btn.setVisible(
+            suggestion is not None
+            and self.ai_enabled_check.isChecked()
+            and self.mesh is not None
+            and not self._ai_busy
+        )
+
+    def _reset_ai_chat(self):
+        self._ai_history.clear()
+        self._ai_agent = None
+        self.ai_chat.clear()
+        self._set_ai_suggestion(None)
+
+    def _clear_ai_chat(self):
+        if self._ai_busy:
+            return
+        self._reset_ai_chat()
+        self.log("AI chat cleared")
+        self._update_ai_ui()
+
+    def _ai_quick(self, prompt: str, agent_mode: bool):
+        if agent_mode and self.selected is not None and self.selected.any():
+            prompt = (
+                "Fix the selected faces yourself: work only on the current "
+                "selection with selection actions, then explain what you did."
+            )
+        self.ai_ask(prompt, agent=agent_mode)
+
+    def ai_ask(self, question: str | None = None, agent: bool = False):
+        if not self.ai_enabled_check.isChecked() or self._ai_busy:
+            return
+        text = (self.ai_input.text() if question is None else question).strip()
+        if not text:
+            return
+        if not agent:
+            agent = ai.wants_agent(text)
+        if question is None:
+            self.ai_input.clear()
+        if agent and self._ai_agent is None:
+            self._ai_agent = {
+                "round": 0,
+                "actions": [],
+                "index": 0,
+                "results": [],
+                "selection_only": ai.selection_only(text),
+            }
+        self._ai_start(text, agent=agent, show_user=True)
+
+    def _ai_start(self, text: str, agent: bool = False, show_user: bool = True):
+        config = self._ai_config()
+        try:
+            ai.chat_endpoint(config.base_url)
+        except ai.AIError as exc:
+            self._ai_show_error(str(exc))
+            self._ai_agent = None
+            self._update_ai_ui()
+            return
+        state = self._ai_state()
+        need_diag = self.mesh is not None and self._diag is None
+        mesh = self.mesh
+        history = list(self._ai_history)
+        if show_user:
+            self._ai_append("You", text)
+        self._set_ai_suggestion(None)
+
+        def work():
+            if need_diag:
+                d = core.diagnose(mesh)
+                state.update(self._diag_state(d))
+            messages = ai.build_messages(
+                ai.build_state_text(state), history, text, agent=agent
+            )
+            return ai.chat(config, messages)
+
+        worker = Worker(work, self)
+        worker.done.connect(lambda result: self._finish_ai(worker, text, result, None))
+        worker.failed.connect(lambda msg: self._finish_ai(worker, text, None, msg))
+        self._ai_workers.append(worker)
+        self._update_ai_ui()
+        worker.start()
+
+    def _finish_ai(self, worker, question, result, error):
+        worker.wait(2000)
+        self._ai_workers = [w for w in self._ai_workers if w is not worker]
+        agent = self._ai_agent
+        if error is not None:
+            self._ai_show_error(error)
+            if agent is not None:
+                self._ai_agent = None
+            self._update_ai_ui()
+            return
+        if agent is not None:
+            answer, actions = ai.parse_actions(str(result))
+            if answer:
+                self._ai_append("AI", answer)
+            self._ai_history.append({"role": "user", "content": question})
+            self._ai_history.append(
+                {"role": "assistant", "content": answer or "(running actions)"}
+            )
+            self._ai_history = self._ai_history[-12:]
+            state = self._ai_state()
+            clean: list[ai.AISuggestion] = list(actions)
+            notes: list[str] = []
+            inferred = ai.infer_region_selects(question)
+            fallback: list[ai.AISuggestion] = []
+            if agent["round"] == 0 and not agent.get("selection_only"):
+                fallback = ai.fallback_actions(question, state)
+            if agent.get("selection_only"):
+                dropped = [
+                    a for a in clean if a.action not in ai.SELECT_ACTIONS
+                ]
+                if dropped:
+                    clean = [
+                        a for a in clean if a.action in ai.SELECT_ACTIONS
+                    ]
+                    notes.append(
+                        "request asked only to select: ignored "
+                        + ", ".join(a.label for a in dropped[:3])
+                    )
+                if not any(a.action in ai.SELECT_ACTIONS for a in clean):
+                    if inferred:
+                        clean = inferred + clean
+                        notes.append("selected region from the request")
+            elif inferred and not any(
+                a.action in ai.SELECT_ACTIONS for a in clean
+            ):
+                if any(a.action in ai.SELECTION_ACTIONS for a in clean):
+                    clean = inferred + clean
+                    notes.append("selected region from the request")
+            if fallback:
+                fallback_targets = {
+                    a.action
+                    for a in fallback
+                    if a.action not in ai.SELECT_ACTIONS
+                }
+                clean_targets = {a.action for a in clean}
+                if not actions:
+                    clean = fallback
+                    notes.append(
+                        "no actions proposed by the model; running the matching action"
+                    )
+                    self.log("AI note: " + notes[-1])
+                elif fallback_targets and not (
+                    fallback_targets & clean_targets
+                ):
+                    if clean and all(
+                        a.action in ai.SELECT_ACTIONS for a in clean
+                    ):
+                        clean = clean + [
+                            a
+                            for a in fallback
+                            if a.action not in ai.SELECT_ACTIONS
+                        ]
+                        notes.append("added matching action from the request")
+                    else:
+                        clean = fallback
+                        notes.append("using matching action from the request")
+                if clean:
+                    agent["single_round"] = True
+            elif (
+                not actions
+                and agent["round"] == 0
+                and not agent.get("selection_only")
+            ):
+                plan = ai.safe_plan(state)
+                if plan:
+                    clean = plan
+                    notes.append(
+                        "no actions proposed by the model; running the safe plan"
+                    )
+                    self.log("AI note: " + notes[-1])
+            if notes:
+                self._ai_append("AI note", "; ".join(notes))
+            if clean and agent["round"] < ai.MAX_AGENT_ROUNDS:
+                agent["actions"] = clean
+                agent["index"] = 0
+                agent["results"] = []
+                self._ai_run_next_action()
+                return
+            if clean:
+                self._ai_append("AI note", "Stopped: step limit reached")
+            self._ai_agent = None
+            self._update_ai_ui()
+            return
+        answer, suggestion = ai.split_suggestion(str(result))
+        suggestion, note = ai.sanitize_action(suggestion, self._ai_state())
+        if note:
+            self.log("AI note: " + note)
+            answer = (answer + "\n" if answer else "") + f"Note: {note}"
+        self._ai_append("AI", answer)
+        self._ai_history.append({"role": "user", "content": question})
+        self._ai_history.append({"role": "assistant", "content": answer})
+        self._ai_history = self._ai_history[-12:]
+        self._set_ai_suggestion(suggestion)
+        self._update_ai_ui()
+
+    def _ai_run_next_action(self):
+        agent = self._ai_agent
+        if agent is None:
+            return
+        if agent["index"] >= len(agent["actions"]):
+            results = agent["results"]
+            if results:
+                self._ai_append("AI ran", "\n".join(f"• {r}" for r in results))
+                self._ai_history.append(
+                    {
+                        "role": "user",
+                        "content": "Action results:\n" + "\n".join(results),
+                    }
+                )
+                self._ai_history = self._ai_history[-12:]
+            agent["round"] += 1
+            if agent.get("selection_only") or agent.get("single_round"):
+                self._ai_agent = None
+                self._update_ai_ui()
+                return
+            if agent["round"] >= ai.MAX_AGENT_ROUNDS:
+                self._ai_agent = None
+                self._update_ai_ui()
+                return
+            self._ai_start(
+                "Continue: check the updated model state and either run more "
+                "actions with ACTION lines or give the final answer.",
+                agent=True,
+                show_user=False,
+            )
+            return
+        action = agent["actions"][agent["index"]]
+        safe, note = ai.sanitize_action(action, self._ai_state())
+        if note:
+            self._ai_append("AI note", note)
+            self.log("AI note: " + note)
+        if safe is None:
+            agent["results"].append(f"{action.label}: skipped")
+            agent["index"] += 1
+            self._update_buttons()
+            self._ai_run_next_action()
+            return
+        self._ai_execute_action(safe)
+
+    def _ai_execute_action(self, action: ai.AISuggestion):
+        agent = self._ai_agent
+        if agent is None:
+            return
+        if self.mesh is None or self._busy:
+            agent["results"].append(
+                f"{action.label}: skipped (another operation is running)"
+            )
+            agent["index"] += 1
+            self._ai_run_next_action()
+            return
+        if action.action in ai.SELECT_ACTIONS:
+            summary = self._ai_run_select_action(action)
+            self.log("AI result: " + summary)
+            agent["results"].append(summary)
+            agent["index"] += 1
+            self._update_busy_ui()
+            self._update_buttons()
+            self._ai_run_next_action()
+            return
+        mesh = self.mesh
+        opts = {
+            "settings": self._repair_settings(),
+            "smooth_steps": int(self.smooth_combo.currentData()),
+            "decimate_target": int(self.decimate_spin.value()),
+            "diag": self._diag,
+            "selection": (
+                self.selected.copy()
+                if self.selected is not None and self.selected.any()
+                else None
+            ),
+            "trim_mm": float(self.trim_spin.value()),
+            "smooth_edge": self.smooth_edge_check.isChecked(),
+            "close_length": float(self.close_end_spin.value()),
+            "wall_thickness": float(self.wall_spin.value()),
+            "wall_dir": self.wall_dir_combo.currentData(),
+            "sel_smooth_steps": int(self.sel_smooth_combo.currentData()),
+            "fair": self.fair_check.isChecked(),
+            "plane_axis": self.plane_axis_combo.currentData(),
+            "plane_at": float(self.plane_at_spin.value()),
+            "plane_keep": self.plane_keep_combo.currentData(),
+            "remesh_target": float(self.remesh_spin.value()),
+            "fill_all_max": float(self.fill_all_max_spin.value()),
+            "fill_all_trim": float(self.fill_all_trim_spin.value()),
+            "fill_all_smooth": self.fill_all_smooth_check.isChecked(),
+            "fill_all_fair": self.fill_all_fair_check.isChecked(),
+            "close_all_length": float(self.close_all_end_spin.value()),
+            "close_all_smooth": self.close_all_smooth_check.isChecked(),
+            "wall_all_thickness": float(self.wall_all_spin.value()),
+            "wall_all_dir": self.wall_all_dir_combo.currentData(),
+        }
+        label = action.label
+        self._op_label = "AI: " + label
+        self.log("AI action: " + label)
+
+        def work():
+            return self._ai_run_action_core(action, mesh, opts)
+
+        worker = Worker(work, self)
+        worker.done.connect(lambda result: self._ai_action_done(action, result, None))
+        worker.failed.connect(lambda msg: self._ai_action_done(action, None, msg))
+        self._worker = worker
+        self._update_busy_ui()
+        self._update_buttons()
+        worker.start()
+
+    def _ai_run_select_action(self, action: ai.AISuggestion) -> str:
+        if self.mesh is None:
+            return f"{action.label}: skipped, no model loaded"
+        name = action.action
+        if name == "select_clear":
+            if self.selected is None:
+                self.selected = np.zeros(len(self.mesh.faces), dtype=bool)
+            elif self.selected.any():
+                self._push_sel_history(self.selected)
+            self.selected[:] = False
+            self._update_selection()
+            self.log(f"AI: {action.label}")
+            return f"{action.label}: selection cleared"
+        if name in ("grow_selection", "shrink_selection"):
+            if self.selected is None or not self.selected.any():
+                return f"{action.label}: skipped, no faces are selected"
+            rings = max(1, int(action.params.get("rings", 1)))
+            before = self.selected.copy()
+            if name == "grow_selection":
+                mask = core.grow_face_mask(self.mesh, before, rings)
+            else:
+                mask = core.shrink_face_mask(self.mesh, before, rings)
+            if np.array_equal(mask, before):
+                return f"{action.label}: selection did not change"
+            self._push_sel_history(before)
+            self._gesture_mode = "replace"
+            self.selected = mask
+            self._update_selection()
+            count = int(mask.sum())
+            self.log(f"AI: {action.label} ({count} faces)")
+            return f"{action.label}: {count} faces selected"
+        key_map = {
+            "select_defects": "defects",
+            "select_holes": "holes",
+            "select_hole": "hole",
+            "select_boundary": "boundary",
+            "select_sharp": "sharp",
+            "select_planar": "planar",
+            "select_facing": "facing",
+            "select_outer": "outer",
+            "select_inner": "inner",
+            "select_rough": "rough",
+            "select_spikes": "spikes",
+            "select_selfint": "selfint",
+            "select_nonmanifold": "nonmanifold",
+            "select_shell": "shell",
+        }
+        key = key_map.get(name)
+        if key is None:
+            return f"{action.label}: unknown selection action"
+        camera = self._camera_direction()
+        try:
+            mask = self._smart_select_mask(
+                self.mesh, key, dict(action.params), camera
+            )
+        except Exception as exc:
+            return f"{action.label}: failed — {exc}"
+        if not mask.any():
+            return f"{action.label}: skipped, nothing matched"
+        if self.selected is not None and self.selected.any():
+            self._push_sel_history(self.selected)
+        self._gesture_mode = "replace"
+        self.selected = mask
+        self._update_selection()
+        count = int(mask.sum())
+        self.log(f"AI: {action.label} ({count} faces)")
+        return f"{action.label}: selected {count} faces"
+
+    @staticmethod
+    def _ai_run_action_core(action: ai.AISuggestion, mesh: core.Mesh, opts: dict):
+        name = action.action
+        settings = opts["settings"]
+        diag = opts["diag"]
+        if name == "auto_repair":
+            limit = action.params.get("hole_size")
+            params = core.RepairParams(
+                min_component_fraction=settings["fragment_fraction"] / 100.0,
+                max_hole_diameter=(
+                    float(limit)
+                    if limit is not None
+                    else float(settings["hole_size"])
+                ),
+                smooth_iterations=int(settings["smooth_steps"]),
+                decimate_threshold=int(settings["decimate_threshold"]),
+                decimate_target=int(settings["decimate_target"]),
+                weld=settings["weld"],
+                remove_fragments=settings["fragments"],
+                repair_non_manifold=settings["topology"],
+                fill_holes=settings["fill"],
+                smooth=settings["smooth"],
+                simplify=settings["simplify"],
+            )
+            fixed, report = core.repair(mesh, params)
+            d = core.diagnose(fixed)
+            summary = (
+                f"{action.label}: closed {report.holes_closed} hole(s), "
+                f"{report.holes_left} left"
+            )
+            return fixed, d, summary, report.holes_closed, report.holes_left
+        if name == "poisson":
+            fixed = core.reconstruct_poisson(mesh, depth=8)
+            d = core.diagnose(fixed)
+            summary = f"{action.label}: {len(fixed.faces):,} triangles".replace(",", " ")
+            return fixed, d, summary, None, None
+        if name == "smooth":
+            steps = int(opts["smooth_steps"])
+            fixed = core.taubin_smooth(mesh, iterations=steps)
+            d = core.diagnose(fixed)
+            return fixed, d, f"{action.label}: shape kept, {steps} steps", None, None
+        if name == "simplify":
+            before = len(mesh.faces)
+            target = int(opts["decimate_target"])
+            if before <= target:
+                return (
+                    None,
+                    diag,
+                    f"{action.label}: skipped, already {before:,} triangles".replace(
+                        ",", " "
+                    ),
+                    None,
+                    None,
+                )
+            fixed = core.decimate(mesh, target)
+            d = core.diagnose(fixed)
+            summary = f"{action.label}: {before:,} → {len(fixed.faces):,} triangles".replace(
+                ",", " "
+            )
+            return fixed, d, summary, None, None
+        if name == "place":
+            fixed = core.place_on_bed(mesh)
+            d = core.diagnose(fixed)
+            return fixed, d, f"{action.label}: done", None, None
+        if name == "loose_parts":
+            fixed, shells, faces = core.remove_loose_parts(mesh)
+            if shells == 0:
+                return None, diag, f"{action.label}: skipped, none found", None, None
+            d = core.diagnose(fixed)
+            summary = f"{action.label}: removed {shells} shell(s) ({faces:,} triangles)".replace(
+                ",", " "
+            )
+            return fixed, d, summary, None, None
+        if name == "fix_normals":
+            fixed = core.fix_normals(mesh)
+            d = core.diagnose(fixed)
+            return fixed, d, f"{action.label}: normals fixed", None, None
+        if name == "meshfix":
+            fixed = core.meshfix_repair(
+                mesh,
+                join_components=bool(action.params.get("join", 0)),
+                remove_smallest=bool(action.params.get("drop_small", 0)),
+            )
+            d = core.diagnose(fixed)
+            summary = f"{action.label}: {len(fixed.faces):,} triangles".replace(",", " ")
+            return fixed, d, summary, None, None
+        if name == "remove_spikes":
+            fixed, moved = core.remove_spikes(mesh)
+            if moved == 0:
+                return None, diag, f"{action.label}: skipped, no spikes found", None, None
+            d = core.diagnose(fixed)
+            return fixed, d, f"{action.label}: removed {moved} spike(s)", None, None
+        if name == "plane_cut":
+            axis = str(action.params.get("axis", opts.get("plane_axis", "z"))).lower()
+            raw_at = action.params.get("at", opts.get("plane_at"))
+            at_val = float(raw_at) if raw_at is not None else None
+            keep = str(
+                action.params.get("keep", opts.get("plane_keep", "below"))
+            ).lower()
+            fixed, filled = core.cut_plane(
+                mesh, axis=axis, value=at_val, keep=keep
+            )
+            d = core.diagnose(fixed)
+            where = f"{axis}={at_val:g} mm" if at_val is not None else axis
+            summary = f"{action.label}: {where}, {keep}, capped {filled}"
+            return fixed, d, summary, None, None
+        if name == "remesh":
+            target = action.params.get("target_mm", opts.get("remesh_target"))
+            fixed = core.remesh_isotropic(
+                mesh, target_edge=(float(target) if target is not None else None)
+            )
+            d = core.diagnose(fixed)
+            summary = f"{action.label}: {len(fixed.faces):,} triangles".replace(",", " ")
+            return fixed, d, summary, None, None
+        if name == "fill_holes":
+            raw_max = action.params.get("max_mm", opts.get("fill_all_max", 0.0))
+            max_mm = float(raw_max or 0.0)
+            max_diameter = max_mm if max_mm > 0 else None
+            trim = float(
+                action.params.get("trim_mm", opts.get("fill_all_trim", 0.0))
+            )
+            smooth = bool(
+                action.params.get("smooth_edge", opts.get("fill_all_smooth", False))
+            )
+            fair = bool(
+                action.params.get("fair", opts.get("fill_all_fair", False))
+            )
+            fixed, count = core.fill_holes(
+                mesh,
+                max_diameter=max_diameter,
+                trim_mm=trim,
+                smooth_edge=smooth,
+                fair=fair,
+            )
+            if count == 0:
+                return None, diag, f"{action.label}: no holes found", None, None
+            d = core.diagnose(fixed)
+            suffix = " (fair patch)" if fair else ""
+            return (
+                fixed,
+                d,
+                f"{action.label}: filled {count} hole(s){suffix}",
+                None,
+                None,
+            )
+        if name == "close_ends":
+            length = float(
+                action.params.get("length", opts.get("close_all_length", 0.0))
+            )
+            smooth = bool(
+                action.params.get("smooth_edge", opts.get("close_all_smooth", False))
+            )
+            fixed, count = core.close_end(
+                mesh, face_mask=None, length=length, smooth_edge=smooth
+            )
+            if count == 0:
+                return (
+                    None,
+                    diag,
+                    f"{action.label}: no open boundary found",
+                    None,
+                    None,
+                )
+            d = core.diagnose(fixed)
+            return (
+                fixed,
+                d,
+                f"{action.label}: closed {count} end(s) (extended {length:g} mm)",
+                None,
+                None,
+            )
+        if name == "make_wall_all":
+            thickness = float(
+                action.params.get("thickness", opts.get("wall_all_thickness", 2.0))
+            )
+            direction = str(
+                action.params.get("direction", opts.get("wall_all_dir", "outward"))
+            )
+            mask = np.ones(len(mesh.faces), dtype=bool)
+            fixed = core.make_wall(
+                mesh, mask, thickness=thickness, direction=direction
+            )
+            d = core.diagnose(fixed)
+            summary = (
+                f"{action.label}: {thickness:g} mm {direction} "
+                f"(whole model, {len(mask):,} faces)"
+            ).replace(",", " ")
+            return fixed, d, summary, None, None
+        if name in ai.SELECTION_ACTIONS:
+            mask = opts.get("selection")
+            if mask is None or not bool(np.any(mask)):
+                return (
+                    None,
+                    diag,
+                    f"{action.label}: skipped, no faces are selected",
+                    None,
+                    None,
+                )
+            if len(mask) != len(mesh.faces):
+                return (
+                    None,
+                    diag,
+                    f"{action.label}: skipped, selection is out of date",
+                    None,
+                    None,
+                )
+            if name == "fill_hole":
+                trim = float(action.params.get("trim_mm", opts.get("trim_mm", 0.0)))
+                smooth = bool(
+                    action.params.get("smooth_edge", opts.get("smooth_edge", False))
+                )
+                fair = bool(action.params.get("fair", opts.get("fair", False)))
+                fixed, count = core.fill_holes(
+                    mesh,
+                    face_mask=mask,
+                    trim_mm=trim,
+                    smooth_edge=smooth,
+                    fair=fair,
+                )
+                if count == 0:
+                    return (
+                        None,
+                        diag,
+                        f"{action.label}: no open boundary in the selection",
+                        None,
+                        None,
+                    )
+                d = core.diagnose(fixed)
+                suffix = " (fair patch)" if fair else ""
+                return (
+                    fixed,
+                    d,
+                    f"{action.label}: filled {count} hole(s){suffix}",
+                    None,
+                    None,
+                )
+            if name == "close_end":
+                length = float(
+                    action.params.get("length", opts.get("close_length", 0.0))
+                )
+                smooth = bool(
+                    action.params.get("smooth_edge", opts.get("smooth_edge", False))
+                )
+                fixed, count = core.close_end(
+                    mesh, face_mask=mask, length=length, smooth_edge=smooth
+                )
+                if count == 0:
+                    return (
+                        None,
+                        diag,
+                        f"{action.label}: no open boundary in the selection",
+                        None,
+                        None,
+                    )
+                d = core.diagnose(fixed)
+                return (
+                    fixed,
+                    d,
+                    f"{action.label}: closed {count} end(s) (extended {length:g} mm)",
+                    None,
+                    None,
+                )
+            if name == "make_wall":
+                thickness = float(
+                    action.params.get("thickness", opts.get("wall_thickness", 2.0))
+                )
+                direction = str(
+                    action.params.get("direction", opts.get("wall_dir", "outward"))
+                )
+                fixed = core.make_wall(
+                    mesh, mask, thickness=thickness, direction=direction
+                )
+                d = core.diagnose(fixed)
+                return (
+                    fixed,
+                    d,
+                    f"{action.label}: {thickness:g} mm {direction} "
+                    f"({int(mask.sum())} faces)",
+                    None,
+                    None,
+                )
+            if name == "smooth_selected":
+                steps = int(
+                    action.params.get("steps", opts.get("sel_smooth_steps", 10))
+                )
+                fixed = core.smooth_selected(mesh, mask, iterations=steps)
+                d = core.diagnose(fixed)
+                return (
+                    fixed,
+                    d,
+                    f"{action.label}: {steps} steps ({int(mask.sum())} faces)",
+                    None,
+                    None,
+                )
+            if name == "delete_selected":
+                count = int(mask.sum())
+                fixed = core.delete_faces(mesh, mask)
+                d = core.diagnose(fixed)
+                summary = f"{action.label}: deleted {count:,} faces".replace(",", " ")
+                return fixed, d, summary, None, None
+        return None, diag, f"{action.label}: unknown action", None, None
+
+    def _ai_action_done(self, action, result, error):
+        worker, self._worker = self._worker, None
+        self._op_label = ""
+        if worker is not None:
+            worker.wait(2000)
+        agent = self._ai_agent
+        if error is not None:
+            summary = f"{action.label}: failed — {error}"
+            self.log("AI action failed: " + error)
+        elif result is None:
+            summary = f"{action.label}: no change"
+        else:
+            mesh, diag, summary, closed, left = result
+            if mesh is not None:
+                self.push_undo(action.label)
+                self.set_mesh(mesh)
+                self._diag = diag
+                self.update_status()
+                self._update_buttons()
+                if action.action == "auto_repair" and closed is not None:
+                    self._last_repair_summary = (
+                        f"closed {closed} hole(s), {left} hole(s) left"
+                    )
+            self.log("AI result: " + summary)
+        if agent is not None:
+            agent["results"].append(summary)
+            agent["index"] += 1
+            self._update_busy_ui()
+            self._update_buttons()
+            self._ai_run_next_action()
+            return
+        self._update_busy_ui()
+        self._update_buttons()
+
+    def _apply_ai_suggestion(self):
+        suggestion = self._ai_suggestion
+        if suggestion is None or self.mesh is None or self._busy or self._ai_busy:
+            return
+        self._set_ai_suggestion(None)
+        self.log("AI suggestion: " + suggestion.label)
+        if suggestion.action == "auto_repair":
+            if "hole_size" in suggestion.params:
+                self.hole_size_spin.setValue(suggestion.params["hole_size"])
+            self.do_repair()
+        elif suggestion.action == "poisson":
+            self.do_poisson()
+        elif suggestion.action == "smooth":
+            self.do_smooth()
+        elif suggestion.action == "simplify":
+            self.do_decimate()
+        elif suggestion.action == "place":
+            self.do_place()
+        elif suggestion.action == "loose_parts":
+            self.do_remove_loose_parts()
+        elif suggestion.action == "fix_normals":
+            self.do_fix_normals()
+        elif suggestion.action == "meshfix":
+            self.do_meshfix()
+        elif suggestion.action == "remove_spikes":
+            self.do_remove_spikes()
+        elif suggestion.action == "plane_cut":
+            params = suggestion.params
+            if "axis" in params:
+                idx = self.plane_axis_combo.findData(str(params["axis"]).lower())
+                if idx >= 0:
+                    self.plane_axis_combo.setCurrentIndex(idx)
+            if "at" in params:
+                self.plane_at_spin.setValue(float(params["at"]))
+            if "keep" in params:
+                idx = self.plane_keep_combo.findData(str(params["keep"]).lower())
+                if idx >= 0:
+                    self.plane_keep_combo.setCurrentIndex(idx)
+            self.do_plane_cut()
+        elif suggestion.action == "remesh":
+            if "target_mm" in suggestion.params:
+                self.remesh_spin.setValue(float(suggestion.params["target_mm"]))
+            self.do_remesh()
+        elif suggestion.action == "fill_holes":
+            params = suggestion.params
+            if "max_mm" in params:
+                self.fill_all_max_spin.setValue(float(params["max_mm"]))
+            if "trim_mm" in params:
+                self.fill_all_trim_spin.setValue(float(params["trim_mm"]))
+            if "smooth_edge" in params:
+                self.fill_all_smooth_check.setChecked(bool(params["smooth_edge"]))
+            if "fair" in params:
+                self.fill_all_fair_check.setChecked(bool(params["fair"]))
+            self.do_fill_holes_all()
+        elif suggestion.action == "close_ends":
+            params = suggestion.params
+            if "length" in params:
+                self.close_all_end_spin.setValue(float(params["length"]))
+            if "smooth_edge" in params:
+                self.close_all_smooth_check.setChecked(bool(params["smooth_edge"]))
+            self.do_close_ends_all()
+        elif suggestion.action == "make_wall_all":
+            params = suggestion.params
+            if "thickness" in params:
+                self.wall_all_spin.setValue(float(params["thickness"]))
+            if "direction" in params:
+                idx = self.wall_all_dir_combo.findData(str(params["direction"]))
+                if idx >= 0:
+                    self.wall_all_dir_combo.setCurrentIndex(idx)
+            self.do_make_wall_all()
+        elif suggestion.action in ai.SELECT_ACTIONS:
+            summary = self._ai_run_select_action(suggestion)
+            self.log(summary)
+        elif suggestion.action in ai.SELECTION_ACTIONS:
+            params = suggestion.params
+            if suggestion.action == "fill_hole":
+                if "trim_mm" in params:
+                    self.trim_spin.setValue(float(params["trim_mm"]))
+                if "smooth_edge" in params:
+                    self.smooth_edge_check.setChecked(bool(params["smooth_edge"]))
+                if "fair" in params:
+                    self.fair_check.setChecked(bool(params["fair"]))
+                self.sel_fill()
+            elif suggestion.action == "close_end":
+                if "length" in params:
+                    self.close_end_spin.setValue(float(params["length"]))
+                if "smooth_edge" in params:
+                    self.smooth_edge_check.setChecked(bool(params["smooth_edge"]))
+                self.sel_close_end()
+            elif suggestion.action == "make_wall":
+                if "thickness" in params:
+                    self.wall_spin.setValue(float(params["thickness"]))
+                if "direction" in params:
+                    idx = self.wall_dir_combo.findData(str(params["direction"]))
+                    if idx >= 0:
+                        self.wall_dir_combo.setCurrentIndex(idx)
+                self.sel_make_wall()
+            elif suggestion.action == "smooth_selected":
+                if "steps" in params:
+                    target = int(float(params["steps"]))
+                    best = min(
+                        range(self.sel_smooth_combo.count()),
+                        key=lambda i: abs(
+                            int(self.sel_smooth_combo.itemData(i)) - target
+                        ),
+                    )
+                    self.sel_smooth_combo.setCurrentIndex(best)
+                self.sel_smooth()
+            elif suggestion.action == "delete_selected":
+                self.sel_delete()
+
+    def ai_test_connection(self):
+        if self._ai_busy:
+            return
+        config = self._ai_config()
+        self.ai_conn_label.setText("Testing…")
+        self.ai_conn_label.setStyleSheet("color: #999; font-size: 11px;")
+        worker = Worker(lambda: ai.list_models(config), self)
+        worker.done.connect(lambda models: self._finish_ai_test(worker, models, None))
+        worker.failed.connect(lambda msg: self._finish_ai_test(worker, None, msg))
+        self._ai_workers.append(worker)
+        self._update_ai_ui()
+        worker.start()
+
+    def _finish_ai_test(self, worker, models, error):
+        worker.wait(2000)
+        self._ai_workers = [w for w in self._ai_workers if w is not worker]
+        if error is not None:
+            self.ai_conn_label.setText("Failed: " + error)
+            self.ai_conn_label.setStyleSheet("color: #ef5350; font-size: 11px;")
+            self.log("AI connection failed: " + error)
+        else:
+            if not self.ai_model_edit.text().strip() and models:
+                self.ai_model_edit.setText(models[0])
+                self._save_ai_settings()
+            shown = ", ".join(models[:4]) + ("…" if len(models) > 4 else "")
+            text = f"Connected: {len(models)} model(s)"
+            if shown:
+                text += f" — {shown}"
+            self.ai_conn_label.setText(text)
+            self.ai_conn_label.setStyleSheet("color: #66bb6a; font-size: 11px;")
+            self.log("AI server OK: " + text)
+        self._update_ai_ui()
+
     def _build_plotter(self):
         self.plotter.set_background("#eef2f5")
         self.plotter.add_axes()
@@ -1093,7 +2796,9 @@ class MainWindow(QMainWindow):
             self.reset_btn,
         ):
             btn.setEnabled(idle)
-        self.tool_combo.setEnabled(idle)
+        self.report_btn.setEnabled(has_mesh)
+        for btn in self.tool_buttons.values():
+            btn.setEnabled(idle)
         self.model_action_combo.setEnabled(idle)
         has_sel = idle and self.selected is not None and bool(self.selected.any())
         for btn in (
@@ -1121,12 +2826,21 @@ class MainWindow(QMainWindow):
         self.smooth_combo.setEnabled(idle)
         self.sel_smooth_combo.setEnabled(idle)
         self.trim_spin.setEnabled(idle)
+        self.fill_all_max_spin.setEnabled(idle)
+        self.fill_all_trim_spin.setEnabled(idle)
+        self.fill_all_fair_check.setEnabled(idle)
+        self.fill_all_smooth_check.setEnabled(idle)
+        self.close_all_end_spin.setEnabled(idle)
+        self.close_all_smooth_check.setEnabled(idle)
+        self.wall_all_spin.setEnabled(idle)
+        self.wall_all_dir_combo.setEnabled(idle)
         self.close_end_spin.setEnabled(idle)
         self.wall_spin.setEnabled(idle)
         self.wall_dir_combo.setEnabled(idle)
         self.smooth_edge_check.setEnabled(idle)
         self.front_only_check.setEnabled(idle)
         self._update_repair_controls()
+        self._update_ai_ui()
 
     def _run_bg(self, fn, on_done, label: str):
         if self._busy:
@@ -1174,6 +2888,7 @@ class MainWindow(QMainWindow):
         self._diag_workers = [(t, w) for t, w in self._diag_workers if w is not worker]
         if token == self._diag_token and result is not None:
             self._diag = result
+            self._update_plane_default()
         self.update_status()
         self._update_busy_ui()
         self._update_buttons()
@@ -1187,6 +2902,8 @@ class MainWindow(QMainWindow):
         self.redo_stack.clear()
 
     def _refresh_after_change(self, reset_camera: bool = False):
+        if self._ai_suggestion is not None:
+            self._set_ai_suggestion(None)
         self.render_mesh(reset_camera)
         self._diag = None
         self.update_status()
@@ -1261,7 +2978,7 @@ class MainWindow(QMainWindow):
         if d.print_ready:
             banner = (
                 "<div style='background:#e8f5e9;color:#1b5e20;padding:4px 8px;"
-                "border-radius:4px;font-weight:700'>PRINT READY</div>"
+                "border-radius:4px;font-weight:700'>WATERTIGHT</div>"
             )
         else:
             banner = (
@@ -1275,11 +2992,16 @@ class MainWindow(QMainWindow):
 <tr><td>{mark(d.components == 1)} Shells</td><td>{d.components}</td></tr>
 <tr><td>{mark(not d.holes)} Holes</td><td>{holes}</td></tr>
 <tr><td>{mark(d.non_manifold_edges == 0)} Non-manifold edges</td><td>{d.non_manifold_edges}</td></tr>
+<tr><td>{mark(d.non_manifold_vertices == 0)} Non-manifold vertices</td><td>{d.non_manifold_vertices}</td></tr>
+<tr><td>{mark(d.self_intersections == 0)} Self-intersections</td><td>{d.self_intersections}</td></tr>
+<tr><td>{mark(d.spikes == 0)} Spikes</td><td>{d.spikes}</td></tr>
+<tr><td>Rough faces (noise)</td><td>{d.rough_faces:,}</td></tr>
 <tr><td>Triangles</td><td>{d.faces:,}</td></tr>
 <tr><td>Volume</td><td>{d.volume:,.1f} mm³</td></tr>
 <tr><td>Size</td><td>{size[0]:.1f} × {size[1]:.1f} × {size[2]:.1f} mm</td></tr>
 </table>"""
         self.status_label.setText(html.replace(",", " "))
+        self._position_report_overlay()
 
     def _update_decimate_preview(self):
         if self.mesh is None:
@@ -1308,6 +3030,9 @@ class MainWindow(QMainWindow):
             self.original = mesh.copy()
             self.undo_stack.clear()
             self.redo_stack.clear()
+            self._file_name = Path(path).name
+            self._last_repair_summary = ""
+            self._reset_ai_chat()
             self.file_label.setText(f"<b>{Path(path).name}</b>")
             self.decimate_spin.setValue(min(300_000, max(1000, len(mesh.faces))))
             self.set_mesh(mesh, reset_camera=True)
@@ -1363,6 +3088,14 @@ class MainWindow(QMainWindow):
                 self.log("  • " + step)
             if report.skipped:
                 self.log("  • Skipped (off): " + ", ".join(report.skipped))
+            self._last_repair_summary = (
+                f"closed {report.holes_closed} hole(s), "
+                f"{report.holes_left} hole(s) left"
+            )
+            if report.skipped:
+                self._last_repair_summary += (
+                    "; skipped: " + ", ".join(report.skipped)
+                )
             if len(report.large_components) > 1:
                 sizes = ", ".join(str(n) for n in report.large_components[:6])
                 answer = QMessageBox.question(
@@ -1390,6 +3123,69 @@ class MainWindow(QMainWindow):
                     self.do_poisson()
 
         self._run_bg(work, done, "Repairing model")
+
+    def do_fill_holes_all(self):
+        if self.mesh is None or self._busy:
+            return
+        mesh = self.mesh
+        max_mm = float(self.fill_all_max_spin.value())
+        max_diameter = max_mm if max_mm > 0 else None
+        trim = float(self.fill_all_trim_spin.value())
+        smooth = self.fill_all_smooth_check.isChecked()
+        fair = self.fill_all_fair_check.isChecked()
+        self.push_undo("Fill Holes")
+        self._run_bg(
+            lambda: core.fill_holes(
+                mesh,
+                max_diameter=max_diameter,
+                trim_mm=trim,
+                smooth_edge=smooth,
+                fair=fair,
+            ),
+            self._apply_fill,
+            "Filling holes",
+        )
+
+    def do_close_ends_all(self):
+        if self.mesh is None or self._busy:
+            return
+        mesh = self.mesh
+        length = float(self.close_all_end_spin.value())
+        smooth = self.close_all_smooth_check.isChecked()
+        self.push_undo("Close Ends")
+        self._run_bg(
+            lambda: core.close_end(
+                mesh, face_mask=None, length=length, smooth_edge=smooth
+            ),
+            lambda res: self._apply_close_end(res, length),
+            "Closing ends",
+        )
+
+    def do_make_wall_all(self):
+        if self.mesh is None or self._busy:
+            return
+        d = self._diag or core.diagnose(self.mesh)
+        if d.boundary_edges == 0:
+            self.log(
+                "Make Wall needs an open surface: the whole model is already closed"
+            )
+            return
+        mesh = self.mesh
+        thickness = float(self.wall_all_spin.value())
+        direction = self.wall_all_dir_combo.currentData()
+        mask = np.ones(len(mesh.faces), dtype=bool)
+        self.push_undo("Make Wall")
+        self._run_bg(
+            lambda: core.make_wall(
+                mesh, mask, thickness=thickness, direction=direction
+            ),
+            lambda res: self._apply_result(
+                res,
+                f"Wall: {thickness:g} mm {direction} (whole model, "
+                f"{len(mask):,} faces)".replace(",", " "),
+            ),
+            "Making wall",
+        )
 
     def do_smooth(self):
         if self.mesh is None or self._busy:
@@ -1454,9 +3250,94 @@ class MainWindow(QMainWindow):
         if self.mesh is None or self._busy:
             return
         self.push_undo("Place")
-        self._apply_result(core.place_on_bed(self.mesh), "Model placed on bed")
+        self._apply_result(core.place_on_bed(self.mesh), "Model placed on ground")
         self.plotter.reset_camera()
         self.plotter.render()
+
+    def do_fix_normals(self):
+        if self.mesh is None or self._busy:
+            return
+        self.push_undo("Fix Normals")
+        mesh = self.mesh
+        self._run_bg(
+            lambda: core.fix_normals(mesh),
+            lambda res: self._apply_result(res, "Normals fixed (outward)"),
+            "Fixing normals",
+        )
+
+    def do_plane_cut(self):
+        if self.mesh is None or self._busy:
+            return
+        mesh = self.mesh
+        axis = self.plane_axis_combo.currentData()
+        at = float(self.plane_at_spin.value())
+        keep = self.plane_keep_combo.currentData()
+        self.push_undo("Cut by Plane")
+
+        def done(result):
+            cut, filled = result
+            self._apply_result(
+                cut,
+                f"Cut by plane {axis}={at:g} mm ({keep}), capped: {filled}",
+            )
+
+        self._run_bg(
+            lambda: core.cut_plane(mesh, axis=axis, value=at, keep=keep),
+            done,
+            "Cutting by plane",
+        )
+
+    def do_remesh(self):
+        if self.mesh is None or self._busy:
+            return
+        mesh = self.mesh
+        target = float(self.remesh_spin.value())
+        self.push_undo("Remesh")
+        self._run_bg(
+            lambda: core.remesh_isotropic(mesh, target_edge=target),
+            lambda res: self._apply_result(
+                res,
+                f"Remeshed: {len(res.faces):,} triangles, edge ≈ {target:g} mm".replace(
+                    ",", " "
+                ),
+            ),
+            "Remeshing",
+        )
+
+    def do_meshfix(self):
+        if self.mesh is None or self._busy:
+            return
+        mesh = self.mesh
+        self.push_undo("MeshFix")
+        self._run_bg(
+            lambda: core.meshfix_repair(mesh),
+            lambda res: self._apply_result(
+                res, f"MeshFix repair: {len(res.faces):,} triangles".replace(",", " ")
+            ),
+            "Running MeshFix",
+        )
+
+    def do_remove_spikes(self):
+        if self.mesh is None or self._busy:
+            return
+        mesh = self.mesh
+        self.push_undo("Remove Spikes")
+
+        def done(result):
+            fixed, moved = result
+            if moved == 0:
+                if self.undo_stack:
+                    self.undo_stack.pop()
+                self.log("No spikes found")
+                self._update_buttons()
+                return
+            self._apply_result(fixed, f"Removed spikes: {moved}")
+
+        self._run_bg(
+            lambda: core.remove_spikes(mesh),
+            done,
+            "Removing spikes",
+        )
 
     def do_remove_loose_parts(self):
         if self.mesh is None or self._busy:
@@ -1489,7 +3370,7 @@ class MainWindow(QMainWindow):
         if count == 0:
             if self.undo_stack:
                 self.undo_stack.pop()
-            self.log("No holes found in the selected area")
+            self.log("No holes found")
             self._update_buttons()
             return
         self._apply_result(mesh, f"Filled holes: {count}")
@@ -1501,10 +3382,11 @@ class MainWindow(QMainWindow):
         mesh = self.mesh
         trim = float(self.trim_spin.value())
         smooth = self.smooth_edge_check.isChecked()
+        fair = self.fair_check.isChecked()
         self.push_undo("Fill Hole")
         self._run_bg(
             lambda: core.fill_holes(
-                mesh, face_mask=mask, trim_mm=trim, smooth_edge=smooth
+                mesh, face_mask=mask, trim_mm=trim, smooth_edge=smooth, fair=fair
             ),
             self._apply_fill,
             "Filling holes",
@@ -1531,7 +3413,7 @@ class MainWindow(QMainWindow):
         if count == 0:
             if self.undo_stack:
                 self.undo_stack.pop()
-            self.log("No open boundary found in the selected area")
+            self.log("No open boundary found")
             self._update_buttons()
             return
         self._apply_result(mesh, f"Closed ends: {count} (extended {length:g} mm)")
@@ -1605,6 +3487,177 @@ class MainWindow(QMainWindow):
         self.selected = ~self.selected
         self._update_selection()
 
+    def _camera_direction(self) -> np.ndarray:
+        cam = self.plotter.renderer.GetActiveCamera()
+        if cam.GetParallelProjection():
+            d = -np.array(cam.GetDirectionOfProjection(), dtype=float)
+        else:
+            d = np.array(cam.GetPosition(), dtype=float) - np.array(
+                cam.GetFocalPoint(), dtype=float
+            )
+        length = float(np.linalg.norm(d))
+        if length < 1e-12:
+            return np.array([0.0, -1.0, 0.0])
+        return d / length
+
+    def _smart_select_mask(
+        self,
+        mesh: core.Mesh,
+        key: str,
+        params: dict | None = None,
+        camera_dir: np.ndarray | None = None,
+    ) -> np.ndarray:
+        params = params or {}
+        f = mesh.faces
+        if key in ("defects", "holes", "hole"):
+            loops = core.boundary_loops(f, len(mesh.vertices))
+            if not loops:
+                return np.zeros(len(f), dtype=bool)
+            if key == "hole":
+                try:
+                    idx = int(params.get("index", 1)) - 1
+                except (TypeError, ValueError):
+                    idx = -1
+                idxs = [idx] if 0 <= idx < len(loops) else []
+            elif key == "defects":
+                info = core.classify_holes(mesh.vertices, f, loops)
+                idxs = [i for i, h in enumerate(info) if h.kind == "defect"]
+            else:
+                idxs = list(range(len(loops)))
+            mask = np.zeros(len(f), dtype=bool)
+            for i in idxs:
+                mask |= np.isin(f, loops[i]).any(axis=1)
+            return mask
+        if key == "boundary":
+            return core.boundary_face_mask(mesh)
+        if key == "sharp":
+            return core.sharp_face_mask(
+                mesh, angle_deg=float(params.get("angle", 35.0))
+            )
+        if key in ("planar", "planar_largest"):
+            return core.planar_face_mask(
+                mesh,
+                angle_deg=float(params.get("angle", 8.0)),
+                largest=(
+                    key == "planar_largest" or bool(params.get("largest", 0))
+                ),
+            )
+        if key in ("front", "facing"):
+            cam = (
+                camera_dir
+                if camera_dir is not None
+                else np.array([0.0, -1.0, 0.0])
+            )
+            if key == "front":
+                vec = cam
+            else:
+                direction = str(params.get("direction", "front")).lower()
+                if direction in ("front", "camera", "view"):
+                    vec = cam
+                elif direction in ("back", "rear"):
+                    vec = -cam
+                else:
+                    table = {
+                        "top": (0, 0, 1),
+                        "bottom": (0, 0, -1),
+                        "up": (0, 0, 1),
+                        "down": (0, 0, -1),
+                        "right": (1, 0, 0),
+                        "left": (-1, 0, 0),
+                        "+x": (1, 0, 0),
+                        "-x": (-1, 0, 0),
+                        "+y": (0, 1, 0),
+                        "-y": (0, -1, 0),
+                        "+z": (0, 0, 1),
+                        "-z": (0, 0, -1),
+                    }
+                    vec = np.asarray(table.get(direction, (0, -1, 0)), dtype=float)
+            return core.facing_mask(
+                mesh, vec, angle_deg=float(params.get("angle", 60.0))
+            )
+        if key in ("outer", "inner"):
+            depth = params.get("depth")
+            depth_val = float(depth) if depth is not None else None
+            outer, inner, _ = core.outer_inner_face_masks(mesh, depth_mm=depth_val)
+            return outer if key == "outer" else inner
+        if key == "rough":
+            return core.rough_face_mask(
+                mesh, angle_deg=float(params.get("angle", 15.0))
+            )
+        if key == "spikes":
+            return core.spike_face_mask(mesh)
+        if key == "selfint":
+            return core.self_intersection_mask(mesh)
+        if key == "nonmanifold":
+            return core.non_manifold_face_mask(mesh)
+        if key == "shell_largest":
+            return core.shell_face_mask(mesh, "largest")
+        if key == "shell_others":
+            return core.shell_face_mask(mesh, "others")
+        if key == "shell_smallest":
+            return core.shell_face_mask(mesh, "smallest")
+        if key == "shell":
+            return core.shell_face_mask(
+                mesh,
+                str(params.get("which", "largest")),
+                index=int(params.get("index", 1)),
+            )
+        return np.zeros(len(f), dtype=bool)
+
+    def _start_smart_select(
+        self, key: str, params: dict | None = None, label: str | None = None
+    ):
+        if self.mesh is None or self._busy:
+            return
+        mesh = self.mesh
+        camera = self._camera_direction()
+
+        def work():
+            return self._smart_select_mask(mesh, key, params, camera)
+
+        def done(mask):
+            if mask is None:
+                return
+            if not mask.any():
+                self.log("Smart select: nothing matched")
+                return
+            if self.selected is not None and self.selected.any():
+                self._push_sel_history(self.selected)
+            self._gesture_mode = "replace"
+            self.selected = mask.copy()
+            self._update_selection()
+            self.log(f"Selected: {int(mask.sum()):,} faces".replace(",", " "))
+
+        self._run_bg(work, done, label or "Selecting region")
+
+    def sel_smart(self):
+        if self.mesh is None or self._busy:
+            return
+        key = self.smart_sel_combo.currentData()
+        if not key:
+            return
+        self._start_smart_select(key, label="Smart select")
+
+    def _grow_shrink(self, grow: bool):
+        if self.mesh is None or self.selected is None or not self.selected.any():
+            return
+        before = self.selected.copy()
+        if grow:
+            mask = core.grow_face_mask(self.mesh, before, 1)
+        else:
+            mask = core.shrink_face_mask(self.mesh, before, 1)
+        if np.array_equal(mask, before):
+            return
+        self._push_sel_history(before)
+        self.selected = mask
+        self._update_selection()
+
+    def sel_grow(self):
+        self._grow_shrink(True)
+
+    def sel_shrink(self):
+        self._grow_shrink(False)
+
     def undo(self):
         if self._busy or not self.undo_stack:
             return
@@ -1648,7 +3701,7 @@ class MainWindow(QMainWindow):
             answer = QMessageBox.question(
                 self,
                 "meshfix",
-                "The model is not print-ready (see issues above). Save anyway?",
+                "The model has unresolved issues (see Model report). Save anyway?",
             )
             if answer != QMessageBox.Yes:
                 return
@@ -1661,13 +3714,10 @@ class MainWindow(QMainWindow):
 
     def set_tool(self, tool: str):
         if self._busy:
+            self._sync_tool_buttons()
             return
         self.tool = tool
-        idx = self.tool_combo.findData(tool)
-        if idx >= 0 and self.tool_combo.currentIndex() != idx:
-            self.tool_combo.blockSignals(True)
-            self.tool_combo.setCurrentIndex(idx)
-            self.tool_combo.blockSignals(False)
+        self._sync_tool_buttons()
         self.tool_hint.setText(TOOL_HINTS.get(tool, ""))
         if tool != "brush":
             self._picking = False
@@ -1771,8 +3821,32 @@ class MainWindow(QMainWindow):
         )
 
     def eventFilter(self, obj, event):
-        if obj is self.plotter and self._selection_event(event):
-            return True
+        et = event.type()
+        panel = getattr(self, "ai_panel", None)
+        report = getattr(self, "report_panel", None)
+        if panel is not None and obj is panel:
+            if et in (QEvent.Resize, QEvent.LayoutRequest, QEvent.Show):
+                self._position_ai_overlay()
+            return False
+        if report is not None and obj is report:
+            if et in (QEvent.Resize, QEvent.LayoutRequest, QEvent.Show):
+                self._position_report_overlay()
+            return False
+        if obj is getattr(self, "view_area", None) and et == QEvent.Resize:
+            self._position_ai_overlay()
+            self._position_report_overlay()
+            return False
+        if obj is self.plotter:
+            if et in (QEvent.Resize, QEvent.Move):
+                self._position_ai_overlay()
+                self._position_report_overlay()
+            if et == QEvent.MouseButtonPress:
+                if panel is not None:
+                    panel.raise_()
+                if report is not None and report.isVisible():
+                    report.raise_()
+            if self._selection_event(event):
+                return True
         return super().eventFilter(obj, event)
 
     def _selection_event(self, event) -> bool:
@@ -1990,7 +4064,11 @@ class MainWindow(QMainWindow):
         self._update_buttons()
 
     def closeEvent(self, event):
+        if self._worker is not None:
+            self._worker.wait(2000)
         for _, worker in list(self._diag_workers):
+            worker.wait(2000)
+        for worker in list(self._ai_workers):
             worker.wait(2000)
         try:
             self.plotter.close()

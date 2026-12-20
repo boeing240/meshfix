@@ -27,6 +27,16 @@ def defective_sphere(subdivisions: int = 4) -> core.Mesh:
     return core.weld_exact(vertices, faces)
 
 
+def folded_fan_with_twisted_rim(n: int = 40) -> core.Mesh:
+    t = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
+    rim = np.column_stack(
+        [np.sin(t), 0.5 * np.sin(2.0 * t), 0.15 * np.sin(t - math.pi / 4.0)]
+    )
+    vertices = np.vstack([rim, [[0.0, 0.0, 0.5]]])
+    faces = np.asarray([(i, (i + 1) % n, n) for i in range(n)], dtype=np.int64)
+    return core.Mesh(vertices, faces)
+
+
 def thick_ring_with_ragged_hole(rows: int = 3, n: int = 64) -> tuple[core.Mesh, float]:
     R, r, h = 10.0, 5.0, 3.0
     rng = np.random.default_rng(1)
@@ -355,6 +365,15 @@ class CoreTests(unittest.TestCase):
         d = core.diagnose(filled)
         self.assertTrue(d.watertight, d)
         self.assertAlmostEqual(d.volume, 4.18, delta=0.3)
+
+    def test_fill_holes_nonplanar_loop_uses_3d_triangulation(self):
+        src = folded_fan_with_twisted_rim()
+        self.assertEqual(len(core.boundary_loops(src.faces, len(src.vertices))), 1)
+        filled, count = core.fill_holes(src)
+        self.assertEqual(count, 1)
+        d = core.diagnose(filled)
+        self.assertTrue(d.watertight, d)
+        self.assertEqual(len(filled.faces), len(src.faces) + 38)
 
     def test_fill_holes_thick_wall_ragged_rim_flush(self):
         src, base_volume = thick_ring_with_ragged_hole()
@@ -732,6 +751,65 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(d.watertight, d)
         self.assertAlmostEqual(d.volume, 100.0, delta=1.0)
 
+    def _open_tube(self, radius=10.0, height=40.0, sections=64):
+        cyl = trimesh.creation.cylinder(radius=radius, height=height, sections=sections)
+        faces = cyl.faces[np.abs(cyl.triangles_center[:, 2]) < height * 0.4]
+        tube = trimesh.Trimesh(cyl.vertices, faces, process=False)
+        tube.remove_unreferenced_vertices()
+        return core.weld_exact(np.asarray(tube.vertices), np.asarray(tube.faces))
+
+    def test_classify_holes_pipe_ends_are_openings(self):
+        d = core.diagnose(self._open_tube())
+        self.assertEqual(len(d.hole_info), 2)
+        self.assertTrue(all(h.kind == "opening" for h in d.hole_info), d.hole_info)
+        for h in d.hole_info:
+            self.assertAlmostEqual(h.diameter, 20.0, delta=0.5)
+            self.assertGreater(h.circularity, 0.9)
+            self.assertLess(h.planarity, 0.02)
+            self.assertLess(h.tube, 0.2)
+
+    def test_classify_holes_pipe_wall_defect_is_not_opening(self):
+        tube = self._open_tube()
+        v, f = trimesh.remesh.subdivide_to_size(tube.vertices, tube.faces, max_edge=2.0)
+        mesh = trimesh.Trimesh(np.asarray(v), np.asarray(f), process=False)
+        centers = mesh.triangles_center
+        rng = np.random.default_rng(4)
+        dist = np.linalg.norm(centers - np.array([10.0, 0.0, 0.0]), axis=1)
+        mask = dist < (3.0 + rng.normal(0.0, 0.5, len(centers)))
+        mesh.update_faces(~mask)
+        mesh.remove_unreferenced_vertices()
+        m = core.weld_exact(np.asarray(mesh.vertices), np.asarray(mesh.faces))
+        d = core.diagnose(m)
+        kinds = [h.kind for h in d.hole_info]
+        self.assertEqual(kinds.count("opening"), 2, d.hole_info)
+        self.assertGreaterEqual(kinds.count("defect"), 1, d.hole_info)
+
+    def test_classify_holes_sphere_cap_is_defect(self):
+        sphere = trimesh.creation.icosphere(subdivisions=4, radius=20.0)
+        sphere.update_faces(~(sphere.triangles_center[:, 0] > 18.0))
+        sphere.remove_unreferenced_vertices()
+        m = core.weld_exact(np.asarray(sphere.vertices), np.asarray(sphere.faces))
+        d = core.diagnose(m)
+        self.assertTrue(d.hole_info)
+        self.assertTrue(all(h.kind == "defect" for h in d.hole_info), d.hole_info)
+
+    def test_classify_holes_ragged_box_wall_is_defect(self):
+        box = trimesh.creation.box(extents=[30.0, 30.0, 30.0])
+        v, f = trimesh.remesh.subdivide_to_size(box.vertices, box.faces, max_edge=1.5)
+        box = trimesh.Trimesh(np.asarray(v), np.asarray(f), process=False)
+        centers = box.triangles_center
+        rng = np.random.default_rng(5)
+        dist = np.linalg.norm(centers[:, :2] - np.array([5.0, 0.0]), axis=1)
+        mask = (centers[:, 2] > 14.9) & (
+            dist < (5.0 + rng.normal(0.0, 1.0, len(centers)))
+        )
+        box.update_faces(~mask)
+        box.remove_unreferenced_vertices()
+        m = core.weld_exact(np.asarray(box.vertices), np.asarray(box.faces))
+        d = core.diagnose(m)
+        self.assertTrue(d.hole_info)
+        self.assertTrue(all(h.kind == "defect" for h in d.hole_info), d.hole_info)
+
     def test_real_stl(self):
         path = Path(
             r"C:\Users\jouyj\Downloads\Telegram Desktop"
@@ -745,6 +823,139 @@ class CoreTests(unittest.TestCase):
         fixed, report = core.repair(mesh)
         self.assertTrue(report.after.watertight)
         self.assertEqual(report.after.components, 1)
+
+
+class NewToolsTests(unittest.TestCase):
+    def _box(self, size=20.0, center=(0.0, 0.0, 0.0)) -> core.Mesh:
+        m = trimesh.creation.box(extents=(size, size, size))
+        m.apply_translation(center)
+        return core.Mesh(np.asarray(m.vertices, float), np.asarray(m.faces, np.int32))
+
+    def _overlapping_boxes(self) -> core.Mesh:
+        a = self._box(20.0, (0.0, 0.0, 0.0))
+        b = self._box(20.0, (10.0, 5.0, 5.0))
+        return core.Mesh(
+            np.vstack([a.vertices, b.vertices]),
+            np.vstack([a.faces, b.faces + len(a.vertices)]),
+        )
+
+    def test_diagnose_new_defects(self):
+        cube = core.diagnose(self._box())
+        self.assertEqual(cube.self_intersections, 0)
+        self.assertEqual(cube.non_manifold_vertices, 0)
+        self.assertEqual(cube.spikes, 0)
+        self.assertEqual(cube.rough_faces, 0)
+        two = core.diagnose(self._overlapping_boxes())
+        self.assertGreater(two.self_intersections, 0)
+        sphere = trimesh.creation.icosphere(subdivisions=4, radius=20.0)
+        v = np.asarray(sphere.vertices, float).copy()
+        f = np.asarray(sphere.faces, np.int32)
+        rng = np.random.default_rng(1)
+        noisy = v[:, 2] > 5.0
+        v[noisy] += rng.normal(0.0, 1.5, (int(noisy.sum()), 3))
+        d = core.diagnose(core.Mesh(v, f))
+        self.assertGreater(d.rough_faces, 100)
+        self.assertGreater(d.spikes, 0)
+
+    def test_selection_masks(self):
+        two = self._overlapping_boxes()
+        self.assertGreater(int(core.self_intersection_mask(two).sum()), 0)
+        cube = self._box()
+        self.assertEqual(int(core.planar_face_mask(cube).sum()), 12)
+        self.assertEqual(int(core.planar_face_mask(cube, largest=True).sum()), 2)
+        self.assertEqual(int(core.facing_mask(cube, (0, 0, 1), 30).sum()), 2)
+        self.assertEqual(int(core.sharp_face_mask(cube).sum()), 12)
+        self.assertEqual(int(core.boundary_face_mask(cube).sum()), 0)
+        one = np.zeros(len(cube.faces), dtype=bool)
+        one[0] = True
+        grown = core.grow_face_mask(cube, one, 1)
+        self.assertGreater(int(grown.sum()), 1)
+        shrunk = core.shrink_face_mask(cube, grown, 1)
+        self.assertEqual(np.flatnonzero(shrunk).tolist(), [0])
+        nm = core.Mesh(cube.vertices, np.vstack([cube.faces, [[0, 1, 2]]]))
+        self.assertGreater(int(core.non_manifold_face_mask(nm).sum()), 0)
+
+    def test_outer_inner_and_shells(self):
+        outer = self._box()
+        inner = self._box(10.0)
+        hollow = core.Mesh(
+            np.vstack([outer.vertices, inner.vertices]),
+            np.vstack([outer.faces, inner.faces[:, ::-1] + len(outer.vertices)]),
+        )
+        om, im, _ = core.outer_inner_face_masks(hollow)
+        self.assertEqual(int(om.sum()), 12)
+        self.assertEqual(int(im.sum()), 12)
+        self.assertEqual(int(core.shell_face_mask(hollow, "largest").sum()), 12)
+        self.assertEqual(int(core.shell_face_mask(hollow, "others").sum()), 12)
+        om2, im2, _ = core.outer_inner_face_masks(outer)
+        self.assertEqual(int(om2.sum()), 12)
+        self.assertEqual(int(im2.sum()), 0)
+
+    def test_plane_cut_caps_and_keeps_side(self):
+        cube = self._box()
+        cut, filled = core.cut_plane(cube, axis="z", value=5.0, keep="below")
+        d = core.diagnose(cut)
+        self.assertGreaterEqual(filled, 1)
+        self.assertTrue(d.watertight)
+        self.assertAlmostEqual(d.volume, 6000.0, places=3)
+        self.assertAlmostEqual(float(cut.vertices[:, 2].max()), 5.0, places=6)
+        top, _ = core.cut_plane(cube, axis="z", value=5.0, keep="above")
+        self.assertAlmostEqual(core.diagnose(top).volume, 2000.0, places=3)
+        with self.assertRaises(ValueError):
+            core.cut_plane(cube, axis="z", value=10.0, keep="below")
+
+    def test_fair_fill_keeps_shape_and_closes(self):
+        cube = self._box()
+        centers = cube.vertices[cube.faces].mean(axis=1)
+        open_mesh = core.delete_faces(cube, centers[:, 2] > 9.0)
+        plain, n1 = core.fill_holes(open_mesh)
+        fair, n2 = core.fill_holes(open_mesh, fair=True)
+        self.assertEqual((n1, n2), (1, 1))
+        self.assertGreater(len(fair.faces), len(plain.faces))
+        dp = core.diagnose(plain)
+        df = core.diagnose(fair)
+        self.assertTrue(dp.watertight)
+        self.assertTrue(df.watertight)
+        self.assertAlmostEqual(dp.volume, 8000.0, places=3)
+        self.assertAlmostEqual(df.volume, 8000.0, places=1)
+
+    def test_meshfix_repair_removes_self_intersections(self):
+        fixed = core.meshfix_repair(self._overlapping_boxes())
+        d = core.diagnose(fixed)
+        self.assertTrue(d.watertight)
+        self.assertEqual(d.self_intersections, 0)
+        self.assertGreater(len(fixed.faces), 0)
+
+    def test_fix_normals_reorients_coherently(self):
+        cube = self._box()
+        bad = core.Mesh(
+            cube.vertices,
+            np.vstack([cube.faces[:3], cube.faces[3:, ::-1]]),
+        )
+        self.assertGreater(core.diagnose(bad).inconsistent_edges, 0)
+        fixed = core.fix_normals(bad)
+        d = core.diagnose(fixed)
+        self.assertEqual(d.inconsistent_edges, 0)
+        self.assertAlmostEqual(d.volume, 8000.0, places=1)
+
+    def test_remove_spikes_pulls_outlier_back(self):
+        cube = self._box()
+        v = cube.vertices.copy()
+        v[0] += np.array([40.0, 40.0, 40.0])
+        spiky = core.Mesh(v, cube.faces)
+        self.assertEqual(int(core.spike_vertex_mask(spiky).sum()), 1)
+        fixed, moved = core.remove_spikes(spiky)
+        self.assertEqual(moved, 1)
+        self.assertEqual(core.diagnose(fixed).spikes, 0)
+        self.assertTrue(core.diagnose(fixed).watertight)
+
+    def test_remesh_isotropic(self):
+        cube = self._box()
+        remeshed = core.remesh_isotropic(cube, target_edge=3.0)
+        d = core.diagnose(remeshed)
+        self.assertGreater(len(remeshed.faces), len(cube.faces))
+        self.assertTrue(d.watertight)
+        self.assertAlmostEqual(d.volume, 8000.0, delta=40.0)
 
 
 if __name__ == "__main__":

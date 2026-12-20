@@ -6,11 +6,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import pymeshfix
 import pymeshlab as ml
 import trimesh
 from scipy.sparse import coo_matrix, diags
 from scipy.sparse.csgraph import connected_components
-from scipy.spatial import cKDTree
+from scipy.spatial import ConvexHull, cKDTree
 
 
 @dataclass
@@ -38,6 +39,11 @@ class Diagnostics:
     bbox_min: np.ndarray
     bbox_max: np.ndarray
     hole_diameters: list[float] = field(default_factory=list)
+    hole_info: list["HoleInfo"] = field(default_factory=list)
+    non_manifold_vertices: int = 0
+    self_intersections: int = 0
+    spikes: int = 0
+    rough_faces: int = 0
 
     @property
     def size(self) -> np.ndarray:
@@ -206,6 +212,127 @@ def loop_diameter(vertices: np.ndarray, loop: list[int] | np.ndarray) -> float:
     return float(2.0 * np.sqrt(area / np.pi))
 
 
+@dataclass
+class HoleInfo:
+    diameter: float
+    edges: int
+    circularity: float
+    planarity: float
+    tube: float
+    kind: str
+    reason: str
+
+
+def classify_holes(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    loops: list[list[int]] | None = None,
+) -> list[HoleInfo]:
+    """Tell real openings (pipe/duct ends) from ragged scan defects."""
+    v = np.asarray(vertices, dtype=np.float64)
+    f = np.asarray(faces, dtype=np.int64)
+    n = len(v)
+    if len(f) == 0 or n == 0:
+        return []
+    if loops is None:
+        loops = boundary_loops(f, n)
+    if not loops:
+        return []
+    u, vv = _directed_edges(f)
+    keys = np.minimum(u, vv) * n + np.maximum(u, vv)
+    uniq, counts = np.unique(keys, return_counts=True)
+    bkeys = uniq[counts == 1]
+    tri = v[f]
+    cross = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    lens = np.linalg.norm(cross, axis=1, keepdims=True)
+    normals = np.divide(cross, np.where(lens > 0, lens, 1.0))
+    edge_faces: dict[int, int] = {}
+    if len(bkeys):
+        face_edges = np.empty((len(f), 3), dtype=np.int64)
+        for j, (a, b) in enumerate(((0, 1), (1, 2), (2, 0))):
+            x = f[:, a]
+            y = f[:, b]
+            face_edges[:, j] = np.minimum(x, y) * n + np.maximum(x, y)
+        flat = face_edges.ravel()
+        pos = np.clip(np.searchsorted(bkeys, flat), 0, len(bkeys) - 1)
+        hit = bkeys[pos] == flat
+        if hit.any():
+            owners = np.repeat(np.arange(len(f)), 3)[hit]
+            edge_faces = dict(zip(flat[hit].tolist(), owners.tolist()))
+    result: list[HoleInfo] = []
+    for loop in loops:
+        pts = v[np.asarray(loop, dtype=np.int64)]
+        if len(pts) < 3:
+            result.append(
+                HoleInfo(0.0, len(pts), 0.0, 1.0, 1.0, "defect", "too few edges")
+            )
+            continue
+        center = pts.mean(axis=0)
+        _, _, vt = np.linalg.svd(pts - center, full_matrices=False)
+        normal = vt[2]
+        p2 = np.column_stack([(pts - center) @ vt[0], (pts - center) @ vt[1]])
+        area = 0.5 * abs(
+            float(
+                np.sum(
+                    p2[:, 0] * np.roll(p2[:, 1], -1)
+                    - np.roll(p2[:, 0], -1) * p2[:, 1]
+                )
+            )
+        )
+        e2 = np.roll(p2, -1, axis=0) - p2
+        perimeter = float(np.sum(np.linalg.norm(e2, axis=1)))
+        circularity = (
+            float(4.0 * np.pi * area / (perimeter * perimeter))
+            if perimeter > 0
+            else 0.0
+        )
+        diameter = float(2.0 * np.sqrt(area / np.pi))
+        planarity = float(
+            np.abs((pts - center) @ normal).max() / max(diameter, 1e-9)
+        )
+        dots = []
+        m = len(loop)
+        for i in range(m):
+            a = int(loop[i])
+            b = int(loop[(i + 1) % m])
+            face = edge_faces.get(min(a, b) * n + max(a, b))
+            if face is not None:
+                dots.append(abs(float(normals[face] @ normal)))
+        tube = float(np.mean(dots)) if dots else 1.0
+        if (
+            diameter >= 8.0
+            and circularity >= 0.70
+            and planarity <= 0.08
+            and tube <= 0.6
+        ):
+            kind = "opening"
+            reason = "large round planar rim with tubular wall"
+        elif diameter < 8.0:
+            kind = "defect"
+            reason = "small hole"
+        elif planarity > 0.08:
+            kind = "defect"
+            reason = "non-planar rim"
+        elif circularity < 0.70:
+            kind = "defect"
+            reason = "irregular rim"
+        else:
+            kind = "defect"
+            reason = "planar hole in the wall, not a pipe end"
+        result.append(
+            HoleInfo(
+                diameter=diameter,
+                edges=len(loop),
+                circularity=circularity,
+                planarity=planarity,
+                tube=tube,
+                kind=kind,
+                reason=reason,
+            )
+        )
+    return result
+
+
 def components(faces: np.ndarray, n_vertices: int) -> tuple[np.ndarray, np.ndarray]:
     u, v = _directed_edges(faces)
     rows = np.concatenate([u, v])
@@ -224,6 +351,350 @@ def components(faces: np.ndarray, n_vertices: int) -> tuple[np.ndarray, np.ndarr
     return remap[inverse], sizes[order].astype(np.int64)
 
 
+def _vertex_neighbor_stats(
+    vertices: np.ndarray, faces: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    n = len(vertices)
+    keys, _ = _edge_neighbors(faces, n)
+    if not len(keys):
+        return None
+    uniq = np.unique(keys)
+    a = uniq // n
+    b = uniq % n
+    counts = np.zeros(n, dtype=np.float64)
+    sums = np.zeros((n, 3), dtype=np.float64)
+    lsum = np.zeros(n, dtype=np.float64)
+    np.add.at(counts, a, 1)
+    np.add.at(counts, b, 1)
+    np.add.at(sums, a, vertices[b])
+    np.add.at(sums, b, vertices[a])
+    lengths = np.linalg.norm(vertices[a] - vertices[b], axis=1)
+    np.add.at(lsum, a, lengths)
+    np.add.at(lsum, b, lengths)
+    return counts, sums, lsum
+
+
+def spike_vertex_mask(mesh: Mesh, factor: float = 1.5) -> np.ndarray:
+    """Vertices far from the average of their edge neighbours (needles, flyers)."""
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    stats = _vertex_neighbor_stats(v, f)
+    if stats is None:
+        return np.zeros(len(v), dtype=bool)
+    counts, sums, lsum = stats
+    valid = counts > 0
+    mean = np.zeros_like(v)
+    mean[valid] = sums[valid] / counts[valid, None]
+    lmean = np.zeros(len(v))
+    lmean[valid] = lsum[valid] / counts[valid]
+    dev = np.linalg.norm(v - mean, axis=1)
+    keys, _ = _edge_neighbors(f, len(v))
+    uniq = np.unique(keys)
+    a = uniq // max(len(v), 1)
+    b = uniq % max(len(v), 1)
+    global_med = float(np.median(np.linalg.norm(v[a] - v[b], axis=1))) if len(a) else 0.0
+    scale = np.maximum(0.6 * lmean, global_med)
+    score = np.divide(dev, scale, out=np.zeros_like(dev), where=scale > 1e-12)
+    return valid & (scale > 1e-12) & (score > max(1.0, float(factor)))
+
+
+def spike_face_mask(mesh: Mesh, factor: float = 1.5) -> np.ndarray:
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    spikes = spike_vertex_mask(mesh, factor)
+    if not spikes.any():
+        return np.zeros(len(f), dtype=bool)
+    return np.isin(f, np.flatnonzero(spikes)).any(axis=1)
+
+
+def rough_face_mask(mesh: Mesh, angle_deg: float = 15.0) -> np.ndarray:
+    """Noisy faces: high local normal variation, excluding clean sharp creases."""
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    if len(f) == 0:
+        return np.zeros(0, dtype=bool)
+    unit, _ = _face_normals(v, f)
+    fa, fb = _face_adjacency(f, len(v))
+    if not len(fa):
+        return np.zeros(len(f), dtype=bool)
+    dots = np.clip(np.einsum("ij,ij->i", unit[fa], unit[fb]), -1.0, 1.0)
+    angles = np.degrees(np.arccos(dots))
+    variation = _face_variation(len(f), fa, fb, angles)
+    mask = variation > float(angle_deg)
+    flat = planar_face_mask(mesh)
+    return mask & ~flat
+
+
+def _pymeshlab_health(mesh: Mesh) -> tuple[int, int]:
+    """Return (self-intersecting faces, non-manifold vertices)."""
+    try:
+        ms = _to_ms(mesh)
+        ms.compute_selection_by_non_manifold_per_vertex()
+        nm_vertices = int(
+            np.asarray(ms.current_mesh().vertex_selection_array(), dtype=bool).sum()
+        )
+        ms.compute_selection_by_self_intersections_per_face()
+        self_int = int(
+            np.asarray(ms.current_mesh().face_selection_array(), dtype=bool).sum()
+        )
+        return self_int, nm_vertices
+    except Exception:
+        return 0, 0
+
+
+def self_intersection_mask(mesh: Mesh) -> np.ndarray:
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    try:
+        ms = _to_ms(mesh)
+        ms.compute_selection_by_self_intersections_per_face()
+        return np.asarray(ms.current_mesh().face_selection_array(), dtype=bool)
+    except Exception:
+        return np.zeros(len(faces), dtype=bool)
+
+
+def non_manifold_vertex_mask(mesh: Mesh) -> np.ndarray:
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    try:
+        ms = _to_ms(mesh)
+        ms.compute_selection_by_non_manifold_per_vertex()
+        return np.asarray(ms.current_mesh().vertex_selection_array(), dtype=bool)
+    except Exception:
+        return np.zeros(len(vertices), dtype=bool)
+
+
+def non_manifold_face_mask(mesh: Mesh) -> np.ndarray:
+    """Faces on non-manifold edges or touching non-manifold vertices."""
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    n = len(v)
+    mask = np.zeros(len(f), dtype=bool)
+    keys, fids = _edge_neighbors(f, n)
+    if len(keys):
+        starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+        counts = np.diff(np.r_[starts, len(keys)])
+        for s, c in zip(starts[counts > 2], counts[counts > 2]):
+            mask[fids[s : s + c]] = True
+    nmv = non_manifold_vertex_mask(mesh)
+    if nmv.any():
+        mask |= np.isin(f, np.flatnonzero(nmv)).any(axis=1)
+    return mask
+
+
+def boundary_face_mask(mesh: Mesh) -> np.ndarray:
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    mask = np.zeros(len(f), dtype=bool)
+    keys, fids = _edge_neighbors(f, len(v))
+    if not len(keys):
+        return mask
+    starts = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
+    counts = np.diff(np.r_[starts, len(keys)])
+    for s, c in zip(starts[counts == 1], counts[counts == 1]):
+        mask[fids[s : s + c]] = True
+    return mask
+
+
+def sharp_face_mask(mesh: Mesh, angle_deg: float = 35.0) -> np.ndarray:
+    """Faces touching a sharp crease (dihedral angle above angle_deg)."""
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    mask = np.zeros(len(f), dtype=bool)
+    if len(f) == 0:
+        return mask
+    unit, _ = _face_normals(v, f)
+    fa, fb = _face_adjacency(f, len(v))
+    if not len(fa):
+        return mask
+    dots = np.clip(np.einsum("ij,ij->i", unit[fa], unit[fb]), -1.0, 1.0)
+    sharp = np.degrees(np.arccos(dots)) > float(angle_deg)
+    mask[fa[sharp]] = True
+    mask[fb[sharp]] = True
+    return mask
+
+
+def planar_face_mask(
+    mesh: Mesh,
+    angle_deg: float = 8.0,
+    largest: bool = False,
+    min_area_fraction: float = 0.003,
+) -> np.ndarray:
+    """Connected nearly-flat patches: normal spread <= angle and low deviation."""
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    m = len(f)
+    result = np.zeros(m, dtype=bool)
+    if m == 0:
+        return result
+    unit, area = _face_normals(v, f)
+    fa, fb = _face_adjacency(f, len(v))
+    if not len(fa):
+        return result
+    dots = np.einsum("ij,ij->i", unit[fa], unit[fb])
+    keep = dots >= np.cos(np.radians(max(0.5, float(angle_deg))))
+    if not keep.any():
+        return result
+    graph = coo_matrix(
+        (np.ones(int(keep.sum()), dtype=np.int8), (fa[keep], fb[keep])),
+        shape=(m, m),
+    ).tocsr()
+    _, labels = connected_components(graph, directed=False)
+    total_area = float(area.sum())
+    min_area = max(float(min_area_fraction) * total_area, 1e-12)
+    order = np.argsort(labels, kind="stable")
+    sorted_labels = labels[order]
+    starts = np.flatnonzero(np.r_[True, sorted_labels[1:] != sorted_labels[:-1]])
+    counts = np.diff(np.r_[starts, m])
+    patches: list[tuple[float, np.ndarray]] = []
+    for s, c in zip(starts, counts):
+        if c < 2:
+            continue
+        ids = order[s : s + c]
+        patch_area = float(area[ids].sum())
+        if patch_area < min_area:
+            continue
+        pts = v[np.unique(f[ids])]
+        if len(pts) < 3:
+            continue
+        ctr = pts.mean(axis=0)
+        _, _, vt = np.linalg.svd(pts - ctr, full_matrices=False)
+        nrm = vt[-1]
+        dev = np.abs((pts - ctr) @ nrm)
+        patch_diag = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
+        if float(dev.max()) <= 0.004 * max(patch_diag, 1e-9):
+            result[ids] = True
+            patches.append((patch_area, ids))
+    if largest and patches:
+        best = max(patches, key=lambda item: item[0])[1]
+        out = np.zeros(m, dtype=bool)
+        out[best] = True
+        return out
+    return result
+
+
+def facing_mask(mesh: Mesh, direction, angle_deg: float = 45.0) -> np.ndarray:
+    """Faces whose normal points along `direction` within angle_deg."""
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    d = np.asarray(direction, dtype=np.float64)
+    length = float(np.linalg.norm(d))
+    if length < 1e-12 or len(f) == 0:
+        return np.zeros(len(f), dtype=bool)
+    d = d / length
+    unit, _ = _face_normals(v, f)
+    return (unit @ d) >= np.cos(np.radians(max(1.0, float(angle_deg))))
+
+
+def _hull_equations(vertices: np.ndarray) -> np.ndarray | None:
+    n = len(vertices)
+    if n < 4:
+        return None
+    try:
+        if n <= 6000:
+            sample = vertices
+        else:
+            dirs = []
+            for axis in range(3):
+                for sign in (-1.0, 1.0):
+                    d = np.zeros(3)
+                    d[axis] = sign
+                    dirs.append(d)
+            for sx in (-1.0, 1.0):
+                for sy in (-1.0, 1.0):
+                    for sz in (-1.0, 1.0):
+                        d = np.array([sx, sy, sz], dtype=np.float64)
+                        dirs.append(d / np.linalg.norm(d))
+            k = np.arange(128, dtype=np.float64) + 0.5
+            phi = np.arccos(1.0 - 2.0 * k / 128.0)
+            theta = np.pi * (1.0 + 5.0**0.5) * k
+            fib = np.column_stack(
+                [np.cos(theta) * np.sin(phi), np.sin(theta) * np.sin(phi), np.cos(phi)]
+            )
+            dirs.extend(list(fib))
+            idx = [int(np.argmax(vertices @ d)) for d in dirs]
+            idx.extend(np.linspace(0, n - 1, min(n, 1500), dtype=np.int64).tolist())
+            sample = vertices[np.unique(np.asarray(idx, dtype=np.int64))]
+        hull = ConvexHull(sample)
+        return np.asarray(hull.equations, dtype=np.float64)
+    except Exception:
+        return None
+
+
+def outer_inner_face_masks(
+    mesh: Mesh, depth_mm: float | None = None
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Split faces into the outer surface and recessed/inner faces.
+
+    Depth is the distance of the face centroid inside the convex hull of the
+    model. Faces deeper than the threshold are treated as inner/recessed.
+    """
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    m = len(f)
+    if m == 0:
+        return np.zeros(0, dtype=bool), np.zeros(0, dtype=bool), 0.0
+    diag = float(np.linalg.norm(v.max(axis=0) - v.min(axis=0)))
+    tol = float(depth_mm) if depth_mm and depth_mm > 0 else max(0.2, 0.01 * diag)
+    eq = _hull_equations(v)
+    depth = np.zeros(m, dtype=np.float64)
+    if eq is not None and len(eq):
+        centers = v[f].mean(axis=1)
+        nrm = eq[:, :3]
+        off = eq[:, 3]
+        chunk = 1500
+        for s in range(0, m, chunk):
+            c = centers[s : s + chunk]
+            slack = -(nrm @ c.T + off[:, None])
+            depth[s : s + chunk] = np.maximum(slack.min(axis=0), 0.0)
+    inner = depth > tol
+    return ~inner, inner, tol
+
+
+def shell_face_mask(mesh: Mesh, which: str = "largest", index: int = 1) -> np.ndarray:
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    if len(f) == 0:
+        return np.zeros(0, dtype=bool)
+    comp, sizes = components(f, len(mesh.vertices))
+    mode = str(which).lower()
+    if mode == "largest":
+        return comp == 0
+    if mode == "smallest":
+        return comp == int(len(sizes)) - 1
+    if mode in ("others", "other", "rest"):
+        return comp != 0
+    idx = int(index) - 1
+    if 0 <= idx < len(sizes):
+        return comp == idx
+    return np.zeros(len(f), dtype=bool)
+
+
+def grow_face_mask(mesh: Mesh, mask: np.ndarray, rings: int = 1) -> np.ndarray:
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    m = np.asarray(mask, dtype=bool).copy()
+    if not m.any():
+        return m
+    fa, fb = _face_adjacency(f, len(mesh.vertices))
+    for _ in range(max(1, int(rings))):
+        add = np.zeros_like(m)
+        sel_a = m[fa] & ~m[fb]
+        sel_b = m[fb] & ~m[fa]
+        add[fb[sel_a]] = True
+        add[fa[sel_b]] = True
+        if not add.any():
+            break
+        m |= add
+    return m
+
+
+def shrink_face_mask(mesh: Mesh, mask: np.ndarray, rings: int = 1) -> np.ndarray:
+    m = np.asarray(mask, dtype=bool).copy()
+    for _ in range(max(1, int(rings))):
+        grown = grow_face_mask(mesh, ~m, 1)
+        new = m & ~grown
+        if int(new.sum()) == int(m.sum()):
+            break
+        m = new
+    return m
+
+
 def diagnose(mesh: Mesh) -> Diagnostics:
     v = np.asarray(mesh.vertices, dtype=np.float64)
     f = np.asarray(mesh.faces, dtype=np.int64)
@@ -237,9 +708,13 @@ def diagnose(mesh: Mesh) -> Diagnostics:
     comp, sizes = components(f, n)
     loops = boundary_loops(f, n)
     diameters = [loop_diameter(v, loop) for loop in loops]
+    hole_info = classify_holes(v, f, loops)
     volume = float(
         np.einsum("ij,ij->i", v[f[:, 0]], np.cross(v[f[:, 1]], v[f[:, 2]])).sum() / 6.0
     )
+    self_int, nm_vertices = _pymeshlab_health(mesh)
+    spikes = int(spike_vertex_mask(mesh).sum())
+    rough = int(rough_face_mask(mesh).sum())
     return Diagnostics(
         vertices=n,
         faces=len(f),
@@ -254,6 +729,11 @@ def diagnose(mesh: Mesh) -> Diagnostics:
         bbox_min=v.min(axis=0),
         bbox_max=v.max(axis=0),
         hole_diameters=diameters,
+        hole_info=hole_info,
+        non_manifold_vertices=nm_vertices,
+        self_intersections=self_int,
+        spikes=spikes,
+        rough_faces=rough,
     )
 
 
@@ -630,19 +1110,24 @@ def _face_variation(
     vals = vals[order]
     counts = np.bincount(rows, minlength=n_faces)
     starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
-    slot = np.arange(len(rows)) - np.repeat(starts, counts)
-    table = np.zeros((n_faces, 3), dtype=np.float64)
-    valid = np.zeros((n_faces, 3), dtype=bool)
-    table[rows, slot] = vals
-    valid[rows, slot] = True
-    sorted_vals = np.where(valid, table, np.inf)
-    sorted_vals.sort(axis=1)
-    degree = valid.sum(axis=1)
-    lo = np.maximum((degree - 1) // 2, 0)
-    hi = np.maximum(degree // 2, 0)
-    index = np.arange(n_faces)
-    median = 0.5 * (sorted_vals[index, lo] + sorted_vals[index, hi])
-    return np.where(degree > 0, median, 0.0)
+    maxdeg = int(counts.max()) if len(counts) else 0
+    if maxdeg == 0:
+        return np.zeros(n_faces, dtype=np.float64)
+    if maxdeg <= 16:
+        slot = np.arange(len(rows)) - np.repeat(starts, counts)
+        table = np.full((n_faces, maxdeg), np.inf, dtype=np.float64)
+        table[rows, slot] = vals
+        table.sort(axis=1)
+        lo = np.maximum((counts - 1) // 2, 0)
+        hi = np.maximum(counts // 2, 0)
+        index = np.arange(n_faces)
+        median = 0.5 * (table[index, lo] + table[index, hi])
+        return np.where(counts > 0, median, 0.0)
+    result = np.zeros(n_faces, dtype=np.float64)
+    for fid in np.flatnonzero(counts):
+        s = int(starts[fid])
+        result[fid] = float(np.median(vals[s : s + int(counts[fid])]))
+    return result
 
 
 def _feature_vertex_mask(
@@ -817,6 +1302,60 @@ def _ear_clip(points2d: np.ndarray, forbidden: set[int] | None = None) -> list[t
         for k in range(1, len(rem) - 1):
             triangles.append((int(rem[0]), int(rem[k]), int(rem[k + 1])))
     return triangles
+
+
+def _min_area_triangulation(pts: np.ndarray, forbidden: set[int]) -> list[tuple[int, int, int]]:
+    """Triangulate a non-planar loop in 3D by minimum total area.
+
+    Used when the loop cannot be flattened without the projection crossing
+    itself. Dynamic programming over the loop's polygon intervals; returns
+    index triples into ``pts`` (loop order) or an empty list if the loop is
+    too large or no valid split exists.
+    """
+    n = len(pts)
+    if n < 3 or n > 400:
+        return []
+    p = np.asarray(pts, dtype=np.float64)
+    forb = np.zeros((n, n), dtype=bool)
+    for key in forbidden:
+        a, b = divmod(int(key), n)
+        if b > a + 1 and not (a == 0 and b == n - 1):
+            forb[a, b] = True
+            forb[b, a] = True
+    dp = np.full((n, n), np.inf)
+    split = np.full((n, n), -1, dtype=np.int32)
+    idx = np.arange(n - 1)
+    dp[idx, idx + 1] = 0.0
+    for length in range(2, n):
+        for i in range(0, n - length):
+            j = i + length
+            if forb[i, j]:
+                continue
+            ks = np.arange(i + 1, j)
+            areas = 0.5 * np.linalg.norm(
+                np.cross(p[ks] - p[i], p[j] - p[i]), axis=1
+            )
+            costs = dp[i, ks] + dp[ks, j] + areas
+            costs[forb[i, ks] | forb[ks, j]] = np.inf
+            k = int(np.argmin(costs))
+            if np.isfinite(costs[k]):
+                dp[i, j] = costs[k]
+                split[i, j] = ks[k]
+    if not np.isfinite(dp[0, n - 1]):
+        return []
+    tris: list[tuple[int, int, int]] = []
+    stack = [(0, n - 1)]
+    while stack:
+        i, j = stack.pop()
+        if j - i < 2:
+            continue
+        k = int(split[i, j])
+        if k < 0:
+            continue
+        tris.append((i, k, j))
+        stack.append((i, k))
+        stack.append((k, j))
+    return tris
 
 
 def _boundary_directed_edges(faces: np.ndarray, n_vertices: int) -> set[tuple[int, int]]:
@@ -1025,6 +1564,10 @@ def _fill_loop(
     _, _, vt = np.linalg.svd(lifted - center, full_matrices=False)
     bu, bv = vt[0], vt[1]
     p2 = np.column_stack([(lifted - center) @ bu, (lifted - center) @ bv])
+    forbidden = _forbidden_diagonals(
+        faces, len(vertices), loop_arr, index.keys if index else None
+    )
+    use_3d = False
     if out.any() and _polygon_self_intersects(p2):
         for step in range(1, 201):
             avg = 0.5 * (np.roll(p2, 1, axis=0) + np.roll(p2, -1, axis=0))
@@ -1032,14 +1575,18 @@ def _fill_loop(
             if step % 5 == 0 and not _polygon_self_intersects(p2):
                 break
         if _polygon_self_intersects(p2):
-            return vertices, faces, 0
-        lifted[out] = center + np.outer(p2[out, 0], bu) + np.outer(p2[out, 1], bv)
-    tris = _ear_clip(
-        p2, _forbidden_diagonals(faces, len(vertices), loop_arr, index.keys if index else None)
-    )
+            tris = _min_area_triangulation(pts, forbidden)
+            if not tris:
+                return vertices, faces, 0
+            use_3d = True
+        else:
+            lifted[out] = center + np.outer(p2[out, 0], bu) + np.outer(p2[out, 1], bv)
+            tris = _ear_clip(p2, forbidden)
+    else:
+        tris = _ear_clip(p2, forbidden)
     if not tris:
         return vertices, faces, 0
-    if out.any():
+    if out.any() and not use_3d:
         vertices = vertices.copy()
         vertices[loop_arr[out]] = lifted[out]
 
@@ -1070,7 +1617,7 @@ def _fill_loop(
         index.unit = np.vstack([index.unit, new_unit])
         index.area = np.concatenate([index.area, new_area])
         index.remove_loop_edges(loop)
-        if out.any():
+        if out.any() and not use_3d:
             index.unit, index.area = _face_normals(vertices, faces_out)
     return vertices, faces_out, len(new_faces)
 
@@ -1132,6 +1679,10 @@ def _tunnel_fill(
     keep = np.ones(len(faces), dtype=bool)
     keep[list(wall)] = False
     f_keep = faces[keep]
+    if len(f_keep) == 0:
+        return None
+    if set(np.unique(f_keep).tolist()) <= wall_vertices:
+        return None
     loops = boundary_loops(f_keep, len(vertices))
     if not loops:
         return None
@@ -1327,6 +1878,65 @@ def close_end(
     return Mesh(v, f, mesh.source), closed
 
 
+def _fair_patch(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    patch_mask: np.ndarray,
+    iterations: int = 20,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Smooth a filled patch: fan each patch triangle around its centroid, then
+    relax the centroid vertices against the rim and their patch neighbours."""
+    ids = np.flatnonzero(patch_mask)
+    if len(ids) == 0:
+        return vertices, faces
+    tri = vertices[faces[ids]]
+    cents = tri.mean(axis=1)
+    n = len(vertices)
+    k = len(ids)
+    new_ids = np.arange(n, n + k, dtype=np.int64)
+    vertices = np.vstack([vertices, cents])
+    a, b, c = faces[ids, 0], faces[ids, 1], faces[ids, 2]
+    kept = faces[~patch_mask]
+    fan = np.vstack(
+        [
+            np.column_stack([a, b, new_ids]),
+            np.column_stack([b, c, new_ids]),
+            np.column_stack([c, a, new_ids]),
+        ]
+    )
+    faces = np.vstack([kept, fan]).astype(np.int64)
+    # Centroid adjacency across patch edges shared by two patch triangles.
+    e0 = np.concatenate([a, b, c])
+    e1 = np.concatenate([b, c, a])
+    local = np.tile(np.arange(k, dtype=np.int64), 3)
+    lo = np.minimum(e0, e1)
+    hi = np.maximum(e0, e1)
+    key = lo * max(n, 1) + hi
+    order = np.argsort(key, kind="stable")
+    key_s = key[order]
+    local_s = local[order]
+    starts = np.flatnonzero(np.r_[True, key_s[1:] != key_s[:-1]])
+    counts = np.diff(np.r_[starts, len(key_s)])
+    two = starts[counts == 2]
+    ca = local_s[two]
+    cb = local_s[two + 1]
+    corner_sum = tri.sum(axis=1)
+    adj_sum = np.zeros((k, 3), dtype=np.float64)
+    adj_cnt = np.zeros(k, dtype=np.float64)
+    np.add.at(adj_sum, ca, cents[cb])
+    np.add.at(adj_sum, cb, cents[ca])
+    np.add.at(adj_cnt, ca, 1.0)
+    np.add.at(adj_cnt, cb, 1.0)
+    for _ in range(max(1, int(iterations))):
+        avg = (corner_sum + adj_sum) / (3.0 + adj_cnt)[:, None]
+        cents = cents + 0.5 * (avg - cents)
+        adj_sum[:] = 0.0
+        np.add.at(adj_sum, ca, cents[cb])
+        np.add.at(adj_sum, cb, cents[ca])
+    vertices[new_ids] = cents
+    return vertices, faces
+
+
 def fill_holes(
     mesh: Mesh,
     max_edges: int | None = None,
@@ -1334,6 +1944,7 @@ def fill_holes(
     max_diameter: float | None = None,
     trim_mm: float = 0.0,
     smooth_edge: bool = False,
+    fair: bool = False,
 ) -> tuple[Mesh, int]:
     selected_vertices = None
     if face_mask is not None:
@@ -1353,6 +1964,7 @@ def fill_holes(
     if not loops:
         return mesh.copy(), 0
     filled = 0
+    base_faces = len(faces)
     index = _FillIndex(vertices, faces)
     remaining = list(loops)
     while remaining:
@@ -1377,6 +1989,10 @@ def fill_holes(
             filled += 1
     if filled == 0:
         return mesh.copy(), 0
+    if fair and len(faces) > base_faces:
+        patch_mask = np.zeros(len(faces), dtype=bool)
+        patch_mask[base_faces:] = True
+        vertices, faces = _fair_patch(vertices, faces, patch_mask)
     v, f = _compact(vertices, faces)
     return Mesh(v, f, mesh.source), filled
 
@@ -1486,3 +2102,178 @@ def make_wall(
     all_verts = np.vstack([v] + extra) if extra else v
     v_out, f_out = _compact(all_verts, all_faces)
     return Mesh(v_out, f_out, mesh.source)
+
+
+def remove_spikes(
+    mesh: Mesh, face_mask: np.ndarray | None = None, factor: float = 1.5
+) -> tuple[Mesh, int]:
+    """Pull needle vertices back to the average of their edge neighbours."""
+    v = np.asarray(mesh.vertices, dtype=np.float64).copy()
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    spikes = spike_vertex_mask(mesh, factor)
+    if face_mask is not None:
+        sel = np.asarray(face_mask, dtype=bool)
+        allowed = np.zeros(len(v), dtype=bool)
+        if sel.any():
+            allowed[np.unique(f[sel])] = True
+        spikes &= allowed
+    ids = np.flatnonzero(spikes)
+    if not len(ids):
+        return mesh.copy(), 0
+    stats = _vertex_neighbor_stats(v, f)
+    if stats is None:
+        return mesh.copy(), 0
+    counts, sums, _ = stats
+    valid = ids[counts[ids] > 0]
+    if not len(valid):
+        return mesh.copy(), 0
+    v[valid] = sums[valid] / counts[valid, None]
+    return Mesh(v, f.astype(np.int32).copy(), mesh.source), int(len(valid))
+
+
+def fix_normals(mesh: Mesh) -> Mesh:
+    """Re-orient faces coherently and make each shell face outward."""
+    try:
+        ms = _to_ms(mesh)
+        ms.meshing_re_orient_faces_coherently()
+        fixed = _from_ms(ms, mesh.source)
+    except Exception:
+        fixed = mesh.copy()
+    return orient_outward(fixed)
+
+
+def meshfix_repair(
+    mesh: Mesh, join_components: bool = False, remove_smallest: bool = False
+) -> Mesh:
+    """Repair self-intersections and topology with pymeshfix (MeshFix)."""
+    v = np.ascontiguousarray(mesh.vertices, dtype=np.float64)
+    f = np.ascontiguousarray(mesh.faces, dtype=np.int32)
+    if len(v) == 0 or len(f) == 0:
+        raise ValueError("Mesh has no triangles")
+    mf = pymeshfix.MeshFix(v, f)
+    mf.repair(joincomp=bool(join_components), remove_smallest_components=bool(remove_smallest))
+    pts = np.asarray(mf.points, dtype=np.float64)
+    faces = np.asarray(mf.faces, dtype=np.int64)
+    if len(pts) == 0 or len(faces) == 0:
+        raise ValueError("MeshFix returned an empty mesh")
+    faces = faces[(faces >= 0).all(axis=1)]
+    if len(faces) == 0:
+        raise ValueError("MeshFix returned no valid faces")
+    return Mesh(pts, faces.astype(np.int32), mesh.source)
+
+
+def cut_plane(
+    mesh: Mesh, axis: str = "z", value: float | None = None, keep: str = "below"
+) -> tuple[Mesh, int]:
+    """Cut the mesh by an axis-aligned plane and cap the cut with faces."""
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    if len(v) == 0 or len(f) == 0:
+        raise ValueError("Mesh has no triangles")
+    ax = {"x": 0, "y": 1, "z": 2}.get(str(axis).lower())
+    if ax is None:
+        raise ValueError("axis must be x, y or z")
+    if value is None:
+        value = 0.5 * (float(v[:, ax].min()) + float(v[:, ax].max()))
+    value = float(value)
+    keep_mode = str(keep).lower()
+    if keep_mode in ("above", "top", "upper", "positive", "+"):
+        sign = 1.0
+    elif keep_mode in ("below", "bottom", "lower", "negative", "-"):
+        sign = -1.0
+    else:
+        raise ValueError("keep must be below or above")
+    span = max(1.0, float(np.ptp(v[:, ax])))
+    tol = 1e-9 * span
+    d = (v[:, ax] - value) * sign
+    d = np.where(np.abs(d) <= tol, 0.0, d)
+    if not ((d > 0).any() and (d < 0).any()):
+        raise ValueError("The plane does not cross the mesh")
+    extra: list[np.ndarray] = []
+    extra_ids: dict[tuple[int, int], int] = {}
+    out_faces: list[tuple[int, int, int]] = []
+
+    def cut_vertex(i: int, j: int) -> int:
+        key = (i, j) if i < j else (j, i)
+        vid = extra_ids.get(key)
+        if vid is not None:
+            return vid
+        t = float(d[i] / (d[i] - d[j]))
+        extra.append(v[i] + t * (v[j] - v[i]))
+        vid = len(v) + len(extra) - 1
+        extra_ids[key] = vid
+        return vid
+
+    for tri in f:
+        ds = d[tri]
+        if (ds >= 0).all():
+            out_faces.append((int(tri[0]), int(tri[1]), int(tri[2])))
+            continue
+        if (ds < 0).all():
+            continue
+        poly: list[int] = []
+        for k in range(3):
+            i = int(tri[k])
+            j = int(tri[(k + 1) % 3])
+            di = float(ds[k])
+            dj = float(ds[(k + 1) % 3])
+            if di >= 0:
+                poly.append(i)
+            if (di > 0 and dj < 0) or (di < 0 and dj > 0):
+                poly.append(cut_vertex(i, j))
+        clean: list[int] = []
+        for vid in poly:
+            if not clean or clean[-1] != vid:
+                clean.append(vid)
+        if len(clean) > 1 and clean[0] == clean[-1]:
+            clean.pop()
+        if len(clean) < 3:
+            continue
+        for k in range(1, len(clean) - 1):
+            a, b, c = clean[0], clean[k], clean[k + 1]
+            if a != b and b != c and a != c:
+                out_faces.append((a, b, c))
+    if not out_faces:
+        raise ValueError("The plane removed the whole mesh")
+    nv = np.vstack([v, np.asarray(extra, dtype=np.float64)]) if extra else v.copy()
+    nf = np.asarray(out_faces, dtype=np.int64)
+    cut_mesh = Mesh(nv, nf.astype(np.int32), mesh.source)
+    plane_vertex = np.zeros(len(nv), dtype=bool)
+    plane_vertex[: len(v)] = np.abs(d) <= tol
+    plane_vertex[len(v) :] = True
+    loops = boundary_loops(nf, len(nv))
+    cut_loops = [lp for lp in loops if all(plane_vertex[vid] for vid in lp)]
+    filled = 0
+    if cut_loops:
+        index = _FillIndex(nv, nf)
+        mask = np.zeros(len(nf), dtype=bool)
+        for lp in cut_loops:
+            adj = _loop_adjacent_faces(
+                nf, len(nv), np.asarray(lp, dtype=np.int64), (index.keys, index.fids)
+            )
+            mask[adj] = True
+        if mask.any():
+            cut_mesh, filled = fill_holes(cut_mesh, face_mask=mask)
+    v_out, f_out = _compact(cut_mesh.vertices, cut_mesh.faces)
+    return Mesh(v_out, f_out, mesh.source), filled
+
+
+def remesh_isotropic(
+    mesh: Mesh, target_edge: float | None = None, iterations: int = 3
+) -> Mesh:
+    """Rebuild the surface with near-uniform triangle edge length (mm)."""
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    if len(v) == 0 or len(f) == 0:
+        raise ValueError("Mesh has no triangles")
+    if target_edge is None or float(target_edge) <= 0:
+        diag = float(np.linalg.norm(v.max(axis=0) - v.min(axis=0)))
+        target_edge = max(0.05, 0.01 * diag)
+    ms = _to_ms(mesh)
+    ms.meshing_isotropic_explicit_remeshing(
+        targetlen=ml.PureValue(float(target_edge)), iterations=int(iterations)
+    )
+    out = _from_ms(ms, mesh.source)
+    if len(out.faces) == 0:
+        raise ValueError("Remesh returned an empty mesh")
+    return out
