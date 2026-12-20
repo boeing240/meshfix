@@ -1,7 +1,7 @@
 {
   "suite": "synthetic",
   "meta": {
-    "commit": "abb6bddb8738b24891529e59cd013d45183cff6a",
+    "commit": "9555fac093a32c97cbc63774db20f021fc39767f",
     "dirty": true,
     "python": "3.14.3",
     "platform": "Windows-11-10.0.22631-SP0",
@@ -11,7 +11,7 @@
       "pymeshlab": ""
     },
     "seed": 42,
-    "timestamp": "2026-12-20T14:22:33.594635+00:00"
+    "timestamp": "2026-12-20T15:20:09.869127+00:00"
   },
   "scenarios": [
     {
@@ -89,7 +89,7 @@
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.06,
+      "seconds": 0.057,
       "peak_memory_mb": 0.0
     },
     {
@@ -292,7 +292,7 @@
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 0.858,
+      "seconds": 0.861,
       "peak_memory_mb": 0.0
     },
     {
@@ -366,7 +366,7 @@
         "skipped": [],
         "removed_components": 0
       },
-      "seconds": 2.098,
+      "seconds": 2.106,
       "peak_memory_mb": 0.0
     },
     {
@@ -440,7 +440,7 @@
         ],
         "removed_components": 0
       },
-      "seconds": 0.33,
+      "seconds": 0.334,
       "peak_memory_mb": 0.0,
       "extra_before": {
         "radial_rms": 0.15095018836932847

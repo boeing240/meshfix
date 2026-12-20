@@ -1,0 +1,782 @@
+{
+  "suite": "mf10",
+  "meta": {
+    "commit": "9555fac093a32c97cbc63774db20f021fc39767f",
+    "dirty": true,
+    "python": "3.14.3",
+    "platform": "Windows-11-10.0.22631-SP0",
+    "packages": {
+      "numpy": "2.5.3",
+      "trimesh": "5.2.2",
+      "scipy": "1.18.1",
+      "pymeshlab": ""
+    },
+    "seed": 42,
+    "timestamp": "2026-12-20T15:17:03.614109+00:00"
+  },
+  "baseline_commit": "367fb46",
+  "scenarios": [
+    {
+      "name": "plane",
+      "current": {
+        "name": "plane",
+        "kind": "planar",
+        "seconds": 0.394,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 3362,
+          "faces": 6656,
+          "watertight": false,
+          "components": 1,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 3380,
+          "faces": 6756,
+          "watertight": true,
+          "components": 1,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 100,
+        "reference_volume": 800.0,
+        "volume_error": 0.0,
+        "distance": {
+          "h": 0.5,
+          "p95": 0.0,
+          "max": 0.0,
+          "p95_over_h": 0.0,
+          "max_over_h": 0.0
+        },
+        "seam": {
+          "count": 24,
+          "p95_excess": 0.0,
+          "max_excess": 0.0
+        }
+      },
+      "baseline": {
+        "name": "plane",
+        "kind": "planar",
+        "seconds": 0.018,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 3362,
+          "faces": 6656,
+          "watertight": false,
+          "components": 1,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 3341,
+          "faces": 6678,
+          "watertight": true,
+          "components": 1,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 22,
+        "reference_volume": 800.0,
+        "volume_error": 0.0,
+        "distance": {
+          "h": 0.5,
+          "p95": 0.0,
+          "max": 0.0,
+          "p95_over_h": 0.0,
+          "max_over_h": 0.0
+        },
+        "seam": {
+          "count": 24,
+          "p95_excess": 0.0,
+          "max_excess": 90.0
+        }
+      }
+    },
+    {
+      "name": "variable_seam",
+      "current": {
+        "name": "variable_seam",
+        "kind": "planar_variable",
+        "seconds": 0.265,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 2296,
+          "faces": 4516,
+          "watertight": false,
+          "components": 1,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 2291,
+          "faces": 4578,
+          "watertight": true,
+          "components": 1,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 62,
+        "reference_volume": 800.0,
+        "volume_error": 0.0,
+        "distance": {
+          "h": 0.5,
+          "p95": 0.0,
+          "max": 0.0,
+          "p95_over_h": 0.0,
+          "max_over_h": 0.0
+        },
+        "seam": {
+          "count": 24,
+          "p95_excess": 0.0,
+          "max_excess": 0.0
+        },
+        "seam_step_ratio": 2.0
+      },
+      "baseline": {
+        "name": "variable_seam",
+        "kind": "planar_variable",
+        "seconds": 0.014,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 2296,
+          "faces": 4516,
+          "watertight": false,
+          "components": 1,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 2271,
+          "faces": 4538,
+          "watertight": true,
+          "components": 1,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 22,
+        "reference_volume": 800.0,
+        "volume_error": 0.0,
+        "distance": {
+          "h": 0.5,
+          "p95": 0.0,
+          "max": 0.0,
+          "p95_over_h": 0.0,
+          "max_over_h": 0.0
+        },
+        "seam": {
+          "count": 24,
+          "p95_excess": 90.0,
+          "max_excess": 90.0
+        },
+        "seam_step_ratio": 2.0
+      }
+    },
+    {
+      "name": "sphere",
+      "current": {
+        "name": "sphere",
+        "kind": "curved",
+        "seconds": 1.415,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 40962,
+          "faces": 81808,
+          "watertight": false,
+          "components": 1,
+          "volume": 33459.936558,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 40977,
+          "faces": 81950,
+          "watertight": true,
+          "components": 1,
+          "volume": 33505.795604,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 142,
+        "reference_volume": 33505.789905,
+        "volume_error": 0.0,
+        "distance": {
+          "h": 0.392693,
+          "p95": 0.001783,
+          "max": 0.002515,
+          "p95_over_h": 0.004539,
+          "max_over_h": 0.006404
+        },
+        "seam": {
+          "count": 40,
+          "p95_excess": 0.2781,
+          "max_excess": 0.4642
+        }
+      },
+      "baseline": {
+        "name": "sphere",
+        "kind": "curved",
+        "seconds": 0.218,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 40962,
+          "faces": 81808,
+          "watertight": false,
+          "components": 1,
+          "volume": 33459.936558,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 40925,
+          "faces": 81846,
+          "watertight": true,
+          "components": 1,
+          "volume": 33505.611602,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 38,
+        "reference_volume": 33505.789905,
+        "volume_error": 5e-06,
+        "distance": {
+          "h": 0.392693,
+          "p95": 0.056608,
+          "max": 0.066021,
+          "p95_over_h": 0.144153,
+          "max_over_h": 0.168123
+        },
+        "seam": {
+          "count": 40,
+          "p95_excess": 89.7124,
+          "max_excess": 90.347
+        }
+      }
+    },
+    {
+      "name": "cylinder",
+      "current": {
+        "name": "cylinder",
+        "kind": "curved",
+        "seconds": 0.406,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 10334,
+          "faces": 20604,
+          "watertight": false,
+          "components": 1,
+          "volume": 25080.275889,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 10350,
+          "faces": 20696,
+          "watertight": true,
+          "components": 1,
+          "volume": 25130.149185,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 92,
+        "reference_volume": 25130.137272,
+        "volume_error": 0.0,
+        "distance": {
+          "h": 0.5,
+          "p95": 0.003081,
+          "max": 0.003726,
+          "p95_over_h": 0.006163,
+          "max_over_h": 0.007451
+        },
+        "seam": {
+          "count": 20,
+          "p95_excess": 0.6895,
+          "max_excess": 0.7735
+        }
+      },
+      "baseline": {
+        "name": "cylinder",
+        "kind": "curved",
+        "seconds": 0.041,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 10334,
+          "faces": 20604,
+          "watertight": false,
+          "components": 1,
+          "volume": 25080.275889,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 10313,
+          "faces": 20622,
+          "watertight": true,
+          "components": 1,
+          "volume": 25130.08976,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 18,
+        "reference_volume": 25130.137272,
+        "volume_error": 2e-06,
+        "distance": {
+          "h": 0.5,
+          "p95": 0.021994,
+          "max": 0.024859,
+          "p95_over_h": 0.043988,
+          "max_over_h": 0.049717
+        },
+        "seam": {
+          "count": 20,
+          "p95_excess": 4.3537,
+          "max_excess": 6.0397
+        }
+      }
+    },
+    {
+      "name": "edge",
+      "current": {
+        "name": "edge",
+        "kind": "edge",
+        "seconds": 1.148,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 24578,
+          "faces": 49006,
+          "watertight": false,
+          "components": 1,
+          "volume": 7976.236979,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 24613,
+          "faces": 49222,
+          "watertight": true,
+          "components": 1,
+          "volume": 8000.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 216,
+        "reference_volume": 8000.0,
+        "volume_error": 0.0,
+        "edge": {
+          "patch_faces": 216,
+          "x_faces": 106,
+          "y_faces": 110,
+          "other_faces": 0,
+          "mean_angle": 90.0,
+          "crease_edges": 1,
+          "crease_max_dev": 0.0,
+          "crease_on_edge": true
+        }
+      },
+      "baseline": {
+        "name": "edge",
+        "kind": "edge",
+        "seconds": 0.119,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 24578,
+          "faces": 49006,
+          "watertight": false,
+          "components": 1,
+          "volume": 7976.236979,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 24523,
+          "faces": 49042,
+          "watertight": true,
+          "components": 1,
+          "volume": 7999.643962,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 36,
+        "reference_volume": 8000.0,
+        "volume_error": 4.5e-05,
+        "edge": {
+          "patch_faces": 36,
+          "x_faces": 16,
+          "y_faces": 14,
+          "other_faces": 6,
+          "mean_angle": 84.6187,
+          "crease_edges": 10,
+          "crease_max_dev": 44.7164,
+          "crease_on_edge": false
+        }
+      }
+    },
+    {
+      "name": "two_walls_gap",
+      "current": {
+        "name": "two_walls_gap",
+        "kind": "two_walls",
+        "seconds": 0.409,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 3370,
+          "faces": 6668,
+          "watertight": false,
+          "components": 2,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 3388,
+          "faces": 6768,
+          "watertight": true,
+          "components": 2,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 100,
+        "reference_volume": 800.0,
+        "volume_error": 0.0,
+        "two_walls": {
+          "patch_faces": 100,
+          "patch_z_min": 0.0,
+          "patch_z_max": 0.0,
+          "gap": 0.5,
+          "top_unchanged": true,
+          "bridging_faces": 0
+        }
+      },
+      "baseline": {
+        "name": "two_walls_gap",
+        "kind": "two_walls",
+        "seconds": 0.018,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 3370,
+          "faces": 6668,
+          "watertight": false,
+          "components": 2,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 3349,
+          "faces": 6690,
+          "watertight": true,
+          "components": 2,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 22,
+        "reference_volume": 800.0,
+        "volume_error": 0.0,
+        "two_walls": {
+          "patch_faces": 22,
+          "patch_z_min": 0.0,
+          "patch_z_max": 0.0,
+          "gap": 0.5,
+          "top_unchanged": true,
+          "bridging_faces": 0
+        }
+      }
+    },
+    {
+      "name": "gap_too_small",
+      "current": {
+        "name": "gap_too_small",
+        "kind": "reject",
+        "seconds": 0.397,
+        "closed": 0,
+        "error": null,
+        "before": {
+          "vertices": 3370,
+          "faces": 6668,
+          "watertight": false,
+          "components": 2,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 3370,
+          "faces": 6668,
+          "watertight": false,
+          "components": 2,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 0,
+        "reference_volume": 800.0,
+        "volume_error": 0.0,
+        "faces_unchanged": true,
+        "vertices_unchanged": true
+      },
+      "baseline": {
+        "name": "gap_too_small",
+        "kind": "reject",
+        "seconds": 0.018,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 3370,
+          "faces": 6668,
+          "watertight": false,
+          "components": 2,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 3349,
+          "faces": 6690,
+          "watertight": true,
+          "components": 2,
+          "volume": 800.0,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 22,
+        "reference_volume": 800.0,
+        "volume_error": 0.0,
+        "faces_unchanged": false,
+        "vertices_unchanged": false
+      }
+    },
+    {
+      "name": "blocked_plane",
+      "current": {
+        "name": "blocked_plane",
+        "kind": "reject",
+        "seconds": 0.346,
+        "closed": 0,
+        "error": null,
+        "before": {
+          "vertices": 3370,
+          "faces": 6668,
+          "watertight": false,
+          "components": 2,
+          "volume": 800.32,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 3370,
+          "faces": 6668,
+          "watertight": false,
+          "components": 2,
+          "volume": 800.32,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 0,
+        "faces_unchanged": true,
+        "vertices_unchanged": true
+      },
+      "baseline": {
+        "name": "blocked_plane",
+        "kind": "reject",
+        "seconds": 0.018,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 3370,
+          "faces": 6668,
+          "watertight": false,
+          "components": 2,
+          "volume": 800.32,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 3349,
+          "faces": 6690,
+          "watertight": true,
+          "components": 2,
+          "volume": 800.32,
+          "self_intersections": 12,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 22,
+        "faces_unchanged": false,
+        "vertices_unchanged": false
+      }
+    },
+    {
+      "name": "recess",
+      "current": {
+        "name": "recess",
+        "kind": "recess",
+        "seconds": 0.211,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 338,
+          "faces": 470,
+          "watertight": false,
+          "components": 1,
+          "volume": 1181.68625,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 266,
+          "faces": 528,
+          "watertight": true,
+          "components": 1,
+          "volume": 1210.294209,
+          "self_intersections": 5,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 58,
+        "reference_volume": 1253.051445,
+        "volume_error": 0.034122,
+        "recess": {
+          "status": "unchanged",
+          "holes_closed": 0,
+          "hole_skips": {
+            "invalid_boundary": 1
+          },
+          "faces_unchanged": true,
+          "vertices_unchanged": true
+        },
+        "patch_z": {
+          "z_min": 1.75,
+          "z_max": 3.25
+        }
+      },
+      "baseline": {
+        "name": "recess",
+        "kind": "recess",
+        "seconds": 0.21,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 338,
+          "faces": 470,
+          "watertight": false,
+          "components": 1,
+          "volume": 1181.68625,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 266,
+          "faces": 528,
+          "watertight": true,
+          "components": 1,
+          "volume": 1210.294209,
+          "self_intersections": 5,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 58,
+        "reference_volume": 1253.051445,
+        "volume_error": 0.034122,
+        "recess": {
+          "status": "unchanged",
+          "holes_closed": 0,
+          "hole_skips": {
+            "invalid_boundary": 1
+          },
+          "faces_unchanged": true,
+          "vertices_unchanged": true
+        },
+        "patch_z": {
+          "z_min": 1.75,
+          "z_max": 3.25
+        }
+      }
+    },
+    {
+      "name": "thick_wall",
+      "current": {
+        "name": "thick_wall",
+        "kind": "thick_wall",
+        "seconds": 0.027,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 384,
+          "faces": 691,
+          "watertight": false,
+          "components": 1,
+          "volume": 708.210238,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 373,
+          "faces": 746,
+          "watertight": true,
+          "components": 1,
+          "volume": 688.845859,
+          "self_intersections": 5,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 105,
+        "reference_volume": 702.903964,
+        "volume_error": 0.02,
+        "patch_z": {
+          "z_min": -0.114013,
+          "z_max": 3.094799
+        }
+      },
+      "baseline": {
+        "name": "thick_wall",
+        "kind": "thick_wall",
+        "seconds": 0.02,
+        "closed": 1,
+        "error": null,
+        "before": {
+          "vertices": 384,
+          "faces": 691,
+          "watertight": false,
+          "components": 1,
+          "volume": 708.210238,
+          "self_intersections": 0,
+          "non_manifold_edges": 0
+        },
+        "after": {
+          "vertices": 373,
+          "faces": 746,
+          "watertight": true,
+          "components": 1,
+          "volume": 688.845859,
+          "self_intersections": 5,
+          "non_manifold_edges": 0
+        },
+        "patch_faces": 105,
+        "reference_volume": 702.903964,
+        "volume_error": 0.02,
+        "patch_z": {
+          "z_min": -0.114013,
+          "z_max": 3.094799
+        }
+      }
+    }
+  ]
+}

@@ -11,7 +11,7 @@ import pymeshlab as ml
 import trimesh
 from scipy.sparse import coo_matrix, diags
 from scipy.sparse.csgraph import connected_components
-from scipy.spatial import ConvexHull, cKDTree
+from scipy.spatial import ConvexHull, Delaunay, cKDTree
 
 from .steps import (
     LoopSnapshot,
@@ -2738,6 +2738,9 @@ class _FillIndex:
     def __init__(self, vertices: np.ndarray, faces: np.ndarray):
         self.n_vertices = len(vertices)
         self.unit, self.area = _face_normals(vertices, faces)
+        tri = vertices[faces]
+        self.face_lo = tri.min(axis=1)
+        self.face_hi = tri.max(axis=1)
         self.keys, self.fids = _edge_faces(faces, self.n_vertices)
         self.und_keys, self.und_fids = _edge_neighbors(faces, self.n_vertices)
         self.directed = _boundary_directed_edges(faces, self.n_vertices)
@@ -2810,6 +2813,1047 @@ def _loop_plane(
     c = pts.mean(axis=0)
     _, _, vt = np.linalg.svd(pts - c, full_matrices=False)
     return c, vt[2], tol
+
+
+def _loop_edge_faces(
+    faces: np.ndarray,
+    n_vertices: int,
+    loop: np.ndarray,
+    edge_index: tuple[np.ndarray, np.ndarray] | None = None,
+) -> np.ndarray:
+    keys, fids = edge_index if edge_index is not None else _edge_faces(faces, n_vertices)
+    la = np.asarray(loop, dtype=np.int64)
+    lb = np.roll(la, -1)
+    k1 = la * n_vertices + lb
+    k2 = lb * n_vertices + la
+    p1 = np.minimum(np.searchsorted(keys, k1), len(keys) - 1)
+    p2 = np.minimum(np.searchsorted(keys, k2), len(keys) - 1)
+    f1 = np.where(keys[p1] == k1, fids[p1], -1)
+    f2 = np.where(keys[p2] == k2, fids[p2], -1)
+    return np.where(f1 >= 0, f1, f2)
+
+
+def _angle_between(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    la = np.linalg.norm(a, axis=-1)
+    lb = np.linalg.norm(b, axis=-1)
+    den = np.maximum(la * lb, 1e-18)
+    return np.degrees(np.arccos(np.clip(np.sum(a * b, axis=-1) / den, -1.0, 1.0)))
+
+
+def _normal_clusters(en: np.ndarray, valid: np.ndarray, threshold: float = 20.0) -> np.ndarray:
+    centers: list[np.ndarray] = []
+    labels = np.full(len(en), -1, dtype=np.int64)
+    for i in range(len(en)):
+        if not valid[i]:
+            continue
+        nrm = en[i]
+        best = -1
+        best_ang = 180.0
+        for j, c in enumerate(centers):
+            ang = float(np.degrees(np.arccos(np.clip(float(nrm @ c), -1.0, 1.0))))
+            if ang < best_ang:
+                best_ang = ang
+                best = j
+        if best >= 0 and best_ang <= threshold:
+            labels[i] = best
+            s = centers[best] + nrm
+            ns = float(np.linalg.norm(s))
+            centers[best] = s / ns if ns > 1e-12 else centers[best]
+        else:
+            labels[i] = len(centers)
+            centers.append(nrm.copy())
+    return labels
+
+
+def _loop_surface_info(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    loop_arr: np.ndarray,
+    adj: np.ndarray,
+    unit: np.ndarray,
+    area: np.ndarray,
+    edge_index: tuple[np.ndarray, np.ndarray] | None = None,
+) -> dict:
+    pts = vertices[loop_arr]
+    n = len(loop_arr)
+    ef = _loop_edge_faces(faces, len(vertices), loop_arr, edge_index)
+    valid = ef >= 0
+    en = np.zeros((n, 3), dtype=np.float64)
+    ea = np.zeros(n, dtype=np.float64)
+    if valid.any():
+        en[valid] = unit[ef[valid]]
+        ea[valid] = area[ef[valid]]
+    total = float(ea.sum())
+    mean = np.zeros(3, dtype=np.float64)
+    if total > 0:
+        mean = (en * ea[:, None]).sum(axis=0)
+        mn = float(np.linalg.norm(mean))
+        mean = mean / mn if mn > 1e-12 else np.zeros(3)
+    c = pts.mean(axis=0)
+    _, _, vt = np.linalg.svd(pts - c, full_matrices=False)
+    nrm = vt[2]
+    if float(mean @ nrm) < 0:
+        nrm = -nrm
+    if float(np.linalg.norm(mean)) < 0.5:
+        mean = nrm
+    e1 = vt[0] - float(vt[0] @ nrm) * nrm
+    el = float(np.linalg.norm(e1))
+    if el < 1e-9:
+        e1 = vt[1] - float(vt[1] @ nrm) * nrm
+        el = float(np.linalg.norm(e1))
+    e1 = e1 / max(el, 1e-12)
+    e2 = np.cross(nrm, e1)
+    spread = float(np.max(_angle_between(en[valid], mean))) if valid.any() else 0.0
+    consec = 0.0
+    if valid.any():
+        nxt = np.roll(np.arange(n), -1)
+        both = valid & valid[nxt]
+        if both.any():
+            consec = float(np.max(_angle_between(en[both], en[nxt[both]])))
+    tri = vertices[faces[adj]]
+    edges = np.concatenate(
+        [
+            np.linalg.norm(tri[:, 0] - tri[:, 1], axis=1),
+            np.linalg.norm(tri[:, 1] - tri[:, 2], axis=1),
+            np.linalg.norm(tri[:, 2] - tri[:, 0], axis=1),
+        ]
+    )
+    edges = edges[edges > 0]
+    h = float(np.median(edges)) if len(edges) else 0.0
+    ring1 = np.setdiff1d(np.unique(faces[adj]), loop_arr)
+    ring1_pts = vertices[ring1] if len(ring1) else np.zeros((0, 3), dtype=np.float64)
+    plane_res = float(np.max(np.abs((pts - c) @ nrm))) if n else 0.0
+    sc = max(
+        float(np.max(np.linalg.norm((pts - c) - ((pts - c) @ nrm)[:, None] * nrm, axis=1))),
+        h,
+        1e-9,
+    )
+    rp = np.vstack([pts, ring1_pts]) if len(ring1_pts) else pts
+    x = (rp - c) @ e1
+    y = (rp - c) @ e2
+    z = (rp - c) @ nrm
+    u = x / sc
+    v = y / sc
+    rows = np.column_stack([np.ones_like(u), u, v, u * u, u * v, v * v])
+    rhs = z / sc
+    wpos = np.ones(len(rp), dtype=np.float64)
+    wpos[:n] = 1.5
+    rows_w = rows * wpos[:, None]
+    rhs_w = rhs * wpos
+    vnorm, varea = _loop_face_normals(faces, loop_arr, adj, unit, area)
+    vlen = np.linalg.norm(vnorm, axis=1)
+    okn = (vlen > 1e-12) & (varea > 0)
+    if okn.any():
+        nn = vnorm[okn] / vlen[okn, None]
+        nu = nn @ e1
+        nv = nn @ e2
+        nw = nn @ nrm
+        okn2 = np.abs(nw) > 0.2
+        if okn2.any():
+            uu = u[:n][okn][okn2]
+            vv = v[:n][okn][okn2]
+            an = np.zeros((2 * int(okn2.sum()), 6), dtype=np.float64)
+            bn = np.zeros(2 * int(okn2.sum()), dtype=np.float64)
+            an[0::2, 1] = 1.0
+            an[0::2, 3] = 2.0 * uu
+            an[0::2, 4] = vv
+            an[1::2, 2] = 1.0
+            an[1::2, 4] = uu
+            an[1::2, 5] = 2.0 * vv
+            bn[0::2] = -nu[okn][okn2] / nw[okn][okn2]
+            bn[1::2] = -nv[okn][okn2] / nw[okn][okn2]
+            rows_w = np.vstack([rows_w, an * 0.5])
+            rhs_w = np.concatenate([rhs_w, bn * 0.5])
+    coef, *_ = np.linalg.lstsq(rows_w, rhs_w, rcond=None)
+    fu = coef[0] + coef[1] * u + coef[2] * v + coef[3] * u * u + coef[4] * u * v + coef[5] * v * v
+    sag = float(np.max(np.abs((fu - coef[0]) * sc))) if len(fu) else 0.0
+    labels = _normal_clusters(en, valid, 20.0)
+    clusters = []
+    if valid.all() and len(labels):
+        for ci in range(int(labels.max()) + 1):
+            mask = labels == ci
+            if not mask.any():
+                continue
+            cvec = en[mask].mean(axis=0)
+            cn = float(np.linalg.norm(cvec))
+            cvec = cvec / cn if cn > 1e-12 else cvec
+            spr = float(np.max(_angle_between(en[mask], cvec)))
+            size = int(mask.sum())
+            runs = int(np.sum(mask & ~np.roll(mask, 1)))
+            clusters.append(
+                {"id": ci, "normal": cvec, "spread": spr, "size": size, "runs": runs, "mask": mask}
+            )
+    trans = int(np.sum(labels != np.roll(labels, 1))) if len(labels) else 0
+    return {
+        "pts": pts,
+        "c": c,
+        "n": nrm,
+        "e1": e1,
+        "e2": e2,
+        "sc": sc,
+        "coef": coef,
+        "mean_normal": mean,
+        "spread": spread,
+        "consec": consec,
+        "h": h,
+        "ring1": ring1,
+        "plane_res": plane_res,
+        "sag": sag,
+        "edge_faces": ef,
+        "edge_valid": valid,
+        "clusters": clusters,
+        "transitions": trans,
+    }
+
+
+def _quadric_point(info: dict, xy: np.ndarray) -> np.ndarray:
+    xy = np.atleast_2d(np.asarray(xy, dtype=np.float64))
+    sc = info["sc"]
+    u = xy[:, 0] / sc
+    v = xy[:, 1] / sc
+    coef = info["coef"]
+    z = sc * (
+        coef[0] + coef[1] * u + coef[2] * v + coef[3] * u * u + coef[4] * u * v + coef[5] * v * v
+    )
+    return (
+        info["c"][None, :]
+        + xy[:, 0:1] * info["e1"][None, :]
+        + xy[:, 1:2] * info["e2"][None, :]
+        + z[:, None] * info["n"][None, :]
+    )
+
+
+def _quadric_normal(info: dict, xy: np.ndarray) -> np.ndarray:
+    xy = np.atleast_2d(np.asarray(xy, dtype=np.float64))
+    sc = info["sc"]
+    u = xy[:, 0] / sc
+    v = xy[:, 1] / sc
+    coef = info["coef"]
+    dzdu = coef[1] + 2.0 * coef[3] * u + coef[4] * v
+    dzdv = coef[2] + coef[4] * u + 2.0 * coef[5] * v
+    loc = np.column_stack([-dzdu, -dzdv, np.ones(len(xy))])
+    loc /= np.linalg.norm(loc, axis=1, keepdims=True)
+    return (
+        loc[:, 0:1] * info["e1"][None, :]
+        + loc[:, 1:2] * info["e2"][None, :]
+        + loc[:, 2:3] * info["n"][None, :]
+    )
+
+
+def _polygon_inside(points: np.ndarray, poly: np.ndarray) -> np.ndarray:
+    x = points[:, 0]
+    y = points[:, 1]
+    inside = np.zeros(len(points), dtype=bool)
+    m = len(poly)
+    for i in range(m):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % m]
+        cond = ((y1 > y) != (y2 > y)) & (
+            x < (x2 - x1) * (y - y1) / np.where(np.abs(y2 - y1) > 1e-30, y2 - y1, 1e-30) + x1
+        )
+        inside ^= cond
+    return inside
+
+
+def _polygon_distance(points: np.ndarray, poly: np.ndarray) -> np.ndarray:
+    if len(points) == 0:
+        return np.zeros(0, dtype=np.float64)
+    a = poly
+    b = np.roll(poly, -1, axis=0)
+    ab = b - a
+    ap = points[:, None, :] - a[None, :, :]
+    den = np.maximum(np.sum(ab * ab, axis=1), 1e-30)
+    t = np.clip(np.sum(ap * ab[None, :, :], axis=2) / den[None, :], 0.0, 1.0)
+    proj = a[None, :, :] + t[:, :, None] * ab[None, :, :]
+    return np.min(np.linalg.norm(points[:, None, :] - proj, axis=2), axis=1)
+
+
+def _tri_min_angle(points: np.ndarray, tris: np.ndarray) -> np.ndarray:
+    if len(tris) == 0:
+        return np.zeros(0, dtype=np.float64)
+    out = np.full(len(tris), 180.0, dtype=np.float64)
+    for k in range(3):
+        a = points[tris[:, k]]
+        b = points[tris[:, (k + 1) % 3]]
+        c = points[tris[:, (k + 2) % 3]]
+        ang = _angle_between(b - a, c - a)
+        out = np.minimum(out, ang)
+    return out
+
+
+def _ear_clip_best(points2d: np.ndarray, forbidden: set[int] | None = None) -> list[tuple[int, int, int]]:
+    n = len(points2d)
+    if n < 3:
+        return []
+    pts = np.asarray(points2d, dtype=np.float64)
+    area = 0.5 * np.sum(
+        pts[:, 0] * np.roll(pts[:, 1], -1) - np.roll(pts[:, 0], -1) * pts[:, 1]
+    )
+    rem = np.arange(n, dtype=np.int64)
+    if area < 0:
+        rem = rem[::-1].copy()
+    triangles: list[tuple[int, int, int]] = []
+    guard = 0
+    while len(rem) > 3 and guard < n * n:
+        guard += 1
+        m = len(rem)
+        p = pts[rem]
+        prev = np.roll(p, 1, axis=0)
+        nxt = np.roll(p, -1, axis=0)
+        cross = (p[:, 0] - prev[:, 0]) * (nxt[:, 1] - prev[:, 1]) - (
+            p[:, 1] - prev[:, 1]
+        ) * (nxt[:, 0] - prev[:, 0])
+        best = -1
+        best_score = -1.0
+        for k in np.flatnonzero(cross > 1e-14):
+            if forbidden is not None:
+                a, b = int(rem[k - 1]), int(rem[(k + 1) % m])
+                if min(a, b) * n + max(a, b) in forbidden:
+                    continue
+            a, b, c = prev[k], p[k], nxt[k]
+            d1 = (b[0] - a[0]) * (p[:, 1] - a[1]) - (b[1] - a[1]) * (p[:, 0] - a[0])
+            d2 = (c[0] - b[0]) * (p[:, 1] - b[1]) - (c[1] - b[1]) * (p[:, 0] - b[0])
+            d3 = (a[0] - c[0]) * (p[:, 1] - c[1]) - (a[1] - c[1]) * (p[:, 0] - c[0])
+            inside = (d1 > 0) & (d2 > 0) & (d3 > 0)
+            inside[k] = False
+            inside[k - 1] = False
+            inside[(k + 1) % m] = False
+            if inside.any():
+                continue
+            tri_pts = np.array([a, b, c], dtype=np.float64)
+            min_ang = float(np.min(_tri_min_angle(tri_pts, np.array([[0, 1, 2]]))))
+            if min_ang > best_score:
+                best_score = min_ang
+                best = int(k)
+        if best < 0:
+            break
+        triangles.append((int(rem[best - 1]), int(rem[best]), int(rem[(best + 1) % m])))
+        rem = np.delete(rem, best)
+    if len(rem) == 3:
+        triangles.append((int(rem[0]), int(rem[1]), int(rem[2])))
+    elif len(rem) > 3:
+        for k in range(1, len(rem) - 1):
+            triangles.append((int(rem[0]), int(rem[k]), int(rem[k + 1])))
+    return triangles
+
+
+def _delaunay_patch(
+    p2: np.ndarray,
+    spacing: float,
+    forbidden: set[int] | None = None,
+    max_points: int = 500,
+) -> tuple[list[tuple[int, int, int]], np.ndarray] | None:
+    n = len(p2)
+    if n < 3:
+        return None
+    if n == 3:
+        area = (p2[1, 0] - p2[0, 0]) * (p2[2, 1] - p2[0, 1]) - (
+            p2[1, 1] - p2[0, 1]
+        ) * (p2[2, 0] - p2[0, 0])
+        tri = (0, 1, 2) if area >= 0 else (0, 2, 1)
+        return [tri], np.zeros((0, 2), dtype=np.float64)
+    s = max(float(spacing), 1e-9)
+    minxy = p2.min(axis=0)
+    maxxy = p2.max(axis=0)
+    interior = np.zeros((0, 2), dtype=np.float64)
+    for _ in range(12):
+        if s <= 0:
+            break
+        rows = max(1, int(np.ceil((maxxy[1] - minxy[1]) / (s * np.sqrt(3.0) * 0.5))) + 1)
+        cols = max(1, int(np.ceil((maxxy[0] - minxy[0]) / s)) + 1)
+        ys = minxy[1] + np.arange(rows) * (s * np.sqrt(3.0) * 0.5)
+        xs = minxy[0] + np.arange(cols) * s
+        gx, gy = np.meshgrid(xs, ys)
+        gx = gx + (np.arange(rows)[:, None] % 2) * (0.5 * s)
+        cand = np.column_stack([gx.ravel(), gy.ravel()])
+        inside = _polygon_inside(cand, p2)
+        cand = cand[inside]
+        if len(cand):
+            dist = _polygon_distance(cand, p2)
+            cand = cand[dist >= 0.42 * s]
+        if len(cand) <= max_points:
+            interior = cand
+            break
+        s *= 1.35
+    allp = np.vstack([p2, interior]) if len(interior) else p2
+
+    def is_boundary_pair(x: int, y: int) -> bool:
+        d = abs(x - y) % n
+        return d == 1 or d == n - 1
+
+    forb: set[int] = set()
+    if forbidden:
+        for k in forbidden:
+            lo, hi = divmod(int(k), n)
+            if not is_boundary_pair(lo, hi):
+                forb.add(int(k))
+    tris: list[tuple[int, int, int]] = []
+    edge_set: set[tuple[int, int]] = set()
+    try:
+        simp = Delaunay(allp).simplices.astype(np.int64)
+    except Exception:
+        simp = None
+    bad = False
+    if simp is not None:
+        for tri in simp:
+            a, b, c = int(tri[0]), int(tri[1]), int(tri[2])
+            pa, pb, pc = allp[a], allp[b], allp[c]
+            cent = (pa + pb + pc) / 3.0
+            if not _polygon_inside(cent[None, :], p2)[0]:
+                continue
+            ok = True
+            for x, y in ((a, b), (b, c), (c, a)):
+                mid = 0.5 * (allp[x] + allp[y])
+                probe = mid + 0.05 * (cent - mid)
+                if not _polygon_inside(probe[None, :], p2)[0]:
+                    ok = False
+                    break
+            if not ok:
+                continue
+            area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0])
+            if abs(area) <= 1e-14:
+                bad = True
+                break
+            if area < 0:
+                b, c = c, b
+            for x, y in ((a, b), (b, c), (c, a)):
+                if x < n and y < n and min(x, y) * n + max(x, y) in forb:
+                    bad = True
+                    break
+            if bad:
+                break
+            tris.append((a, b, c))
+            for x, y in ((a, b), (b, c), (c, a)):
+                edge_set.add((min(x, y), max(x, y)))
+        if not bad:
+            for i in range(n):
+                j = (i + 1) % n
+                if (min(i, j), max(i, j)) not in edge_set:
+                    bad = True
+                    break
+        if not bad:
+            poly_area = 0.5 * abs(
+                float(np.sum(p2[:, 0] * np.roll(p2[:, 1], -1) - np.roll(p2[:, 0], -1) * p2[:, 1]))
+            )
+            tri_area = 0.0
+            for a, b, c in tris:
+                pa, pb, pc = allp[a], allp[b], allp[c]
+                tri_area += 0.5 * abs(
+                    (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0])
+                )
+            if abs(tri_area - poly_area) > 1e-6 * max(poly_area, 1.0):
+                bad = True
+        else:
+            bad = True
+    if not bad and tris:
+        return tris, interior
+
+    base = _ear_clip_best(p2, forb)
+    if len(base) != n - 2:
+        return None
+    work = [list(t) for t in base]
+    eps = 1e-12 * max(float(np.ptp(p2[:, 0])), float(np.ptp(p2[:, 1])), 1.0) ** 2
+    placed_ids: list[int] = []
+    for idx in range(n, len(allp)):
+        q = allp[idx]
+        placed = False
+        for k, (a, b, c) in enumerate(work):
+            pa, pb, pc = allp[a], allp[b], allp[c]
+            c1 = (pb[0] - pa[0]) * (q[1] - pa[1]) - (pb[1] - pa[1]) * (q[0] - pa[0])
+            c2 = (pc[0] - pb[0]) * (q[1] - pb[1]) - (pc[1] - pb[1]) * (q[0] - pb[0])
+            c3 = (pa[0] - pc[0]) * (q[1] - pc[1]) - (pa[1] - pc[1]) * (q[0] - pc[0])
+            if c1 > eps and c2 > eps and c3 > eps:
+                work[k] = [a, b, idx]
+                work.append([b, c, idx])
+                work.append([c, a, idx])
+                placed = True
+                placed_ids.append(idx)
+                break
+        if not placed:
+            continue
+    if len(placed_ids) < len(interior):
+        keep = [n + i for i in range(len(interior)) if (n + i) in set(placed_ids)]
+        remap = {old: new for new, old in enumerate(list(range(n)) + keep)}
+        work = [[remap[x] for x in t] for t in work]
+        interior = interior[[old - n for old in keep]]
+        allp = np.vstack([p2, interior]) if len(interior) else p2
+    for _ in range(max(4, 4 * len(work))):
+        edges: dict[tuple[int, int], list[int]] = {}
+        for ti, (a, b, c) in enumerate(work):
+            for x, y in ((a, b), (b, c), (c, a)):
+                edges.setdefault((min(x, y), max(x, y)), []).append(ti)
+        flipped = False
+        for (u, v), owners in edges.items():
+            if len(owners) != 2:
+                continue
+            t1, t2 = owners
+            a1, b1, c1 = work[t1]
+            a2, b2, c2 = work[t2]
+
+            def _orient(tri: list[int]) -> tuple[int, int, int]:
+                x, y, z = tri
+                if {x, y} == {u, v}:
+                    return x, y, z
+                if {y, z} == {u, v}:
+                    return y, z, x
+                return z, x, y
+
+            a, b, c = _orient([a1, b1, c1])
+            a2, b2, d = _orient([a2, b2, c2])
+            if (a2, b2) != (b, a):
+                continue
+            pa, pb, pc, pd = allp[a], allp[b], allp[c], allp[d]
+            o1 = (pd[0] - pa[0]) * (pc[1] - pa[1]) - (pd[1] - pa[1]) * (pc[0] - pa[0])
+            o2 = (pb[0] - pd[0]) * (pc[1] - pd[1]) - (pb[1] - pd[1]) * (pc[0] - pd[0])
+            if o1 <= eps or o2 <= eps:
+                continue
+            adx, ady = pa[0] - pd[0], pa[1] - pd[1]
+            bdx, bdy = pb[0] - pd[0], pb[1] - pd[1]
+            cdx, cdy = pc[0] - pd[0], pc[1] - pd[1]
+            det = (
+                (adx * adx + ady * ady) * (bdx * cdy - bdy * cdx)
+                - (bdx * bdx + bdy * bdy) * (adx * cdy - ady * cdx)
+                + (cdx * cdx + cdy * cdy) * (adx * bdy - ady * bdx)
+            )
+            if det <= eps:
+                continue
+            if c < n and d < n and min(c, d) * n + max(c, d) in forb:
+                continue
+            work[t1] = [a, d, c]
+            work[t2] = [d, b, c]
+            flipped = True
+            break
+        if not flipped:
+            break
+    out_tris: list[tuple[int, int, int]] = []
+    for a, b, c in work:
+        pa, pb, pc = allp[a], allp[b], allp[c]
+        area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0])
+        if abs(area) <= 1e-14:
+            continue
+        if area < 0:
+            b, c = c, b
+        out_tris.append((int(a), int(b), int(c)))
+    if len(out_tris) != n - 2 + 2 * len(interior):
+        return None
+    return out_tris, interior
+
+
+def _segment_triangle_cross(
+    p0: np.ndarray,
+    p1: np.ndarray,
+    a: np.ndarray,
+    b: np.ndarray,
+    c: np.ndarray,
+    eps: float = 1e-9,
+) -> np.ndarray:
+    n = np.cross(b - a, c - a)
+    denom = np.sum((p1 - p0) * n, axis=1)
+    scale = np.maximum(np.linalg.norm(p1 - p0, axis=1) * np.linalg.norm(n, axis=1), 1e-30)
+    ok = np.abs(denom) > eps * scale
+    t = np.zeros(len(p0), dtype=np.float64)
+    t[ok] = np.sum((a[ok] - p0[ok]) * n[ok], axis=1) / denom[ok]
+    ok &= (t > eps) & (t < 1.0 - eps)
+    if not ok.any():
+        return ok
+    x = p0 + t[:, None] * (p1 - p0)
+    v0 = b - a
+    v1 = c - a
+    v2 = x - a
+    d00 = np.sum(v0 * v0, axis=1)
+    d01 = np.sum(v0 * v1, axis=1)
+    d11 = np.sum(v1 * v1, axis=1)
+    d20 = np.sum(v2 * v0, axis=1)
+    d21 = np.sum(v2 * v1, axis=1)
+    den = d00 * d11 - d01 * d01
+    good = np.abs(den) > 1e-30
+    v = np.zeros(len(p0), dtype=np.float64)
+    w = np.zeros(len(p0), dtype=np.float64)
+    v[good] = (d11[good] * d20[good] - d01[good] * d21[good]) / den[good]
+    w[good] = (d00[good] * d21[good] - d01[good] * d20[good]) / den[good]
+    ok &= good & (v > eps) & (w > eps) & (v + w < 1.0 - eps)
+    return ok
+
+
+def _triangles_proper_cross(
+    va: np.ndarray,
+    fa: np.ndarray,
+    vb: np.ndarray,
+    fb: np.ndarray,
+    chunk: int = 20000,
+) -> bool:
+    if len(fa) == 0 or len(fb) == 0:
+        return False
+    ta = va[fa]
+    tb = vb[fb]
+    ca = ta.mean(axis=1)
+    cb = tb.mean(axis=1)
+    amin = ta.min(axis=1)
+    amax = ta.max(axis=1)
+    bmin = tb.min(axis=1)
+    bmax = tb.max(axis=1)
+    eps = 1e-9
+    for start in range(0, len(fa), chunk):
+        ia = np.arange(start, min(start + chunk, len(fa)))
+        lo = np.maximum(amin[ia, None, :], bmin[None, :, :])
+        hi = np.minimum(amax[ia, None, :], bmax[None, :, :])
+        overlap = np.all(hi >= lo - eps, axis=2)
+        ii, jj = np.nonzero(overlap)
+        if len(ii) == 0:
+            continue
+        ii = ia[ii]
+        # skip pairs that share two or more vertices (adjacent triangles)
+        sa = fa[ii]
+        sb = fb[jj]
+        shared = (sa[:, :, None] == sb[:, None, :]).sum(axis=(1, 2))
+        keep = shared < 2
+        ii = ii[keep]
+        jj = jj[keep]
+        if len(ii) == 0:
+            continue
+        for k in range(3):
+            p0 = ta[ii, k]
+            p1 = ta[ii, (k + 1) % 3]
+            for m in range(3):
+                a = tb[jj, m]
+                b = tb[jj, (m + 1) % 3]
+                c = tb[jj, (m + 2) % 3]
+                hit = _segment_triangle_cross(p0, p1, a, b, c)
+                if hit.any():
+                    return True
+                p0b = tb[jj, m]
+                p1b = tb[jj, (m + 1) % 3]
+                a2 = ta[ii, k]
+                b2 = ta[ii, (k + 1) % 3]
+                c2 = ta[ii, (k + 2) % 3]
+                hit = _segment_triangle_cross(p0b, p1b, a2, b2, c2)
+                if hit.any():
+                    return True
+    return False
+
+
+def _patch_candidate(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    loop: list[int],
+    tris_local: list[tuple[int, int, int]],
+    new_points: np.ndarray,
+    directed_boundary: set[tuple[int, int]],
+    expected: np.ndarray | None = None,
+    side_ids: np.ndarray | None = None,
+) -> dict | None:
+    n = len(loop)
+    base = len(vertices)
+    new_points = np.asarray(new_points, dtype=np.float64)
+    v2 = np.vstack([vertices, new_points]) if len(new_points) else vertices
+    if not tris_local:
+        return None
+    faces_local = np.asarray(tris_local, dtype=np.int64)
+    loop_arr = np.asarray(loop, dtype=np.int64)
+    mapped = base + faces_local - n
+    mask = faces_local < n
+    mapped[mask] = loop_arr[faces_local[mask]]
+    same = 0
+    opposite = 0
+    for tri in mapped.tolist():
+        a, b, c = tri
+        for edge in ((a, b), (b, c), (c, a)):
+            if edge in directed_boundary:
+                same += 1
+            elif (edge[1], edge[0]) in directed_boundary:
+                opposite += 1
+    if same > opposite:
+        mapped[:, [1, 2]] = mapped[:, [2, 1]]
+        if side_ids is not None:
+            side_ids = np.asarray(side_ids, dtype=np.int64)
+    if len(mapped) == 0:
+        return None
+    return {
+        "vertices": v2,
+        "new_faces": mapped,
+        "new_count": len(new_points),
+        "base": base,
+        "expected": expected,
+        "side_ids": side_ids,
+    }
+
+
+def _candidate_metrics(
+    cand: dict,
+    faces: np.ndarray,
+    loop: list[int],
+    wall_normals: np.ndarray,
+    wall_valid: np.ndarray,
+    info: dict | None,
+    surface_kind: str,
+    h: float,
+) -> dict | None:
+    v2 = cand["vertices"]
+    nf = cand["new_faces"]
+    tri = v2[nf]
+    cross = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    area = 0.5 * np.linalg.norm(cross, axis=1)
+    eps_area = 1e-10 * max(h * h, 1e-12)
+    if len(area) == 0 or np.any(area <= eps_area):
+        return None
+    unit = cross / (2.0 * area[:, None])
+    if cand["expected"] is not None:
+        exp = np.asarray(cand["expected"], dtype=np.float64)
+        if len(exp) != len(nf):
+            return None
+        if np.any(np.sum(unit * exp, axis=1) <= 0.0):
+            return None
+    nloop = len(loop)
+    seam_err = []
+    loop_arr = np.asarray(loop, dtype=np.int64)
+    for i in range(nloop):
+        a = int(loop_arr[i])
+        b = int(loop_arr[(i + 1) % nloop])
+        if not wall_valid[i]:
+            continue
+        hit = -1
+        for fi in range(len(nf)):
+            f = nf[fi]
+            if (f == a).any() and (f == b).any():
+                hit = fi
+                break
+        if hit >= 0:
+            seam_err.append(float(_angle_between(unit[hit][None, :], wall_normals[i][None, :])[0]))
+    seam_p95 = float(np.percentile(seam_err, 95)) if seam_err else 0.0
+    mins = np.full(len(nf), 180.0, dtype=np.float64)
+    for k in range(3):
+        p0 = tri[:, k]
+        p1 = tri[:, (k + 1) % 3]
+        p2 = tri[:, (k + 2) % 3]
+        mins = np.minimum(mins, _angle_between(p1 - p0, p2 - p0))
+    dev = 0.0
+    if info is not None and surface_kind in ("curved", "planar"):
+        cent = tri.mean(axis=1)
+        if surface_kind == "curved":
+            c = info["c"]
+            e1 = info["e1"]
+            e2 = info["e2"]
+            n = info["n"]
+            x = (cent - c) @ e1
+            y = (cent - c) @ e2
+            z = (cent - c) @ n
+            sc = info["sc"]
+            u = x / sc
+            vv = y / sc
+            co = info["coef"]
+            fz = sc * (
+                co[0] + co[1] * u + co[2] * vv + co[3] * u * u + co[4] * u * vv + co[5] * vv * vv
+            )
+            dev = float(np.percentile(np.abs(z - fz), 95))
+        else:
+            c = info["c"]
+            n = info["n"]
+            dev = float(np.percentile(np.abs((cent - c) @ n), 95))
+    score = float(np.mean(mins)) / 60.0 - seam_p95 / 30.0 - dev / max(h, 1e-9)
+    return {
+        "score": score,
+        "seam_p95": seam_p95,
+        "dev_p95": dev,
+        "shape_mean": float(np.mean(mins)),
+        "shape_min": float(np.min(mins)),
+        "area_min": float(np.min(area)),
+    }
+
+
+def _faces_near_patch(
+    v2: np.ndarray,
+    new_faces: np.ndarray,
+    base_vertices: np.ndarray,
+    faces: np.ndarray,
+    h: float,
+    bounds: tuple[np.ndarray, np.ndarray] | None = None,
+) -> np.ndarray:
+    if not len(base_vertices) or not len(faces):
+        return faces
+    new_pts = v2[np.unique(new_faces)]
+    if not len(new_pts):
+        return faces
+    tree = cKDTree(base_vertices)
+    c = new_pts.mean(axis=0)
+    r = max(float(np.max(np.linalg.norm(new_pts - c, axis=1))) + 2.0 * h, h)
+    hit = tree.query_ball_point(c, r)
+    mask = np.zeros(len(faces), dtype=bool)
+    if hit:
+        hit_arr = np.asarray(hit, dtype=np.int64)
+        mask |= np.isin(faces, hit_arr).any(axis=1)
+    lo, hi = bounds if bounds is not None else (None, None)
+    if lo is None:
+        tri = base_vertices[faces]
+        lo = tri.min(axis=1)
+        hi = tri.max(axis=1)
+    pad = 2.0 * h
+    pmin = new_pts.min(axis=0) - pad
+    pmax = new_pts.max(axis=0) + pad
+    mask |= np.all(hi >= pmin, axis=1) & np.all(lo <= pmax, axis=1)
+    return faces[mask]
+
+
+def _patch_intersects_mesh(
+    v2: np.ndarray,
+    new_faces: np.ndarray,
+    base_vertices: np.ndarray,
+    faces: np.ndarray,
+    loop: list[int],
+    h: float,
+    bounds: tuple[np.ndarray, np.ndarray] | None = None,
+) -> bool:
+    near_faces = _faces_near_patch(
+        v2, new_faces, base_vertices, faces, h, bounds
+    )
+    if len(near_faces) == 0:
+        return False
+    return _triangles_proper_cross(v2, new_faces, base_vertices, near_faces)
+
+
+def _point_triangle_distance(points: np.ndarray, tri: np.ndarray) -> np.ndarray:
+    # points: (M, 3), tri: (N, 3, 3) -> nearest distance per point (M,)
+    p = points[:, None, :]
+    a = tri[None, :, 0, :]
+    b = tri[None, :, 1, :]
+    c = tri[None, :, 2, :]
+    ab = b - a
+    ac = c - a
+    ap = p - a
+    d1 = np.sum(ab * ap, axis=2)
+    d2 = np.sum(ac * ap, axis=2)
+    bp = p - b
+    d3 = np.sum(ab * bp, axis=2)
+    d4 = np.sum(ac * bp, axis=2)
+    cp = p - c
+    d5 = np.sum(ab * cp, axis=2)
+    d6 = np.sum(ac * cp, axis=2)
+    va = d3 * d6 - d5 * d4
+    vb = d5 * d2 - d1 * d6
+    vc = d1 * d4 - d3 * d2
+    denom = va + vb + vc
+    denom = np.where(np.abs(denom) > 1e-30, denom, 1e-30)
+    v = vb / denom
+    w = vc / denom
+    u = 1.0 - v - w
+    q = a + v[:, :, None] * ab + w[:, :, None] * ac
+    out = (u < 0) | (v < 0) | (w < 0)
+    if out.any():
+        def seg_dist(p0, p1):
+            seg = p1 - p0
+            t = np.clip(
+                np.sum((p - p0) * seg, axis=2)
+                / np.maximum(np.sum(seg * seg, axis=2), 1e-30),
+                0.0,
+                1.0,
+            )
+            proj = p0 + t[:, :, None] * seg
+            return np.linalg.norm(p - proj, axis=2)
+        d_ab = seg_dist(a, b)
+        d_bc = seg_dist(b, c)
+        d_ca = seg_dist(c, a)
+        best = np.minimum(np.minimum(d_ab, d_bc), d_ca)
+        d_tri = np.linalg.norm(p - q, axis=2)
+        d_tri = np.where(out, best, d_tri)
+        return np.min(d_tri, axis=1)
+    return np.min(np.linalg.norm(p - q, axis=2), axis=1)
+
+
+def _patch_thickness_ok(
+    v2: np.ndarray,
+    new_faces: np.ndarray,
+    base: int,
+    base_vertices: np.ndarray,
+    faces: np.ndarray,
+    h: float,
+    bounds: tuple[np.ndarray, np.ndarray] | None = None,
+) -> bool:
+    if not len(base_vertices) or not len(faces) or h <= 0:
+        return True
+    near = _faces_near_patch(
+        v2, new_faces, base_vertices, faces, h, bounds
+    )
+    if len(near) == 0:
+        return True
+    tri = base_vertices[near]
+    new_ids = np.unique(new_faces)
+    new_ids = new_ids[new_ids >= base]
+    samples = []
+    if len(new_ids):
+        samples.append(v2[new_ids])
+    samples.append(v2[new_faces].mean(axis=1))
+    pts = np.vstack(samples)
+    if len(pts) > 600:
+        pts = pts[np.linspace(0, len(pts) - 1, 600, dtype=np.int64)]
+    for start in range(0, len(pts), 128):
+        chunk = pts[start : start + 128]
+        d = _point_triangle_distance(chunk, tri)
+        if np.any(d < 0.05 * h):
+            return False
+    return True
+
+
+def _crease_patch(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    loop: list[int],
+    info: dict,
+    forbidden: set[int],
+    directed_boundary: set[tuple[int, int]],
+) -> dict | None:
+    clusters = info["clusters"]
+    if len(clusters) != 2:
+        return None
+    n = len(loop)
+    h = float(info["h"])
+    if h <= 0 or n < 4:
+        return None
+    labels = np.full(n, -1, dtype=np.int64)
+    for ci, cl in enumerate(clusters):
+        labels[cl["mask"]] = ci
+    if np.any(labels < 0):
+        return None
+    starts = [i for i in range(n) if labels[i] != labels[i - 1]]
+    if len(starts) != 2:
+        return None
+    pts = info["pts"]
+    loop_arr = np.asarray(loop, dtype=np.int64)
+    sides = []
+    for ci in range(2):
+        mask = labels == ci
+        idxs = np.flatnonzero(mask)
+        if len(idxs) < 2:
+            return None
+        start = int(idxs[0])
+        end = int(idxs[-1])
+        arc_edges = []
+        k = start
+        guard = 0
+        while guard <= n:
+            guard += 1
+            arc_edges.append(k)
+            if k == end:
+                break
+            k = (k + 1) % n
+            if labels[k] != ci:
+                return None
+        if guard > n:
+            return None
+        arc_vertices = [int(loop_arr[e % n]) for e in arc_edges]
+        arc_vertices.append(int(loop_arr[(end + 1) % n]))
+        if arc_vertices[0] == arc_vertices[-1]:
+            arc_vertices.pop()
+        poly = arc_vertices
+        if len(poly) < 3:
+            return None
+        side_pts = vertices[np.asarray(poly, dtype=np.int64)]
+        c = side_pts.mean(axis=0)
+        _, _, vt = np.linalg.svd(side_pts - c, full_matrices=False)
+        nrm = vt[2]
+        if float(nrm @ clusters[ci]["normal"]) < 0:
+            nrm = -nrm
+        res = float(np.max(np.abs((side_pts - c) @ nrm)))
+        if res > max(0.05 * h, 1e-7):
+            return None
+        e1 = vt[0] - float(vt[0] @ nrm) * nrm
+        el = float(np.linalg.norm(e1))
+        if el < 1e-9:
+            return None
+        e1 = e1 / el
+        e2 = np.cross(nrm, e1)
+        p2 = np.column_stack([(side_pts - c) @ e1, (side_pts - c) @ e2])
+        loop_pos = {int(v): i for i, v in enumerate(loop)}
+        poly_pos = [loop_pos[v] for v in poly]
+        fside: set[int] = set()
+        m = len(poly)
+        if forbidden:
+            loc = {p: i for i, p in enumerate(poly_pos)}
+            for key in forbidden:
+                a, b = divmod(int(key), n)
+                if a in loc and b in loc:
+                    ia, ib = loc[a], loc[b]
+                    fside.add(min(ia, ib) * m + max(ia, ib))
+        spacing = 0.85 * h
+        dres = _delaunay_patch(p2, spacing, fside)
+        if dres is not None:
+            tris_local, interior = dres
+            kind = "delaunay"
+        else:
+            tris_local = _ear_clip_best(p2, fside)
+            interior = np.zeros((0, 2), dtype=np.float64)
+            kind = "ear"
+        if not tris_local:
+            return None
+        area2 = 0.5 * np.sum(
+            p2[:, 0] * np.roll(p2[:, 1], -1) - np.roll(p2[:, 0], -1) * p2[:, 1]
+        )
+        if area2 < 0:
+            tris_local = [(a, c, b) for a, b, c in tris_local]
+        sides.append(
+            {
+                "poly": poly,
+                "c": c,
+                "n": nrm,
+                "e1": e1,
+                "e2": e2,
+                "tris": tris_local,
+                "interior": interior,
+                "kind": kind,
+            }
+        )
+    for i in range(n):
+        if labels[i] != labels[i - 1]:
+            p = pts[i]
+            for s in sides:
+                if abs(float((p - s["c"]) @ s["n"])) > max(0.05 * h, 1e-7):
+                    return None
+    new_points = []
+    all_faces: list[list[int]] = []
+    expected = []
+    base = len(vertices)
+    offset = 0
+    for s in sides:
+        poly = s["poly"]
+        m = len(poly)
+        n_int = len(s["interior"])
+        if n_int:
+            ip = (
+                s["c"][None, :]
+                + s["interior"][:, 0:1] * s["e1"][None, :]
+                + s["interior"][:, 1:2] * s["e2"][None, :]
+            )
+            new_points.append(ip)
+        for a, b, c in s["tris"]:
+            ids = []
+            for loc in (a, b, c):
+                if loc < m:
+                    ids.append(poly[loc])
+                else:
+                    ids.append(base + offset + int(loc) - m)
+            all_faces.append(ids)
+            expected.append(s["n"])
+        offset += n_int
+    if not all_faces:
+        return None
+    v2 = np.vstack([vertices, np.vstack(new_points)]) if new_points else vertices
+    nf = np.asarray(all_faces, dtype=np.int64)
+    same = 0
+    opposite = 0
+    for a, b, c in nf.tolist():
+        for edge in ((a, b), (b, c), (c, a)):
+            if edge in directed_boundary:
+                same += 1
+            elif (edge[1], edge[0]) in directed_boundary:
+                opposite += 1
+    if same > opposite:
+        nf[:, [1, 2]] = nf[:, [2, 1]]
+    return {
+        "vertices": v2,
+        "new_faces": nf,
+        "new_count": sum(len(x) for x in new_points),
+        "base": base,
+        "expected": np.asarray(expected, dtype=np.float64),
+        "side_ids": None,
+    }
 
 
 def _polygon_self_intersects(p2: np.ndarray) -> bool:
@@ -2908,6 +3952,168 @@ def _fill_loop(
     else:
         unit, area = _face_normals(vertices, faces)
     vnorm, varea = _loop_face_normals(faces, loop_arr, adj, unit, area)
+    info = _loop_surface_info(
+        vertices, faces, loop_arr, adj, unit, area, edge_index
+    )
+    h = float(info["h"])
+    directed = (
+        directed_boundary
+        if directed_boundary is not None
+        else _boundary_directed_edges(faces, len(vertices))
+    )
+    forbidden = _forbidden_diagonals(
+        faces, len(vertices), loop_arr, index.keys if index else None
+    )
+    clusters = info["clusters"]
+    clear_multi = (
+        h > 0
+        and bool(info["edge_valid"].all())
+        and len(clusters) == 2
+        and all(
+            cl["spread"] <= 6.0 and cl["size"] >= 2 and cl["runs"] == 1
+            for cl in clusters
+        )
+        and info["transitions"] == len(clusters)
+        and all(
+            float(_angle_between(clusters[i]["normal"][None, :], clusters[j]["normal"][None, :])[0]) > 30.0
+            for i in range(len(clusters))
+            for j in range(i + 1, len(clusters))
+        )
+    )
+
+    def commit_candidate(cand: dict) -> tuple[np.ndarray, np.ndarray, int]:
+        v_out = cand["vertices"]
+        nf = cand["new_faces"]
+        faces_out = np.vstack([faces, nf])
+        if index is not None and cand["new_count"] == 0:
+            new_unit, new_area = _face_normals(v_out, nf)
+            index.unit = np.vstack([index.unit, new_unit])
+            index.area = np.concatenate([index.area, new_area])
+            tri = v_out[nf]
+            index.face_lo = np.vstack([index.face_lo, tri.min(axis=1)])
+            index.face_hi = np.vstack([index.face_hi, tri.max(axis=1)])
+            index.remove_loop_edges(loop)
+        return v_out, faces_out, len(nf)
+
+    def validate_candidate(
+        cand: dict | None,
+        surface_kind: str,
+        expected: np.ndarray | None = None,
+    ) -> dict | None:
+        if cand is None:
+            return None
+        nf = cand["new_faces"]
+        v2 = cand["vertices"]
+        if expected is not None:
+            cand["expected"] = expected
+        wall_valid = info["edge_valid"]
+        ef = info["edge_faces"]
+        wall_normals = np.zeros((len(loop), 3), dtype=np.float64)
+        if wall_valid.any():
+            wall_normals[wall_valid] = unit[ef[wall_valid]]
+        metrics = _candidate_metrics(
+            cand, faces, loop, wall_normals, wall_valid, info, surface_kind, h
+        )
+        if metrics is None:
+            return None
+        base = len(vertices)
+        if index is not None:
+            for f in nf:
+                if int(f[0]) < base and int(f[1]) < base and int(f[2]) < base:
+                    if _face_exists(index, faces, int(f[0]), int(f[1]), int(f[2])):
+                        return None
+        if _triangles_proper_cross(v2, nf, v2, nf):
+            return None
+        bounds = (
+            (index.face_lo, index.face_hi) if index is not None else None
+        )
+        if _patch_intersects_mesh(v2, nf, vertices, faces, loop, h, bounds):
+            return None
+        if not _patch_thickness_ok(v2, nf, base, vertices, faces, h, bounds):
+            return None
+        cand["metrics"] = metrics
+        return cand
+
+    if clear_multi:
+        if len(clusters) != 2:
+            return vertices, faces, 0
+        cand = _crease_patch(vertices, faces, loop, info, forbidden, directed)
+        if cand is None:
+            return vertices, faces, 0
+        cand = validate_candidate(cand, "crease", cand.get("expected"))
+        if cand is None:
+            return vertices, faces, 0
+        return commit_candidate(cand)
+
+    plane_ok = (
+        h > 0
+        and info["spread"] <= 12.0
+        and info["consec"] <= 15.0
+        and info["plane_res"] <= 0.03 * h
+        and info["sag"] <= 0.05 * h
+    )
+    curved_ok = (
+        h > 0
+        and info["spread"] <= 15.0
+        and info["consec"] <= 15.0
+        and info["sag"] > 0.03 * h
+        and not plane_ok
+    )
+    if plane_ok or curved_ok:
+        surface_kind = "curved" if curved_ok else "planar"
+        c = info["c"]
+        e1 = info["e1"]
+        e2 = info["e2"]
+        nrm_info = info["n"]
+        p2 = np.column_stack([(pts - c) @ e1, (pts - c) @ e2])
+        spacing = 0.85 * h
+        candidates = []
+
+        def expected_normals(tris_local: list[tuple[int, int, int]], all_p2: np.ndarray) -> np.ndarray:
+            tri_arr = np.asarray(tris_local, dtype=np.int64)
+            cent = all_p2[tri_arr].mean(axis=1)
+            if surface_kind == "curved":
+                return _quadric_normal(info, cent)
+            return np.tile(nrm_info, (len(tri_arr), 1))
+
+        dres = _delaunay_patch(p2, spacing, forbidden)
+        if dres is not None:
+            tris_d, interior = dres
+            if len(interior):
+                if surface_kind == "curved":
+                    new_pts = _quadric_point(info, interior)
+                else:
+                    new_pts = (
+                        c[None, :]
+                        + interior[:, 0:1] * e1[None, :]
+                        + interior[:, 1:2] * e2[None, :]
+                    )
+            else:
+                new_pts = np.zeros((0, 3), dtype=np.float64)
+            allp = np.vstack([p2, interior]) if len(interior) else p2
+            exp = expected_normals(tris_d, allp)
+            cand = _patch_candidate(
+                vertices, faces, loop, tris_d, new_pts, directed, expected=exp
+            )
+            if cand is not None:
+                candidates.append(cand)
+        tris_e = _ear_clip_best(p2, forbidden)
+        if tris_e:
+            exp = expected_normals(tris_e, p2)
+            cand = _patch_candidate(
+                vertices, faces, loop, tris_e, np.zeros((0, 3), dtype=np.float64), directed, expected=exp
+            )
+            if cand is not None:
+                candidates.append(cand)
+        best = None
+        for cand in candidates:
+            cand = validate_candidate(cand, surface_kind, cand.get("expected"))
+            if cand is not None and (best is None or cand["metrics"]["score"] > best["metrics"]["score"]):
+                best = cand
+        if best is not None:
+            return commit_candidate(best)
+        return vertices, faces, 0
+
     c, nrm, tol = _loop_plane(pts, vnorm, varea)
     d = (pts - c) @ nrm
     out = np.abs(d) > tol
@@ -2922,9 +4128,6 @@ def _fill_loop(
     _, _, vt = np.linalg.svd(lifted - center, full_matrices=False)
     bu, bv = vt[0], vt[1]
     p2 = np.column_stack([(lifted - center) @ bu, (lifted - center) @ bv])
-    forbidden = _forbidden_diagonals(
-        faces, len(vertices), loop_arr, index.keys if index else None
-    )
     use_3d = False
     if _polygon_self_intersects(p2):
         for step in range(1, 201):
@@ -2976,14 +4179,19 @@ def _fill_loop(
         return vertices, faces, 0
     faces_out = np.vstack([faces, np.asarray(new_faces, dtype=np.int64)])
     if index is not None:
-        new_unit, new_area = _face_normals(
-            vertices, faces_out[len(faces) :]
-        )
+        nf = faces_out[len(faces) :]
+        new_unit, new_area = _face_normals(vertices, nf)
         index.unit = np.vstack([index.unit, new_unit])
         index.area = np.concatenate([index.area, new_area])
+        tri = vertices[nf]
+        index.face_lo = np.vstack([index.face_lo, tri.min(axis=1)])
+        index.face_hi = np.vstack([index.face_hi, tri.max(axis=1)])
         index.remove_loop_edges(loop)
         if out.any() and not use_3d:
             index.unit, index.area = _face_normals(vertices, faces_out)
+            tri_all = vertices[faces_out]
+            index.face_lo = tri_all.min(axis=1)
+            index.face_hi = tri_all.max(axis=1)
     return vertices, faces_out, len(new_faces)
 
 
@@ -3393,7 +4601,10 @@ def fill_holes(
                 if _loop_still_open(faces, len(vertices), lp, index.directed)
             ]
             continue
+        before_n = len(vertices)
         vertices, faces, added = _fill_loop(vertices, faces, loop, index.directed, index)
+        if len(vertices) != before_n:
+            index = _FillIndex(vertices, faces)
         if added:
             filled += 1
     if filled == 0:
