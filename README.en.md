@@ -239,7 +239,7 @@ The UI is in English.
 ## Status
 
 Version 0.1.0 — [release v0.1.0](https://github.com/boeing240/meshfix/releases/tag/v0.1.0).
-Test suite: 141 tests (`python -m unittest discover -s tests`).
+Test suite: 254 tests (`python -m unittest discover -s tests`).
 Highlights:
 - one-click Auto Repair pipeline with per-step settings;
 - brush/box/hole/part selection, multi-area selection with Ctrl/Alt, smart

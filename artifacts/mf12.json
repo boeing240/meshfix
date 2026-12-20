@@ -1,0 +1,1122 @@
+{
+  "suite": "mf12",
+  "meta": {
+    "commit": "e3fd88ffdca92bf1c3c8c5f0bfb447bd8a4a3a00",
+    "dirty": true,
+    "python": "3.14.3",
+    "platform": "Windows-11-10.0.22631-SP0",
+    "processor": "Intel64 Family 6 Model 45 Stepping 7, GenuineIntel",
+    "cpu_count": 6,
+    "packages": {
+      "numpy": "2.5.3",
+      "trimesh": "5.2.2",
+      "scipy": "1.18.1",
+      "pymeshlab": "",
+      "pymeshfix": "0.18.1"
+    },
+    "seed": 42,
+    "timestamp": "2026-12-20T18:20:48.591403+00:00"
+  },
+  "runs": 5,
+  "rows": [
+    {
+      "size": "100k",
+      "mode": "diagnose",
+      "faces": 99949,
+      "vertices": 50010,
+      "generate_s": 0.078,
+      "warmup": {
+        "faces": 99949,
+        "watertight": false,
+        "components": 2,
+        "holes": 2,
+        "self_intersections": 0,
+        "non_manifold_edges": 0,
+        "non_manifold_vertices": 0,
+        "boundary_edges": 41,
+        "spikes": 2,
+        "rough_faces": 62396,
+        "print_ready": false
+      },
+      "summary": {
+        "runs": 5,
+        "median_s": 1.083,
+        "worst_s": 1.087,
+        "best_s": 1.082,
+        "all_s": [
+          1.083,
+          1.082,
+          1.083,
+          1.083,
+          1.087
+        ]
+      },
+      "last": {
+        "faces": 99949,
+        "watertight": false,
+        "components": 2,
+        "holes": 2,
+        "self_intersections": 0,
+        "non_manifold_edges": 0,
+        "non_manifold_vertices": 0,
+        "boundary_edges": 41,
+        "spikes": 2,
+        "rough_faces": 62396,
+        "print_ready": false
+      },
+      "peak_bytes": 193605632
+    },
+    {
+      "size": "100k",
+      "mode": "repair",
+      "faces": 99949,
+      "vertices": 50010,
+      "generate_s": 0.077,
+      "warmup": {
+        "status": "success",
+        "goal_met": true,
+        "faces": 99986,
+        "vertices": 49997,
+        "holes_closed": 2,
+        "steps": [
+          "Filled holes: 2 (up to 3 mm)",
+          "Removed spikes: 2",
+          "Shape-preserving smoothing: 10 steps"
+        ],
+        "skipped": [
+          "Simplify"
+        ],
+        "operations": [
+          {
+            "name": "Clean up",
+            "status": "applied",
+            "ms": 2817.011,
+            "reason": "applied"
+          },
+          {
+            "name": "Orient outward",
+            "status": "skipped",
+            "ms": 69.855,
+            "reason": "no change"
+          },
+          {
+            "name": "Fill holes",
+            "status": "applied",
+            "ms": 2161.544,
+            "reason": "fill_defects"
+          },
+          {
+            "name": "Repair topology",
+            "status": "skipped",
+            "ms": 343.226,
+            "reason": "no change"
+          },
+          {
+            "name": "Smooth",
+            "status": "applied",
+            "ms": 2362.533,
+            "reason": "applied"
+          },
+          {
+            "name": "Simplify",
+            "status": "skipped",
+            "ms": 0.0,
+            "reason": "disabled"
+          }
+        ]
+      },
+      "summary": {
+        "runs": 5,
+        "median_s": 9.549,
+        "worst_s": 9.878,
+        "best_s": 9.478,
+        "all_s": [
+          9.549,
+          9.878,
+          9.717,
+          9.478,
+          9.485
+        ]
+      },
+      "last": {
+        "status": "success",
+        "goal_met": true,
+        "faces": 99986,
+        "vertices": 49997,
+        "holes_closed": 2,
+        "steps": [
+          "Filled holes: 2 (up to 3 mm)",
+          "Removed spikes: 2",
+          "Shape-preserving smoothing: 10 steps"
+        ],
+        "skipped": [
+          "Simplify"
+        ],
+        "operations": [
+          {
+            "name": "Clean up",
+            "status": "applied",
+            "ms": 2534.0,
+            "reason": "applied"
+          },
+          {
+            "name": "Orient outward",
+            "status": "skipped",
+            "ms": 66.359,
+            "reason": "no change"
+          },
+          {
+            "name": "Fill holes",
+            "status": "applied",
+            "ms": 2117.736,
+            "reason": "fill_defects"
+          },
+          {
+            "name": "Repair topology",
+            "status": "skipped",
+            "ms": 342.503,
+            "reason": "no change"
+          },
+          {
+            "name": "Smooth",
+            "status": "applied",
+            "ms": 2328.694,
+            "reason": "applied"
+          },
+          {
+            "name": "Simplify",
+            "status": "skipped",
+            "ms": 0.0,
+            "reason": "disabled"
+          }
+        ]
+      },
+      "peak_bytes": 456843264
+    },
+    {
+      "size": "100k",
+      "mode": "repair_simplify",
+      "faces": 99949,
+      "vertices": 50010,
+      "generate_s": 0.077,
+      "warmup": {
+        "status": "success",
+        "goal_met": true,
+        "faces": 99986,
+        "vertices": 49997,
+        "holes_closed": 2,
+        "steps": [
+          "Filled holes: 2 (up to 3 mm)",
+          "Removed spikes: 2",
+          "Shape-preserving smoothing: 10 steps"
+        ],
+        "skipped": [],
+        "operations": [
+          {
+            "name": "Clean up",
+            "status": "applied",
+            "ms": 2817.191,
+            "reason": "applied"
+          },
+          {
+            "name": "Orient outward",
+            "status": "skipped",
+            "ms": 69.746,
+            "reason": "no change"
+          },
+          {
+            "name": "Fill holes",
+            "status": "applied",
+            "ms": 2172.62,
+            "reason": "fill_defects"
+          },
+          {
+            "name": "Repair topology",
+            "status": "skipped",
+            "ms": 338.71,
+            "reason": "no change"
+          },
+          {
+            "name": "Smooth",
+            "status": "applied",
+            "ms": 2397.811,
+            "reason": "applied"
+          }
+        ]
+      },
+      "summary": {
+        "runs": 5,
+        "median_s": 9.468,
+        "worst_s": 9.479,
+        "best_s": 9.417,
+        "all_s": [
+          9.479,
+          9.441,
+          9.468,
+          9.471,
+          9.417
+        ]
+      },
+      "last": {
+        "status": "success",
+        "goal_met": true,
+        "faces": 99986,
+        "vertices": 49997,
+        "holes_closed": 2,
+        "steps": [
+          "Filled holes: 2 (up to 3 mm)",
+          "Removed spikes: 2",
+          "Shape-preserving smoothing: 10 steps"
+        ],
+        "skipped": [],
+        "operations": [
+          {
+            "name": "Clean up",
+            "status": "applied",
+            "ms": 2489.31,
+            "reason": "applied"
+          },
+          {
+            "name": "Orient outward",
+            "status": "skipped",
+            "ms": 69.82,
+            "reason": "no change"
+          },
+          {
+            "name": "Fill holes",
+            "status": "applied",
+            "ms": 2121.181,
+            "reason": "fill_defects"
+          },
+          {
+            "name": "Repair topology",
+            "status": "skipped",
+            "ms": 341.606,
+            "reason": "no change"
+          },
+          {
+            "name": "Smooth",
+            "status": "applied",
+            "ms": 2295.146,
+            "reason": "applied"
+          }
+        ]
+      },
+      "peak_bytes": 457433088
+    },
+    {
+      "size": "100k",
+      "mode": "parts",
+      "faces": 99949,
+      "vertices": 50010,
+      "generate_s": 0.08,
+      "parts": [
+        {
+          "name": "diagnose",
+          "s": 1.158
+        },
+        {
+          "name": "self_intersection_mask",
+          "s": 0.646
+        },
+        {
+          "name": "non_manifold_vertex_mask",
+          "s": 0.095
+        },
+        {
+          "name": "unique_edges",
+          "s": 0.044
+        },
+        {
+          "name": "boundary_loops",
+          "s": 0.046
+        },
+        {
+          "name": "real_loops",
+          "s": 0.047
+        },
+        {
+          "name": "classify_holes",
+          "s": 0.147
+        },
+        {
+          "name": "components",
+          "s": 0.025
+        },
+        {
+          "name": "spike_vertex_mask",
+          "s": 0.077
+        },
+        {
+          "name": "rough_face_mask",
+          "s": 0.117
+        },
+        {
+          "name": "planar_face_mask",
+          "s": 0.07
+        },
+        {
+          "name": "denoise_mesh",
+          "s": 1.624
+        },
+        {
+          "name": "remove_spikes",
+          "s": 0.115
+        },
+        {
+          "name": "fill_holes",
+          "s": 0.275
+        },
+        {
+          "name": "point_to_surface",
+          "s": 0.201
+        },
+        {
+          "name": "deviation_points",
+          "s": 0.058
+        },
+        {
+          "name": "decimate_half",
+          "s": 1.305
+        }
+      ],
+      "peak_bytes": 213770240
+    },
+    {
+      "size": "300k",
+      "mode": "diagnose",
+      "faces": 299821,
+      "vertices": 150010,
+      "generate_s": 0.242,
+      "warmup": {
+        "faces": 299821,
+        "watertight": false,
+        "components": 2,
+        "holes": 2,
+        "self_intersections": 0,
+        "non_manifold_edges": 0,
+        "non_manifold_vertices": 0,
+        "boundary_edges": 77,
+        "spikes": 99,
+        "rough_faces": 230237,
+        "print_ready": false
+      },
+      "summary": {
+        "runs": 5,
+        "median_s": 3.615,
+        "worst_s": 3.63,
+        "best_s": 3.609,
+        "all_s": [
+          3.612,
+          3.63,
+          3.615,
+          3.627,
+          3.609
+        ]
+      },
+      "last": {
+        "faces": 299821,
+        "watertight": false,
+        "components": 2,
+        "holes": 2,
+        "self_intersections": 0,
+        "non_manifold_edges": 0,
+        "non_manifold_vertices": 0,
+        "boundary_edges": 77,
+        "spikes": 99,
+        "rough_faces": 230237,
+        "print_ready": false
+      },
+      "peak_bytes": 350756864
+    },
+    {
+      "size": "300k",
+      "mode": "repair",
+      "faces": 299821,
+      "vertices": 150010,
+      "generate_s": 0.243,
+      "warmup": {
+        "status": "success",
+        "goal_met": true,
+        "faces": 299894,
+        "vertices": 149951,
+        "holes_closed": 2,
+        "steps": [
+          "Filled holes: 2 (up to 3 mm)"
+        ],
+        "skipped": [
+          "Smooth: rolled back, new self-intersections",
+          "Simplify"
+        ],
+        "operations": [
+          {
+            "name": "Clean up",
+            "status": "applied",
+            "ms": 7939.761,
+            "reason": "applied"
+          },
+          {
+            "name": "Orient outward",
+            "status": "skipped",
+            "ms": 220.476,
+            "reason": "no change"
+          },
+          {
+            "name": "Fill holes",
+            "status": "applied",
+            "ms": 5409.667,
+            "reason": "fill_defects"
+          },
+          {
+            "name": "Repair topology",
+            "status": "skipped",
+            "ms": 1070.843,
+            "reason": "no change"
+          },
+          {
+            "name": "Smooth",
+            "status": "rolled_back",
+            "ms": 8680.109,
+            "reason": "new self-intersections"
+          },
+          {
+            "name": "Simplify",
+            "status": "skipped",
+            "ms": 0.0,
+            "reason": "disabled"
+          }
+        ]
+      },
+      "summary": {
+        "runs": 5,
+        "median_s": 29.028,
+        "worst_s": 29.157,
+        "best_s": 28.992,
+        "all_s": [
+          29.028,
+          28.992,
+          29.002,
+          29.157,
+          29.135
+        ]
+      },
+      "last": {
+        "status": "success",
+        "goal_met": true,
+        "faces": 299894,
+        "vertices": 149951,
+        "holes_closed": 2,
+        "steps": [
+          "Filled holes: 2 (up to 3 mm)"
+        ],
+        "skipped": [
+          "Smooth: rolled back, new self-intersections",
+          "Simplify"
+        ],
+        "operations": [
+          {
+            "name": "Clean up",
+            "status": "applied",
+            "ms": 7083.468,
+            "reason": "applied"
+          },
+          {
+            "name": "Orient outward",
+            "status": "skipped",
+            "ms": 222.937,
+            "reason": "no change"
+          },
+          {
+            "name": "Fill holes",
+            "status": "applied",
+            "ms": 5233.714,
+            "reason": "fill_defects"
+          },
+          {
+            "name": "Repair topology",
+            "status": "skipped",
+            "ms": 1071.293,
+            "reason": "no change"
+          },
+          {
+            "name": "Smooth",
+            "status": "rolled_back",
+            "ms": 8679.74,
+            "reason": "new self-intersections"
+          },
+          {
+            "name": "Simplify",
+            "status": "skipped",
+            "ms": 0.0,
+            "reason": "disabled"
+          }
+        ]
+      },
+      "peak_bytes": 1139564544
+    },
+    {
+      "size": "300k",
+      "mode": "repair_simplify",
+      "faces": 299821,
+      "vertices": 150010,
+      "generate_s": 0.238,
+      "warmup": {
+        "status": "success",
+        "goal_met": true,
+        "faces": 299894,
+        "vertices": 149951,
+        "holes_closed": 2,
+        "steps": [
+          "Filled holes: 2 (up to 3 mm)"
+        ],
+        "skipped": [
+          "Smooth: rolled back, new self-intersections"
+        ],
+        "operations": [
+          {
+            "name": "Clean up",
+            "status": "applied",
+            "ms": 7897.277,
+            "reason": "applied"
+          },
+          {
+            "name": "Orient outward",
+            "status": "skipped",
+            "ms": 216.811,
+            "reason": "no change"
+          },
+          {
+            "name": "Fill holes",
+            "status": "applied",
+            "ms": 5417.925,
+            "reason": "fill_defects"
+          },
+          {
+            "name": "Repair topology",
+            "status": "skipped",
+            "ms": 1067.966,
+            "reason": "no change"
+          },
+          {
+            "name": "Smooth",
+            "status": "rolled_back",
+            "ms": 8689.93,
+            "reason": "new self-intersections"
+          }
+        ]
+      },
+      "summary": {
+        "runs": 5,
+        "median_s": 29.025,
+        "worst_s": 29.058,
+        "best_s": 28.999,
+        "all_s": [
+          28.999,
+          29.012,
+          29.058,
+          29.025,
+          29.03
+        ]
+      },
+      "last": {
+        "status": "success",
+        "goal_met": true,
+        "faces": 299894,
+        "vertices": 149951,
+        "holes_closed": 2,
+        "steps": [
+          "Filled holes: 2 (up to 3 mm)"
+        ],
+        "skipped": [
+          "Smooth: rolled back, new self-intersections"
+        ],
+        "operations": [
+          {
+            "name": "Clean up",
+            "status": "applied",
+            "ms": 7063.472,
+            "reason": "applied"
+          },
+          {
+            "name": "Orient outward",
+            "status": "skipped",
+            "ms": 219.566,
+            "reason": "no change"
+          },
+          {
+            "name": "Fill holes",
+            "status": "applied",
+            "ms": 5221.673,
+            "reason": "fill_defects"
+          },
+          {
+            "name": "Repair topology",
+            "status": "skipped",
+            "ms": 1066.277,
+            "reason": "no change"
+          },
+          {
+            "name": "Smooth",
+            "status": "rolled_back",
+            "ms": 8650.995,
+            "reason": "new self-intersections"
+          }
+        ]
+      },
+      "peak_bytes": 1141264384
+    },
+    {
+      "size": "300k",
+      "mode": "parts",
+      "faces": 299821,
+      "vertices": 150010,
+      "generate_s": 0.236,
+      "parts": [
+        {
+          "name": "diagnose",
+          "s": 3.803
+        },
+        {
+          "name": "self_intersection_mask",
+          "s": 2.253
+        },
+        {
+          "name": "non_manifold_vertex_mask",
+          "s": 0.305
+        },
+        {
+          "name": "unique_edges",
+          "s": 0.137
+        },
+        {
+          "name": "boundary_loops",
+          "s": 0.143
+        },
+        {
+          "name": "real_loops",
+          "s": 0.144
+        },
+        {
+          "name": "classify_holes",
+          "s": 0.455
+        },
+        {
+          "name": "components",
+          "s": 0.074
+        },
+        {
+          "name": "spike_vertex_mask",
+          "s": 0.245
+        },
+        {
+          "name": "rough_face_mask",
+          "s": 0.358
+        },
+        {
+          "name": "planar_face_mask",
+          "s": 0.215
+        },
+        {
+          "name": "denoise_mesh",
+          "s": 4.913
+        },
+        {
+          "name": "remove_spikes",
+          "s": 0.34
+        },
+        {
+          "name": "fill_holes",
+          "s": 0.788
+        },
+        {
+          "name": "point_to_surface",
+          "s": 0.462
+        },
+        {
+          "name": "deviation_points",
+          "s": 0.181
+        },
+        {
+          "name": "decimate_half",
+          "s": 3.893
+        }
+      ],
+      "peak_bytes": 397004800
+    },
+    {
+      "size": "1m",
+      "mode": "diagnose",
+      "faces": 999366,
+      "vertices": 500010,
+      "generate_s": 0.773,
+      "warmup": {
+        "faces": 999366,
+        "watertight": false,
+        "components": 2,
+        "holes": 2,
+        "self_intersections": 0,
+        "non_manifold_edges": 0,
+        "non_manifold_vertices": 0,
+        "boundary_edges": 142,
+        "spikes": 2125,
+        "rough_faces": 829651,
+        "print_ready": false
+      },
+      "summary": {
+        "runs": 5,
+        "median_s": 15.154,
+        "worst_s": 15.376,
+        "best_s": 15.129,
+        "all_s": [
+          15.129,
+          15.376,
+          15.145,
+          15.154,
+          15.155
+        ]
+      },
+      "last": {
+        "faces": 999366,
+        "watertight": false,
+        "components": 2,
+        "holes": 2,
+        "self_intersections": 0,
+        "non_manifold_edges": 0,
+        "non_manifold_vertices": 0,
+        "boundary_edges": 142,
+        "spikes": 2125,
+        "rough_faces": 829651,
+        "print_ready": false
+      },
+      "peak_bytes": 911970304
+    },
+    {
+      "size": "1m",
+      "mode": "repair",
+      "faces": 999366,
+      "vertices": 500010,
+      "generate_s": 0.77,
+      "warmup": {
+        "status": "success",
+        "goal_met": true,
+        "faces": 999504,
+        "vertices": 499756,
+        "holes_closed": 2,
+        "steps": [
+          "Filled holes: 2 (up to 3 mm)"
+        ],
+        "skipped": [
+          "Smooth: rolled back, new self-intersections",
+          "Simplify"
+        ],
+        "operations": [
+          {
+            "name": "Clean up",
+            "status": "applied",
+            "ms": 31474.037,
+            "reason": "applied"
+          },
+          {
+            "name": "Orient outward",
+            "status": "skipped",
+            "ms": 736.781,
+            "reason": "no change"
+          },
+          {
+            "name": "Fill holes",
+            "status": "applied",
+            "ms": 20579.498,
+            "reason": "fill_defects"
+          },
+          {
+            "name": "Repair topology",
+            "status": "skipped",
+            "ms": 3623.887,
+            "reason": "no change"
+          },
+          {
+            "name": "Smooth",
+            "status": "rolled_back",
+            "ms": 19195.069,
+            "reason": "new self-intersections"
+          },
+          {
+            "name": "Simplify",
+            "status": "skipped",
+            "ms": 0.0,
+            "reason": "disabled"
+          }
+        ]
+      },
+      "summary": {
+        "runs": 5,
+        "median_s": 98.106,
+        "worst_s": 98.479,
+        "best_s": 97.986,
+        "all_s": [
+          97.986,
+          98.479,
+          98.207,
+          98.106,
+          98.021
+        ]
+      },
+      "last": {
+        "status": "success",
+        "goal_met": true,
+        "faces": 999504,
+        "vertices": 499756,
+        "holes_closed": 2,
+        "steps": [
+          "Filled holes: 2 (up to 3 mm)"
+        ],
+        "skipped": [
+          "Smooth: rolled back, new self-intersections",
+          "Simplify"
+        ],
+        "operations": [
+          {
+            "name": "Clean up",
+            "status": "applied",
+            "ms": 28397.124,
+            "reason": "applied"
+          },
+          {
+            "name": "Orient outward",
+            "status": "skipped",
+            "ms": 741.031,
+            "reason": "no change"
+          },
+          {
+            "name": "Fill holes",
+            "status": "applied",
+            "ms": 20045.401,
+            "reason": "fill_defects"
+          },
+          {
+            "name": "Repair topology",
+            "status": "skipped",
+            "ms": 3636.863,
+            "reason": "no change"
+          },
+          {
+            "name": "Smooth",
+            "status": "rolled_back",
+            "ms": 19151.251,
+            "reason": "new self-intersections"
+          },
+          {
+            "name": "Simplify",
+            "status": "skipped",
+            "ms": 0.0,
+            "reason": "disabled"
+          }
+        ]
+      },
+      "peak_bytes": 3490267136
+    },
+    {
+      "size": "1m",
+      "mode": "repair_simplify",
+      "faces": 999366,
+      "vertices": 500010,
+      "generate_s": 0.781,
+      "warmup": {
+        "status": "success",
+        "goal_met": true,
+        "faces": 999504,
+        "vertices": 499756,
+        "holes_closed": 2,
+        "steps": [
+          "Filled holes: 2 (up to 3 mm)"
+        ],
+        "skipped": [
+          "Smooth: rolled back, new self-intersections",
+          "Simplify: rolled back, new self-intersections"
+        ],
+        "operations": [
+          {
+            "name": "Clean up",
+            "status": "applied",
+            "ms": 31628.879,
+            "reason": "applied"
+          },
+          {
+            "name": "Orient outward",
+            "status": "skipped",
+            "ms": 737.959,
+            "reason": "no change"
+          },
+          {
+            "name": "Fill holes",
+            "status": "applied",
+            "ms": 20612.814,
+            "reason": "fill_defects"
+          },
+          {
+            "name": "Repair topology",
+            "status": "skipped",
+            "ms": 3622.431,
+            "reason": "no change"
+          },
+          {
+            "name": "Smooth",
+            "status": "rolled_back",
+            "ms": 19227.119,
+            "reason": "new self-intersections"
+          },
+          {
+            "name": "Simplify",
+            "status": "rolled_back",
+            "ms": 25876.797,
+            "reason": "new self-intersections"
+          }
+        ]
+      },
+      "summary": {
+        "runs": 5,
+        "median_s": 125.39,
+        "worst_s": 126.098,
+        "best_s": 125.06,
+        "all_s": [
+          126.098,
+          125.39,
+          125.06,
+          125.595,
+          125.154
+        ]
+      },
+      "last": {
+        "status": "success",
+        "goal_met": true,
+        "faces": 999504,
+        "vertices": 499756,
+        "holes_closed": 2,
+        "steps": [
+          "Filled holes: 2 (up to 3 mm)"
+        ],
+        "skipped": [
+          "Smooth: rolled back, new self-intersections",
+          "Simplify: rolled back, new self-intersections"
+        ],
+        "operations": [
+          {
+            "name": "Clean up",
+            "status": "applied",
+            "ms": 29813.586,
+            "reason": "applied"
+          },
+          {
+            "name": "Orient outward",
+            "status": "skipped",
+            "ms": 738.704,
+            "reason": "no change"
+          },
+          {
+            "name": "Fill holes",
+            "status": "applied",
+            "ms": 20520.222,
+            "reason": "fill_defects"
+          },
+          {
+            "name": "Repair topology",
+            "status": "skipped",
+            "ms": 3613.784,
+            "reason": "no change"
+          },
+          {
+            "name": "Smooth",
+            "status": "rolled_back",
+            "ms": 19087.849,
+            "reason": "new self-intersections"
+          },
+          {
+            "name": "Simplify",
+            "status": "rolled_back",
+            "ms": 25417.729,
+            "reason": "new self-intersections"
+          }
+        ]
+      },
+      "peak_bytes": 2437496832
+    },
+    {
+      "size": "1m",
+      "mode": "parts",
+      "faces": 999366,
+      "vertices": 500010,
+      "generate_s": 0.779,
+      "parts": [
+        {
+          "name": "diagnose",
+          "s": 15.823
+        },
+        {
+          "name": "self_intersection_mask",
+          "s": 10.63
+        },
+        {
+          "name": "non_manifold_vertex_mask",
+          "s": 1.059
+        },
+        {
+          "name": "unique_edges",
+          "s": 0.473
+        },
+        {
+          "name": "boundary_loops",
+          "s": 0.515
+        },
+        {
+          "name": "real_loops",
+          "s": 0.492
+        },
+        {
+          "name": "classify_holes",
+          "s": 1.531
+        },
+        {
+          "name": "components",
+          "s": 0.255
+        },
+        {
+          "name": "spike_vertex_mask",
+          "s": 0.828
+        },
+        {
+          "name": "rough_face_mask",
+          "s": 1.248
+        },
+        {
+          "name": "planar_face_mask",
+          "s": 0.736
+        },
+        {
+          "name": "denoise_mesh",
+          "s": 5.928
+        },
+        {
+          "name": "remove_spikes",
+          "s": 1.138
+        },
+        {
+          "name": "fill_holes",
+          "s": 4.127
+        },
+        {
+          "name": "point_to_surface",
+          "s": 1.42
+        },
+        {
+          "name": "deviation_points",
+          "s": 0.684
+        },
+        {
+          "name": "decimate_half",
+          "s": 14.143
+        }
+      ],
+      "peak_bytes": 1047937024
+    }
+  ]
+}

@@ -206,6 +206,20 @@ def _repair_brief(out: core.Mesh, rep: core.RepairReport) -> dict:
     }
 
 
+def _clear_caches(mesh: core.Mesh | None = None) -> None:
+    for cache in (
+        core._EDGE_CACHE,
+        core._ADJ_CACHE,
+        core._NORMAL_CACHE,
+        core._VFI_CACHE,
+    ):
+        cache.data.clear()
+    steps._INDEX_CACHE.clear()
+    steps._POINTS_CACHE.clear()
+    if mesh is not None:
+        mesh._cache.clear()
+
+
 def _parts(mesh: core.Mesh) -> list[dict]:
     v = np.asarray(mesh.vertices, dtype=np.float64)
     f = np.asarray(mesh.faces, dtype=np.int64)
@@ -213,6 +227,7 @@ def _parts(mesh: core.Mesh) -> list[dict]:
     rows: list[tuple[str, object]] = []
 
     def add(name: str, fn) -> None:
+        _clear_caches(mesh)
         try:
             _out, dt = _timed(fn)
             rows.append((name, dt))
