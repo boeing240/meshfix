@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+
+import numpy as np
 
 DEFAULT_URL = "http://localhost:8080/v1"
 DEFAULT_TIMEOUT = 360.0
@@ -1079,6 +1082,109 @@ def _fmt_mm(values: list[float]) -> str:
     return ", ".join(f"{v:.1f}" for v in sorted(values, reverse=True))
 
 
+def mesh_fingerprint(mesh) -> str:
+    v = np.ascontiguousarray(
+        np.round(np.asarray(mesh.vertices, dtype=np.float64), 4)
+    )
+    f = np.ascontiguousarray(np.asarray(mesh.faces, dtype=np.int64))
+    digest = hashlib.sha1()
+    digest.update(v.tobytes())
+    digest.update(f.tobytes())
+    return digest.hexdigest()
+
+
+def hole_entries(state: dict) -> list[dict]:
+    return [h for h in (state.get("hole_info") or []) if isinstance(h, dict)]
+
+
+def hole_center(hole: dict) -> tuple[float, float, float] | None:
+    center = hole.get("center")
+    if not isinstance(center, (list, tuple)) or len(center) != 3:
+        return None
+    try:
+        return (float(center[0]), float(center[1]), float(center[2]))
+    except (TypeError, ValueError):
+        return None
+
+
+def match_holes(
+    before: list[dict], after: list[dict]
+) -> tuple[list[dict], list[dict]]:
+    """Match holes by centre and diameter; return (missing, appeared)."""
+    used = [False] * len(after)
+    missing: list[dict] = []
+    for hole in before:
+        ca = hole_center(hole)
+        if ca is None:
+            continue
+        try:
+            da = float(hole.get("diameter", 0.0))
+        except (TypeError, ValueError):
+            continue
+        best = -1
+        best_dist = 0.0
+        for j, other in enumerate(after):
+            if used[j]:
+                continue
+            cb = hole_center(other)
+            if cb is None:
+                continue
+            try:
+                db = float(other.get("diameter", 0.0))
+            except (TypeError, ValueError):
+                continue
+            tol = max(0.5, 0.1 * max(da, db, 1.0))
+            if abs(db - da) > tol:
+                continue
+            dist = float(np.linalg.norm(np.subtract(ca, cb)))
+            if dist > tol:
+                continue
+            if best < 0 or dist < best_dist:
+                best, best_dist = j, dist
+        if best < 0:
+            missing.append(hole)
+        else:
+            used[best] = True
+    appeared = [
+        other
+        for j, other in enumerate(after)
+        if not used[j] and hole_center(other) is not None
+    ]
+    return missing, appeared
+
+
+def _contour_decisions(state: dict) -> bool:
+    info = hole_entries(state)
+    if not info:
+        return False
+    return all(
+        str(h.get("decision", "")) in ("fill", "preserve", "review")
+        for h in info
+    )
+
+
+def _opening_limit(openings: list[float]) -> float:
+    return max(0.1, round(min(openings) - 0.1, 1))
+
+
+def _contour_choice(state: dict) -> bool:
+    openings, defects = _hole_lists(state)
+    if not openings or not defects:
+        return False
+    if max(defects) <= _opening_limit(openings):
+        return False
+    return _contour_decisions(state)
+
+
+def _contour_blocked(state: dict) -> bool:
+    openings, defects = _hole_lists(state)
+    if not openings or not defects:
+        return False
+    if max(defects) <= _opening_limit(openings):
+        return False
+    return not _contour_decisions(state)
+
+
 def _median_edge(state: dict) -> float:
     try:
         return float(state.get("median_edge_mm") or 0.0)
@@ -1126,8 +1232,8 @@ def safe_defect_limit(state: dict) -> float | None:
     if not defects:
         return None
     limit = max(defects) * 1.15
-    if openings:
-        limit = min(limit, min(openings) - 0.1)
+    if openings and not _contour_choice(state):
+        limit = min(limit, _opening_limit(openings))
     return max(0.1, round(limit, 1))
 
 
@@ -1173,7 +1279,7 @@ def sanitize_action(
                 params["trim_mm"] = trim_cap
                 notes.append(f"limited Fill Holes trim to {trim_cap:g} mm")
             if openings:
-                safe = max(0.1, round(min(openings) - 0.1, 1))
+                safe = _opening_limit(openings)
                 max_mm = float(params.get("max_mm", 0.0) or 0.0)
                 if max_mm <= 0 or max_mm > safe:
                     params["max_mm"] = safe
@@ -1181,6 +1287,15 @@ def sanitize_action(
                         f"limited Fill Holes to holes ≤ {safe:g} mm to keep the "
                         f"real opening(s) {_fmt_mm(openings)} mm open"
                     )
+                    if (
+                        _contour_decisions(state)
+                        and defects
+                        and max(defects) > safe
+                    ):
+                        notes.append(
+                            "use Fill Defects to fill only the defect holes by "
+                            "contour"
+                        )
             if notes:
                 return (
                     AISuggestion(suggestion.action, suggestion.label, params),
@@ -1231,6 +1346,22 @@ def sanitize_action(
                 return None, (
                     "skipped Fill Selected Hole: the selection does not touch "
                     "a hole boundary"
+                )
+            uncertain = [
+                h
+                for h in sel_holes
+                if h.get("ambiguous") or h.get("decision") == "review"
+            ]
+            if uncertain:
+                desc = ", ".join(
+                    f"#{int(h.get('index', 0))} "
+                    f"{float(h.get('diameter', 0.0)):.1f} mm"
+                    for h in uncertain
+                )
+                return None, (
+                    "skipped Fill Selected Hole: boundary "
+                    f"{desc} is uncertain — ask the user whether it is a real "
+                    "opening or a defect"
                 )
             trim_cap = _trim_cap(state)
             trim = suggestion.params.get("trim_mm")
@@ -1386,7 +1517,20 @@ def sanitize_action(
                 "skipped Fill Defects: no defect holes to fill "
                 "(real openings stay open)"
             )
-        return _auto_repair_with(limit), None
+        if _contour_blocked(state):
+            return None, (
+                "skipped Fill Defects: defect hole(s) "
+                f"{_fmt_mm(defects)} mm are not smaller than the real opening(s) "
+                f"{_fmt_mm(openings)} mm and the contour choice is unknown"
+            )
+        suggestion = _auto_repair_with(limit)
+        if openings and limit > _opening_limit(openings):
+            return suggestion, (
+                "Auto Repair targets defect holes by contour "
+                f"(holes ≤ {limit:g} mm); real opening(s) "
+                f"{_fmt_mm(openings)} mm stay open"
+            )
+        return suggestion, None
     if action == "poisson":
         if openings:
             return None, (
@@ -1395,7 +1539,7 @@ def sanitize_action(
             )
         return suggestion, None
     if action == "auto_repair" and openings:
-        safe = max(0.1, round(min(openings) - 0.1, 1))
+        safe = _opening_limit(openings)
         limit = suggestion.params.get("hole_size")
         if limit is None:
             try:
@@ -1403,6 +1547,19 @@ def sanitize_action(
             except (TypeError, ValueError):
                 limit = 3.0
         if limit > safe:
+            if _contour_blocked(state):
+                return None, (
+                    f"skipped Auto Repair: the hole limit {limit:g} mm exceeds "
+                    f"the real opening(s) {_fmt_mm(openings)} mm and defect "
+                    f"hole(s) {_fmt_mm(defects)} mm are not smaller; the contour "
+                    "choice is unknown"
+                )
+            if _contour_choice(state):
+                by_contour = safe_defect_limit(state)
+                return _auto_repair_with(by_contour), (
+                    f"limited Auto Repair to defect holes ≤ {by_contour:g} mm by "
+                    f"contour; real opening(s) {_fmt_mm(openings)} mm stay open"
+                )
             return _auto_repair_with(safe), (
                 f"limited Auto Repair to holes ≤ {safe:g} mm to keep the real "
                 f"opening(s) {_fmt_mm(openings)} mm open"
@@ -1418,7 +1575,10 @@ def safe_plan(state: dict) -> list[AISuggestion]:
             h for h in (state.get("selected_holes") or []) if isinstance(h, dict)
         ]
         if sel_holes and not any(
-            h.get("kind") == "opening" or h.get("ambiguous") for h in sel_holes
+            h.get("kind") == "opening"
+            or h.get("ambiguous")
+            or h.get("decision") == "review"
+            for h in sel_holes
         ):
             return [AISuggestion("fill_hole", ACTIONS["fill_hole"], {})]
         return []
@@ -1429,7 +1589,7 @@ def safe_plan(state: dict) -> list[AISuggestion]:
     ) and not openings:
         return [AISuggestion("meshfix", ACTIONS["meshfix"], {})]
     limit = safe_defect_limit(state)
-    if limit is not None:
+    if limit is not None and not _contour_blocked(state):
         return [_auto_repair_with(limit)]
     if not state.get("watertight") and not openings:
         return [AISuggestion("auto_repair", "Auto Repair", {})]
@@ -1536,6 +1696,10 @@ def verify_action(
     delta = state_delta(before, after)
     if name in SELECT_ACTIONS or name in ("place", "delete_selected"):
         return True, None, delta
+    hash_a = before.get("geometry_hash")
+    hash_b = after.get("geometry_hash")
+    if hash_a and hash_b and hash_a == hash_b:
+        return False, "no progress: geometry unchanged", delta
     reasons: list[str] = []
 
     def pct(abs_volume: bool = False) -> float:
@@ -1571,6 +1735,41 @@ def verify_action(
             or b["non_manifold_vertices"] - a["non_manifold_vertices"] > nm_limit
         ):
             reasons.append("non-manifold topology increased")
+        before_info = hole_entries(before)
+        after_info = hole_entries(after)
+        before_open = [h for h in before_info if h.get("kind") == "opening"]
+        after_open = [h for h in after_info if h.get("kind") == "opening"]
+        if before_open and all(
+            hole_center(h) is not None for h in before_open
+        ):
+            lost, _ = match_holes(before_open, after_open)
+            if lost and b["openings"] >= a["openings"]:
+                reasons.append(
+                    "real opening(s) "
+                    f"{_fmt_mm([float(h.get('diameter', 0.0)) for h in lost])} mm "
+                    "moved or were replaced"
+                )
+        before_def = [
+            h
+            for h in before_info
+            if h.get("kind") == "defect" and not h.get("ambiguous")
+        ]
+        after_def = [
+            h
+            for h in after_info
+            if h.get("kind") == "defect" and not h.get("ambiguous")
+        ]
+        if any(hole_center(h) is not None for h in before_def) or any(
+            hole_center(h) is not None for h in after_def
+        ):
+            _, appeared = match_holes(before_def, after_def)
+            appeared = [h for h in appeared if hole_center(h) is not None]
+            if appeared:
+                reasons.append(
+                    "defect hole(s) "
+                    f"{_fmt_mm([float(h.get('diameter', 0.0)) for h in appeared])} mm "
+                    "appeared where there was none (a hole was replaced)"
+                )
     elif name == "poisson":
         if b["openings"] < a["openings"]:
             reasons.append("closed real opening(s)")

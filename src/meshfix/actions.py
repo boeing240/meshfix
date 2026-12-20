@@ -24,6 +24,7 @@ def diag_state(d: core.Diagnostics) -> dict:
                 "decision": str(getattr(h, "decision", "fill")),
                 "decision_reason": str(getattr(h, "decision_reason", "")),
                 "valid": bool(getattr(h, "valid", True)),
+                "center": [round(float(c), 2) for c in h.center],
             }
             for h in d.hole_info
         ],
@@ -95,7 +96,7 @@ def select_mask(
     params = params or {}
     f = mesh.faces
     if key in ("defects", "holes", "hole"):
-        loops = core.boundary_loops(f, len(mesh.vertices))
+        loops = core.real_loops(f, len(mesh.vertices))
         if not loops:
             return np.zeros(len(f), dtype=bool)
         if key == "hole":
@@ -194,7 +195,68 @@ def select_mask(
     return np.zeros(len(f), dtype=bool)
 
 
+def _same_mesh(a: core.Mesh, b: core.Mesh) -> bool:
+    return (
+        a.faces.shape == b.faces.shape
+        and np.array_equal(a.faces, b.faces)
+        and a.vertices.shape == b.vertices.shape
+        and np.array_equal(a.vertices, b.vertices)
+    )
+
+
 def run_action_core(action: ai.AISuggestion, mesh: core.Mesh, opts: dict):
+    fixed, d, summary, closed, left = _run_action_core(action, mesh, opts)
+    if fixed is None or action.action in ai.SELECT_ACTIONS:
+        return fixed, d, summary, closed, left
+    if _same_mesh(mesh, fixed):
+        base = opts.get("diag")
+        if base is not None:
+            d = base
+        return fixed, d, f"{summary} (no change)", closed, left
+    return fixed, d, summary, closed, left
+
+
+def _repair_summary(action: ai.AISuggestion, report) -> str:
+    closed = int(report.holes_closed)
+    left = int(report.holes_left)
+    skips = dict(getattr(report, "hole_skips", {}) or {})
+    protected = int(skips.get("protected_opening", 0))
+    failed = int(skips.get("fill_failed", 0))
+    if closed:
+        summary = f"{action.label}: closed {closed} hole(s), {left} left"
+        extras: list[str] = []
+        if protected:
+            extras.append(f"{protected} protected opening(s) kept")
+        if failed:
+            extras.append(f"error: {failed} defect hole(s) not filled")
+        if extras:
+            summary += " (" + ", ".join(extras) + ")"
+        return summary
+    base = f"{action.label}: closed {closed} hole(s), {left} left"
+    if failed:
+        return (
+            f"{base} — error: could not fill {failed} defect hole(s), "
+            f"{protected} protected opening(s) kept"
+        )
+    if protected:
+        return (
+            f"{base} — no defect holes to fill; "
+            f"{protected} protected opening(s) kept"
+        )
+    others = {
+        key: int(value)
+        for key, value in skips.items()
+        if key not in ("protected_opening", "fill_failed") and int(value)
+    }
+    if others:
+        desc = ", ".join(
+            f"{value} {key.replace('_', ' ')}" for key, value in sorted(others.items())
+        )
+        return f"{base} — no defect holes filled ({desc})"
+    return f"{base} — no defect holes found"
+
+
+def _run_action_core(action: ai.AISuggestion, mesh: core.Mesh, opts: dict):
     name = action.action
     settings = opts["settings"]
     diag = opts["diag"]
@@ -217,13 +279,21 @@ def run_action_core(action: ai.AISuggestion, mesh: core.Mesh, opts: dict):
             smooth=settings["smooth"],
             simplify=settings["simplify"],
         )
-        fixed, report = core.repair(mesh, params)
-        d = core.diagnose(fixed)
-        summary = (
-            f"{action.label}: closed {report.holes_closed} hole(s), "
-            f"{report.holes_left} left"
+        try:
+            fixed, report = core.repair(mesh, params)
+        except ValueError as exc:
+            return None, diag, f"{action.label}: error — {exc}", None, None
+        if diag is not None and _same_mesh(mesh, fixed):
+            d = diag
+        else:
+            d = core.diagnose(fixed)
+        return (
+            fixed,
+            d,
+            _repair_summary(action, report),
+            report.holes_closed,
+            report.holes_left,
         )
-        return fixed, d, summary, report.holes_closed, report.holes_left
     if name == "poisson":
         fixed = core.reconstruct_poisson(mesh, depth=8)
         d = core.diagnose(fixed)
@@ -308,18 +378,21 @@ def run_action_core(action: ai.AISuggestion, mesh: core.Mesh, opts: dict):
         summary = f"{action.label}: {len(fixed.faces):,} triangles".replace(",", " ")
         return fixed, d, summary, None, None
     if name == "fill_holes":
-        raw_max = action.params.get("max_mm", opts.get("fill_all_max", 0.0))
-        max_mm = float(raw_max or 0.0)
-        max_diameter = max_mm if max_mm > 0 else None
-        trim = float(
-            action.params.get("trim_mm", opts.get("fill_all_trim", 0.0))
-        )
-        smooth = bool(
-            action.params.get("smooth_edge", opts.get("fill_all_smooth", False))
-        )
-        fair = bool(
-            action.params.get("fair", opts.get("fill_all_fair", False))
-        )
+        try:
+            raw_max = action.params.get("max_mm", opts.get("fill_all_max", 0.0))
+            max_mm = float(raw_max or 0.0)
+            max_diameter = max_mm if max_mm > 0 else None
+            trim = float(
+                action.params.get("trim_mm", opts.get("fill_all_trim", 0.0))
+            )
+            smooth = bool(
+                action.params.get("smooth_edge", opts.get("fill_all_smooth", False))
+            )
+            fair = bool(
+                action.params.get("fair", opts.get("fill_all_fair", False))
+            )
+        except (TypeError, ValueError) as exc:
+            return None, diag, f"{action.label}: error — {exc}", None, None
         fixed, count = core.fill_holes(
             mesh,
             max_diameter=max_diameter,

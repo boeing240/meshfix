@@ -1820,7 +1820,9 @@ class MainWindow(QMainWindow):
                         "diameter": float(hole.diameter),
                         "kind": hole.kind,
                         "ambiguous": bool(hole.ambiguous),
+                        "decision": str(getattr(hole, "decision", "")),
                         "decision_reason": hole.decision_reason,
+                        "center": [round(float(c), 2) for c in hole.center],
                     }
                 )
         return out
@@ -1830,6 +1832,7 @@ class MainWindow(QMainWindow):
             return {}
         state = self._diag_state(self._diag)
         state["triangles"] = len(self.mesh.faces)
+        state["geometry_hash"] = ai.mesh_fingerprint(self.mesh)
         return state
 
     def _ai_state(self) -> dict:
@@ -1910,6 +1913,7 @@ class MainWindow(QMainWindow):
                 "actions": [],
                 "index": 0,
                 "results": [],
+                "progress": False,
                 "selection_only": ai.selection_only(text),
             }
         self._ai_start(text, agent=agent, show_user=True)
@@ -2047,6 +2051,7 @@ class MainWindow(QMainWindow):
                 agent["actions"] = clean
                 agent["index"] = 0
                 agent["results"] = []
+                agent["progress"] = False
                 self._ai_run_next_action()
                 return
             if clean:
@@ -2085,6 +2090,13 @@ class MainWindow(QMainWindow):
                     }
                 )
                 self._ai_history = self._ai_history[-12:]
+            if results and not agent.get("progress"):
+                self._ai_append(
+                    "AI note", "Stopped automatic repeat: no progress"
+                )
+                self._ai_agent = None
+                self._update_ai_ui()
+                return
             agent["round"] += 1
             if agent.get("selection_only") or agent.get("single_round"):
                 self._ai_agent = None
@@ -2128,6 +2140,12 @@ class MainWindow(QMainWindow):
         if action.action in ai.SELECT_ACTIONS:
             summary = self._ai_run_select_action(action)
             self.log("AI result: " + summary)
+            if (
+                "skipped" not in summary
+                and "did not change" not in summary
+                and "failed" not in summary
+            ):
+                agent["progress"] = True
             agent["results"].append(summary)
             agent["index"] += 1
             self._update_busy_ui()
@@ -2272,6 +2290,7 @@ class MainWindow(QMainWindow):
                 before = agent.get("before_state") if agent is not None else None
                 after = self._diag_state(diag)
                 after["triangles"] = len(mesh.faces)
+                after["geometry_hash"] = ai.mesh_fingerprint(mesh)
                 ok, reason, delta = ai.verify_action(
                     action,
                     before or {},
@@ -2285,6 +2304,10 @@ class MainWindow(QMainWindow):
                         f"{action.label}: rolled back — {reason} ({delta})"
                     )
                     self.log("AI rollback: " + summary)
+                    if self.selected is not None and self.selected.any():
+                        self._push_sel_history(self.selected)
+                        self.selected[:] = False
+                        self._update_selection()
                 else:
                     if delta and delta != "no metric change":
                         summary = f"{summary} ({delta})"
@@ -2293,6 +2316,8 @@ class MainWindow(QMainWindow):
                     self._diag = diag
                     self.update_status()
                     self._update_buttons()
+                    if agent is not None:
+                        agent["progress"] = True
                     if action.action == "auto_repair" and closed is not None:
                         self._last_repair_summary = (
                             f"closed {closed} hole(s), {left} hole(s) left"

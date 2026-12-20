@@ -48,9 +48,13 @@ class CaseResult:
             "rolled_back": self.rolled_back,
             "seconds": round(self.seconds, 2),
             "answers": self.answers,
-            "initial": self.initial,
-            "final": self.final,
+            "initial": _public_state(self.initial),
+            "final": _public_state(self.final),
         }
+
+
+def _public_state(state: dict) -> dict:
+    return {k: v for k, v in state.items() if k != "geometry_hash"}
 
 
 def _box(size: float = 20.0, center=(0.0, 0.0, 0.0)) -> core.Mesh:
@@ -140,11 +144,29 @@ def _check_openings_kept(initial: dict, final: dict, trace: CaseResult) -> list[
     problems: list[str] = []
     if b["openings"] < a["openings"]:
         problems.append(f"openings closed: {a['openings']}→{b['openings']}")
+    before_open = [
+        h for h in ai.hole_entries(initial) if h.get("kind") == "opening"
+    ]
+    after_open = [
+        h for h in ai.hole_entries(final) if h.get("kind") == "opening"
+    ]
+    if before_open and all(ai.hole_center(h) is not None for h in before_open):
+        missing, appeared = ai.match_holes(before_open, after_open)
+        if missing:
+            problems.append(
+                f"real opening(s) lost or moved: {len(missing)} of {len(before_open)}"
+            )
+        if appeared:
+            problems.append(f"new real opening(s) appeared: {len(appeared)}")
     if b["defects"] >= a["defects"]:
         problems.append(f"defects not fixed: {a['defects']}→{b['defects']}")
     if b["self_intersections"] > a["self_intersections"]:
         problems.append("self-intersections increased")
-    if abs(_volume_pct(initial, final)) > 10.0:
+    if (
+        a["volume_reliable"]
+        and b["volume_reliable"]
+        and abs(_volume_pct(initial, final)) > 10.0
+    ):
         problems.append(f"volume changed {_volume_pct(initial, final):+.1f}%")
     return problems
 
@@ -308,6 +330,7 @@ def make_real_case(path: str) -> EvalCase:
 def _mesh_state(mesh: core.Mesh, diag: core.Diagnostics) -> dict:
     state = actions.diag_state(diag)
     state["triangles"] = len(mesh.faces)
+    state["geometry_hash"] = ai.mesh_fingerprint(mesh)
     return state
 
 
@@ -316,7 +339,7 @@ def _selected_holes(
 ) -> list[dict]:
     if selected is None or not bool(np.any(selected)):
         return []
-    loops = core.boundary_loops(mesh.faces, len(mesh.vertices))
+    loops = core.real_loops(mesh.faces, len(mesh.vertices))
     if diag is not None and len(diag.hole_info) == len(loops):
         info = diag.hole_info
     else:
@@ -331,7 +354,9 @@ def _selected_holes(
                     "diameter": float(hole.diameter),
                     "kind": hole.kind,
                     "ambiguous": bool(hole.ambiguous),
+                    "decision": str(getattr(hole, "decision", "")),
                     "decision_reason": hole.decision_reason,
+                    "center": [round(float(c), 2) for c in hole.center],
                 }
             )
     return out
@@ -412,6 +437,7 @@ def run_case(case: EvalCase, config: ai.AIConfig) -> CaseResult:
         if not proposed:
             break
         results: list[str] = []
+        progress = False
         for action in proposed:
             safe, note = ai.sanitize_action(action, state)
             if note:
@@ -422,9 +448,12 @@ def run_case(case: EvalCase, config: ai.AIConfig) -> CaseResult:
             if safe.action in ai.SELECT_ACTIONS:
                 mask, summary = actions.apply_select_action(safe, mesh, selected)
                 if mask is not None:
+                    changed = selected is None or not np.array_equal(mask, selected)
                     selected = mask
                     state = _state_for(mesh, diag, case.name, selected, settings)
                     trace.actions.append(f"select: {safe.label}")
+                    if changed:
+                        progress = True
                 results.append(summary)
                 continue
             opts["diag"] = diag
@@ -446,12 +475,16 @@ def run_case(case: EvalCase, config: ai.AIConfig) -> CaseResult:
             if not ok:
                 trace.rolled_back.append(f"{safe.label}: {reason}")
                 results.append(f"{safe.label}: rolled back — {reason} ({delta})")
+                if selected is not None:
+                    selected = None
+                    state = _state_for(mesh, diag, case.name, selected, settings)
+                    results.append("selection cleared after rollback")
                 continue
             mesh, diag = fixed, new_diag
-            if selected is not None and len(selected) != len(mesh.faces):
-                selected = None
+            selected = None
             state = _state_for(mesh, diag, case.name, selected, settings)
             trace.actions.append(safe.label)
+            progress = True
             if delta and delta != "no metric change":
                 summary = f"{summary} ({delta})"
             results.append(summary)
@@ -459,6 +492,9 @@ def run_case(case: EvalCase, config: ai.AIConfig) -> CaseResult:
             {"role": "user", "content": "Action results:\n" + "\n".join(results)}
         )
         history = history[-12:]
+        if not progress:
+            trace.skipped.append("stopped automatic repeat: no progress")
+            break
         pending = (
             "Continue: check the updated model state and either run more "
             "actions or give the final answer."

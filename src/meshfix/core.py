@@ -966,6 +966,10 @@ def _real_loops(loops: list[list[int]], faces: np.ndarray, n_vertices: int) -> l
     return [lp for lp in kept if id(lp) not in bad]
 
 
+def real_loops(faces: np.ndarray, n_vertices: int) -> list[list[int]]:
+    return _real_loops(boundary_loops(faces, n_vertices), faces, n_vertices)
+
+
 def _signed_volume(vertices: np.ndarray, faces: np.ndarray) -> float:
     if len(faces) == 0:
         return 0.0
@@ -1087,7 +1091,7 @@ def diagnose(mesh: Mesh) -> Diagnostics:
     inconsistent_edges = int((dir_counts > 1).sum())
     comp, sizes = components(f, n)
     count = int(len(sizes))
-    loops = _real_loops(boundary_loops(f, n), f, n)
+    loops = real_loops(f, n)
     diameters = [loop_diameter(v, loop) for loop in loops]
     hole_info = classify_holes(v, f, loops)
     volume = _signed_volume(v, f)
