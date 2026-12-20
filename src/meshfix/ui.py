@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+from html import escape
 from pathlib import Path
 
 import numpy as np
@@ -2698,6 +2699,18 @@ class MainWindow(QMainWindow):
                 "border-radius:4px;font-weight:700'>NEEDS ATTENTION</div>"
             )
         size = d.size
+        volume_label = "Volume" if getattr(d, "volume_reliable", True) else "Volume (approx)"
+        reasons = list(getattr(d, "print_ready_reasons", []) or [])
+        reasons_html = ""
+        if reasons and not d.print_ready:
+            items = "".join(
+                f"<li>{escape(r)}</li>" for r in reasons[:6]
+            )
+            reasons_html = (
+                "<div style='margin-top:4px;color:#8d4b00'>"
+                "<b>Not watertight because:</b>"
+                f"<ul style='margin:2px 0 0 16px;padding:0'>{items}</ul></div>"
+            )
         html = f"""{banner}
 <table cellspacing='4'>
 <tr><td>{mark(d.watertight)} Watertight</td><td>{'yes' if d.watertight else 'no'}</td></tr>
@@ -2709,9 +2722,9 @@ class MainWindow(QMainWindow):
 <tr><td>{mark(d.spikes == 0)} Spikes</td><td>{d.spikes}</td></tr>
 <tr><td>Rough faces (noise)</td><td>{d.rough_faces:,}</td></tr>
 <tr><td>Triangles</td><td>{d.faces:,}</td></tr>
-<tr><td>Volume</td><td>{d.volume:,.1f} mm³</td></tr>
+<tr><td>{volume_label}</td><td>{d.volume:,.1f} mm³</td></tr>
 <tr><td>Size</td><td>{size[0]:.1f} × {size[1]:.1f} × {size[2]:.1f} mm</td></tr>
-</table>"""
+</table>{reasons_html}"""
         self.status_label.setText(html.replace(",", " "))
         self._position_report_overlay()
 

@@ -45,6 +45,10 @@ class Diagnostics:
     spikes: int = 0
     rough_faces: int = 0
     median_edge: float = 0.0
+    check_status: dict[str, str] = field(default_factory=dict)
+    check_errors: dict[str, str] = field(default_factory=dict)
+    volume_reliable: bool = True
+    print_ready_reasons: list[str] = field(default_factory=list)
 
     @property
     def size(self) -> np.ndarray:
@@ -52,7 +56,12 @@ class Diagnostics:
 
     @property
     def print_ready(self) -> bool:
-        return self.watertight and self.components >= 1 and self.volume > 0
+        return (
+            self.watertight
+            and self.components >= 1
+            and self.volume > 0
+            and not self.print_ready_reasons
+        )
 
 
 @dataclass
@@ -433,21 +442,56 @@ def rough_face_mask(mesh: Mesh, angle_deg: float = 15.0) -> np.ndarray:
     return mask & ~flat
 
 
-def _pymeshlab_health(mesh: Mesh) -> tuple[int, int]:
-    """Return (self-intersecting faces, non-manifold vertices)."""
-    try:
-        ms = _to_ms(mesh)
-        ms.compute_selection_by_non_manifold_per_vertex()
-        nm_vertices = int(
-            np.asarray(ms.current_mesh().vertex_selection_array(), dtype=bool).sum()
-        )
-        ms.compute_selection_by_self_intersections_per_face()
-        self_int = int(
-            np.asarray(ms.current_mesh().face_selection_array(), dtype=bool).sum()
-        )
-        return self_int, nm_vertices
-    except Exception:
-        return 0, 0
+class HealthCheckError(RuntimeError):
+    pass
+
+
+@dataclass
+class HealthResult:
+    self_intersections: int = 0
+    non_manifold_vertices: int = 0
+    status: dict[str, str] = field(default_factory=dict)
+    errors: dict[str, str] = field(default_factory=dict)
+
+
+def _measure_non_manifold_vertices(mesh: Mesh) -> int:
+    ms = _to_ms(mesh)
+    ms.compute_selection_by_non_manifold_per_vertex()
+    return int(
+        np.asarray(ms.current_mesh().vertex_selection_array(), dtype=bool).sum()
+    )
+
+
+def _measure_self_intersections(mesh: Mesh) -> int:
+    ms = _to_ms(mesh)
+    ms.compute_selection_by_self_intersections_per_face()
+    return int(
+        np.asarray(ms.current_mesh().face_selection_array(), dtype=bool).sum()
+    )
+
+
+def _pymeshlab_health(mesh: Mesh) -> HealthResult:
+    result = HealthResult()
+    checks = (
+        ("non_manifold_vertices", "non_manifold_vertices", _measure_non_manifold_vertices),
+        ("self_intersections", "self_intersections", _measure_self_intersections),
+    )
+    for name, attr, measure in checks:
+        try:
+            setattr(result, attr, int(measure(mesh)))
+            result.status[name] = "ok"
+        except (
+            ImportError,
+            ModuleNotFoundError,
+            AttributeError,
+            NotImplementedError,
+        ) as exc:
+            result.status[name] = "unavailable"
+            result.errors[name] = f"{type(exc).__name__}: {exc}"
+        except Exception as exc:
+            result.status[name] = "failed"
+            result.errors[name] = f"{type(exc).__name__}: {exc}"
+    return result
 
 
 def self_intersection_mask(mesh: Mesh) -> np.ndarray:
@@ -456,8 +500,8 @@ def self_intersection_mask(mesh: Mesh) -> np.ndarray:
         ms = _to_ms(mesh)
         ms.compute_selection_by_self_intersections_per_face()
         return np.asarray(ms.current_mesh().face_selection_array(), dtype=bool)
-    except Exception:
-        return np.zeros(len(faces), dtype=bool)
+    except Exception as exc:
+        raise HealthCheckError(f"self-intersection check failed: {exc}") from exc
 
 
 def non_manifold_vertex_mask(mesh: Mesh) -> np.ndarray:
@@ -466,8 +510,8 @@ def non_manifold_vertex_mask(mesh: Mesh) -> np.ndarray:
         ms = _to_ms(mesh)
         ms.compute_selection_by_non_manifold_per_vertex()
         return np.asarray(ms.current_mesh().vertex_selection_array(), dtype=bool)
-    except Exception:
-        return np.zeros(len(vertices), dtype=bool)
+    except Exception as exc:
+        raise HealthCheckError(f"non-manifold vertex check failed: {exc}") from exc
 
 
 def non_manifold_face_mask(mesh: Mesh) -> np.ndarray:
@@ -724,30 +768,193 @@ def _real_loops(loops: list[list[int]], faces: np.ndarray, n_vertices: int) -> l
     return [lp for lp in kept if id(lp) not in bad]
 
 
+def _signed_volume(vertices: np.ndarray, faces: np.ndarray) -> float:
+    if len(faces) == 0:
+        return 0.0
+    return float(
+        np.einsum(
+            "ij,ij->i",
+            vertices[faces[:, 0]],
+            np.cross(vertices[faces[:, 1]], vertices[faces[:, 2]]),
+        ).sum()
+        / 6.0
+    )
+
+
+def _degenerate_face_count(vertices: np.ndarray, faces: np.ndarray) -> int:
+    if len(faces) == 0:
+        return 0
+    tri = vertices[faces]
+    cross = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    area2 = np.linalg.norm(cross, axis=1)
+    repeated = (
+        (faces[:, 0] == faces[:, 1])
+        | (faces[:, 1] == faces[:, 2])
+        | (faces[:, 0] == faces[:, 2])
+    )
+    finite = np.isfinite(vertices)
+    scale = float(np.max(np.abs(vertices[finite]))) if finite.any() else 0.0
+    tol = max(scale, 1.0) ** 2 * 1e-14
+    return int((repeated | (area2 <= tol)).sum())
+
+
+def _duplicate_face_count(faces: np.ndarray) -> int:
+    if len(faces) == 0:
+        return 0
+    keys = np.sort(faces, axis=1)
+    return int(len(keys) - len(np.unique(keys, axis=0)))
+
+
+def _component_closed(faces: np.ndarray, n_vertices: int) -> bool:
+    if len(faces) == 0:
+        return False
+    a = faces.reshape(-1)
+    b = faces[:, [1, 2, 0]].reshape(-1)
+    lo = np.minimum(a, b)
+    hi = np.maximum(a, b)
+    _, und = np.unique(lo * n_vertices + hi, return_counts=True)
+    if not np.all(und == 2):
+        return False
+    _, directed = np.unique(a * n_vertices + b, return_counts=True)
+    return bool(np.all(directed == 1))
+
+
+def _point_in_shell(
+    point: np.ndarray, vertices: np.ndarray, faces: np.ndarray
+) -> bool | None:
+    try:
+        shell = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+        if not shell.is_watertight:
+            return None
+        inside = shell.contains(np.asarray(point, dtype=np.float64).reshape(1, 3))
+        return bool(inside[0])
+    except Exception:
+        return None
+
+
+def _shell_layout(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    comp: np.ndarray,
+    count: int,
+) -> tuple[list[int], list[bool], bool]:
+    depths = [0] * count
+    face_sets = [faces[comp == cid] for cid in range(count)]
+    closed = [_component_closed(fc, len(vertices)) for fc in face_sets]
+    known = True
+    for i in range(count):
+        if not closed[i]:
+            known = False
+            continue
+        probe = vertices[face_sets[i][0, 0]]
+        for j in range(count):
+            if i == j or not closed[j]:
+                continue
+            inside = _point_in_shell(probe, vertices, face_sets[j])
+            if inside is None:
+                known = False
+            elif inside:
+                depths[i] += 1
+    return depths, closed, known
+
+
 def diagnose(mesh: Mesh) -> Diagnostics:
     v = np.asarray(mesh.vertices, dtype=np.float64)
     f = np.asarray(mesh.faces, dtype=np.int64)
     n = len(v)
     if len(f) == 0 or n == 0:
-        return Diagnostics(0, 0, 0, 0, 0, False, 0, [], [], 0.0, np.zeros(3), np.zeros(3))
+        return Diagnostics(
+            0,
+            0,
+            0,
+            0,
+            0,
+            False,
+            0,
+            [],
+            [],
+            0.0,
+            np.zeros(3),
+            np.zeros(3),
+            check_status={"self_intersections": "ok", "non_manifold_vertices": "ok"},
+            volume_reliable=False,
+            print_ready_reasons=["empty mesh"],
+        )
+    reasons: list[str] = []
+    if not np.isfinite(v).all():
+        reasons.append("non-finite coordinates")
     u, vv, und_inv, und_counts, dir_inv, dir_counts = _unique_edges(f, n)
     boundary_edges = int((und_counts == 1).sum())
     non_manifold_edges = int((und_counts > 2).sum())
     inconsistent_edges = int((dir_counts > 1).sum())
     comp, sizes = components(f, n)
+    count = int(len(sizes))
     loops = _real_loops(boundary_loops(f, n), f, n)
     diameters = [loop_diameter(v, loop) for loop in loops]
     hole_info = classify_holes(v, f, loops)
-    volume = float(
-        np.einsum("ij,ij->i", v[f[:, 0]], np.cross(v[f[:, 1]], v[f[:, 2]])).sum() / 6.0
-    )
-    self_int, nm_vertices = _pymeshlab_health(mesh)
+    volume = _signed_volume(v, f)
+    health = _pymeshlab_health(mesh)
+    self_int = health.self_intersections
+    nm_vertices = health.non_manifold_vertices
     spikes = int(spike_vertex_mask(mesh).sum())
     rough = int(rough_face_mask(mesh).sum())
     und_keys = np.minimum(u, vv) * n + np.maximum(u, vv)
     uniq_keys = np.unique(und_keys)
     edge_len = np.linalg.norm(v[uniq_keys // n] - v[uniq_keys % n], axis=1)
     median_edge = float(np.median(edge_len)) if len(edge_len) else 0.0
+    degenerate = _degenerate_face_count(v, f)
+    duplicates = _duplicate_face_count(f)
+    depths, closed, nesting_known = _shell_layout(v, f, comp, count)
+    inward_shells = 0
+    outward_cavities = 0
+    for cid in range(count):
+        if not closed[cid]:
+            continue
+        shell_volume = _signed_volume(v, f[comp == cid])
+        if depths[cid] % 2 == 0:
+            if shell_volume <= 0.0:
+                inward_shells += 1
+        elif shell_volume >= 0.0:
+            outward_cavities += 1
+    all_closed = count > 0 and all(closed)
+    volume_reliable = bool(
+        all_closed
+        and nesting_known
+        and inward_shells == 0
+        and outward_cavities == 0
+        and health.status.get("self_intersections") == "ok"
+        and self_int == 0
+    )
+    if degenerate:
+        reasons.append(f"degenerate faces: {degenerate}")
+    if duplicates:
+        reasons.append(f"duplicate faces: {duplicates}")
+    if boundary_edges:
+        reasons.append(f"open boundary edges: {boundary_edges}")
+    if non_manifold_edges:
+        reasons.append(f"non-manifold edges: {non_manifold_edges}")
+    if inconsistent_edges:
+        reasons.append(f"inconsistent edge orientation: {inconsistent_edges}")
+    if nm_vertices:
+        reasons.append(f"non-manifold vertices: {nm_vertices}")
+    if self_int:
+        reasons.append(f"self-intersections: {self_int}")
+    for name, status in health.status.items():
+        if status != "ok":
+            detail = health.errors.get(name, "")
+            reasons.append(f"{name} check {status}: {detail}".strip())
+    if all_closed:
+        if not nesting_known:
+            reasons.append("shell nesting is undetermined")
+        if inward_shells:
+            reasons.append(f"shells oriented inward: {inward_shells}")
+        if outward_cavities:
+            reasons.append(f"cavities oriented outward: {outward_cavities}")
+    if volume <= 0.0:
+        if all_closed and nesting_known and not inward_shells and not outward_cavities:
+            reasons.append(f"material volume is not positive: {volume:.6g}")
+        else:
+            reasons.append(f"volume is not positive: {volume:.6g}")
     return Diagnostics(
         vertices=n,
         faces=len(f),
@@ -755,7 +962,7 @@ def diagnose(mesh: Mesh) -> Diagnostics:
         non_manifold_edges=non_manifold_edges,
         inconsistent_edges=inconsistent_edges,
         watertight=(boundary_edges == 0 and non_manifold_edges == 0 and inconsistent_edges == 0),
-        components=int(len(sizes)),
+        components=count,
         component_sizes=[int(s) for s in sizes],
         holes=[len(loop) for loop in loops],
         volume=volume,
@@ -768,6 +975,10 @@ def diagnose(mesh: Mesh) -> Diagnostics:
         spikes=spikes,
         rough_faces=rough,
         median_edge=median_edge,
+        check_status=dict(health.status),
+        check_errors=dict(health.errors),
+        volume_reliable=volume_reliable,
+        print_ready_reasons=reasons,
     )
 
 
@@ -933,15 +1144,18 @@ def orient_outward(mesh: Mesh) -> Mesh:
     v = np.asarray(mesh.vertices, dtype=np.float64)
     f = np.asarray(mesh.faces, dtype=np.int64).copy()
     comp, sizes = components(f, len(v))
-    for cid in range(len(sizes)):
+    count = int(len(sizes))
+    depths, closed, known = _shell_layout(v, f, comp, count)
+    for cid in range(count):
         mask = comp == cid
         faces_c = f[mask]
-        volume = np.einsum(
-            "ij,ij->i",
-            v[faces_c[:, 0]],
-            np.cross(v[faces_c[:, 1]], v[faces_c[:, 2]]),
-        ).sum()
-        if volume < 0:
+        volume = _signed_volume(v, faces_c)
+        if closed[cid] and known:
+            want_positive = depths[cid] % 2 == 0
+            flip = volume > 0.0 if not want_positive else volume < 0.0
+        else:
+            flip = volume < 0.0
+        if flip:
             f[mask] = faces_c[:, ::-1]
     return Mesh(v.copy(), f.astype(np.int32), mesh.source)
 

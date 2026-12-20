@@ -32,10 +32,13 @@ def diag_state(d: core.Diagnostics) -> dict:
         "rough_faces": d.rough_faces,
         "median_edge_mm": round(float(getattr(d, "median_edge", 0.0)), 4),
         "volume": float(d.volume),
+        "volume_reliable": bool(getattr(d, "volume_reliable", True)),
         "size": [float(x) for x in d.size],
         "bbox_min": [float(x) for x in d.bbox_min],
         "bbox_max": [float(x) for x in d.bbox_max],
         "print_ready": d.print_ready,
+        "print_ready_reasons": list(getattr(d, "print_ready_reasons", [])),
+        "check_status": dict(getattr(d, "check_status", {}) or {}),
     }
 
 

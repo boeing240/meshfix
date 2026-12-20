@@ -692,7 +692,12 @@ def build_state_text(state: dict) -> str:
                     )
                 )
             if state.get("volume") is not None:
-                lines.append(f"Volume: {float(state['volume']):.1f} mm³")
+                approx = (
+                    ""
+                    if state.get("volume_reliable", True)
+                    else " (approx, open surface)"
+                )
+                lines.append(f"Volume: {float(state['volume']):.1f} mm³{approx}")
             size = state.get("size")
             if size is not None:
                 lines.append(
@@ -701,7 +706,13 @@ def build_state_text(state: dict) -> str:
             median_edge = state.get("median_edge_mm")
             if median_edge:
                 lines.append(f"Median edge: {float(median_edge):.2f} mm")
-            lines.append(f"Valid watertight mesh: {'yes' if state.get('print_ready') else 'no'}")
+            ready = bool(state.get("print_ready"))
+            ready_line = f"Valid watertight mesh: {'yes' if ready else 'no'}"
+            reasons = state.get("print_ready_reasons") or []
+            if not ready and reasons:
+                shown = "; ".join(str(r) for r in reasons[:3])
+                ready_line += f" ({shown})"
+            lines.append(ready_line)
     settings = state.get("settings") or {}
     if settings:
         parts = [
@@ -1423,6 +1434,9 @@ def state_summary(state: dict) -> dict:
         "spikes": int(state.get("spikes", 0) or 0),
         "rough_faces": int(state.get("rough_faces", 0) or 0),
         "volume": float(state.get("volume", 0.0) or 0.0),
+        "volume_reliable": bool(
+            state.get("volume_reliable", state.get("watertight", False))
+        ),
         "triangles": int(state.get("triangles", 0) or 0),
     }
 
@@ -1509,6 +1523,7 @@ def verify_action(
         value = abs(b["volume"]) if abs_volume else b["volume"]
         return (value - base) / abs(base) * 100.0
 
+    vol_ok = bool(a["volume_reliable"] and b["volume_reliable"])
     if a["print_ready"] and not b["print_ready"]:
         reasons.append("the mesh stopped being watertight")
     if name in _FILL_VERIFY:
@@ -1516,7 +1531,7 @@ def verify_action(
             reasons.append(f"closed {a['openings'] - b['openings']} real opening(s)")
         if b["holes"] > a["holes"]:
             reasons.append("hole count increased")
-        if abs(pct()) > 15.0:
+        if vol_ok and abs(pct()) > 15.0:
             reasons.append(f"volume changed by {pct():+.1f}%")
         self_limit = max(
             20,
@@ -1539,7 +1554,7 @@ def verify_action(
             reasons.append("closed real opening(s)")
         if not b["watertight"]:
             reasons.append("result is not watertight")
-        if abs(pct()) > 50.0:
+        if vol_ok and abs(pct()) > 50.0:
             reasons.append(f"volume changed by {pct():+.1f}%")
     elif name == "meshfix":
         if b["openings"] < a["openings"]:
@@ -1563,7 +1578,7 @@ def verify_action(
     elif name in _SMOOTH_VERIFY:
         if b["holes"] > a["holes"]:
             reasons.append("hole count increased")
-        if abs(pct()) > 5.0:
+        if vol_ok and abs(pct()) > 5.0:
             reasons.append(f"volume changed by {pct():+.1f}%")
         if b["spikes"] > a["spikes"]:
             reasons.append("spikes increased")
@@ -1578,22 +1593,22 @@ def verify_action(
         if b["holes"] > a["holes"]:
             reasons.append("hole count increased")
         change = pct()
-        if abs(change) > 10.0:
+        if vol_ok and abs(change) > 10.0:
             reasons.append(f"volume changed by {change:+.1f}%")
     elif name == "fix_normals":
         if b["holes"] > a["holes"]:
             reasons.append("hole count increased")
     elif name == "plane_cut":
-        if abs(b["volume"]) > abs(a["volume"]) * 1.01 + 1e-6:
+        if vol_ok and abs(b["volume"]) > abs(a["volume"]) * 1.01 + 1e-6:
             reasons.append("volume grew after the cut")
     elif name in ("make_wall", "make_wall_all"):
         if not allow_openings and b["openings"] < a["openings"]:
             reasons.append(
                 f"closed {a['openings'] - b['openings']} real opening(s)"
             )
-        if a["watertight"] and b["volume"] < a["volume"] * 0.99:
+        if a["watertight"] and b["volume_reliable"] and b["volume"] < a["volume"] * 0.99:
             reasons.append("volume did not grow with the wall")
-        if b["volume"] <= 0.0:
+        if b["volume_reliable"] and b["volume"] <= 0.0:
             reasons.append("the wall has no positive volume")
         if b["triangles"] <= a["triangles"]:
             reasons.append("the wall did not add faces")
