@@ -753,6 +753,41 @@ class NewToolsTests(unittest.TestCase):
         self.assertGreater(d.rough_faces, 100)
         self.assertGreater(d.spikes, 0)
 
+    def test_self_intersections_ignore_coplanar_neighbours(self):
+        cube = box(10.0)
+        a = np.array([4.9, 1.0, 0.0])
+        b = np.array([4.82, 1.3, 0.0])
+        chord = b - a
+        up = np.array([0.0, 0.0, 1.0])
+
+        def pt(u: float, z: float) -> np.ndarray:
+            return a + u * chord + z * up
+
+        def with_triangles(*tris: np.ndarray) -> core.Mesh:
+            base = len(cube.vertices)
+            faces = [list(map(list, cube.faces))]
+            for _ in tris:
+                faces[0].append([base, base + 1, base + 2])
+                base += 3
+            return core.Mesh(np.vstack([cube.vertices, *tris]), np.array(faces[0], dtype=np.int32))
+
+        wall = np.array([pt(0.0, 0.0), pt(1.0, 0.0), pt(1.0, 1.0)])
+        disjoint = with_triangles(wall, np.array([pt(0.0, 0.5), pt(1.0, 3.0), pt(0.0, 2.0)]))
+        self.assertEqual(core.diagnose(disjoint).self_intersections, 0)
+        overlap = with_triangles(wall, np.array([pt(0.1, 0.1), pt(0.9, 0.1), pt(0.9, 0.5)]))
+        self.assertEqual(core.diagnose(overlap).self_intersections, 2)
+        tilted = with_triangles(
+            wall,
+            np.array(
+                [
+                    pt(0.5, 0.0) + np.array([0.05, 0.2, 0.0]),
+                    pt(0.5, 0.6),
+                    pt(0.5, 0.0) + np.array([-0.05, -0.2, 0.0]),
+                ]
+            ),
+        )
+        self.assertEqual(core.diagnose(tilted).self_intersections, 2)
+
     def test_selection_masks(self):
         two = overlapping_boxes()
         self.assertGreater(int(core.self_intersection_mask(two).sum()), 0)

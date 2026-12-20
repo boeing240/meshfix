@@ -876,9 +876,135 @@ def _measure_non_manifold_vertices(mesh: Mesh) -> int:
 def _measure_self_intersections(mesh: Mesh) -> int:
     ms = _to_ms(mesh)
     ms.compute_selection_by_self_intersections_per_face()
-    return int(
-        np.asarray(ms.current_mesh().face_selection_array(), dtype=bool).sum()
-    )
+    mask = np.asarray(ms.current_mesh().face_selection_array(), dtype=bool)
+    return int(_refine_self_intersection_mask(mesh, mask).sum())
+
+
+def _coplanar_overlap(a: np.ndarray, b: np.ndarray, normal: np.ndarray, eps: float) -> bool:
+    drop = int(np.argmax(np.abs(normal)))
+    keep = [i for i in range(3) if i != drop]
+    p = a[:, keep]
+    q = b[:, keep]
+    eps2 = eps * max(float(np.linalg.norm(p.max(axis=0) - p.min(axis=0))), eps)
+
+    def cross2(o: np.ndarray, u: np.ndarray, w: np.ndarray) -> float:
+        return float((u[0] - o[0]) * (w[1] - o[1]) - (u[1] - o[1]) * (w[0] - o[0]))
+
+    for i in range(3):
+        p1, p2 = p[i], p[(i + 1) % 3]
+        for j in range(3):
+            q1, q2 = q[j], q[(j + 1) % 3]
+            o1 = cross2(p1, p2, q1)
+            o2 = cross2(p1, p2, q2)
+            o3 = cross2(q1, q2, p1)
+            o4 = cross2(q1, q2, p2)
+            if o1 * o2 < 0 and o3 * o4 < 0 and abs(o1) > eps2 and abs(o2) > eps2:
+                return True
+    for tri, other in ((p, q), (q, p)):
+        area = cross2(other[0], other[1], other[2])
+        if abs(area) <= eps2:
+            continue
+        sign = 1.0 if area > 0 else -1.0
+        for point in tri:
+            c1 = cross2(other[0], other[1], point) * sign
+            c2 = cross2(other[1], other[2], point) * sign
+            c3 = cross2(other[2], other[0], point) * sign
+            if c1 > eps2 and c2 > eps2 and c3 > eps2:
+                return True
+    return False
+
+
+def _plane_section(points: np.ndarray, dist: np.ndarray, eps: float) -> list[np.ndarray]:
+    hits: list[np.ndarray] = []
+    for i in range(3):
+        j = (i + 1) % 3
+        di, dj = float(dist[i]), float(dist[j])
+        if abs(di) <= eps:
+            hits.append(points[i])
+        if (di > eps and dj < -eps) or (di < -eps and dj > eps):
+            t = di / (di - dj)
+            hits.append(points[i] + (points[j] - points[i]) * t)
+    return hits
+
+
+def _tri_tri_intersect(
+    a: np.ndarray, b: np.ndarray, eps: float, shared: int = 0
+) -> bool:
+    n1 = np.cross(a[1] - a[0], a[2] - a[0])
+    n2 = np.cross(b[1] - b[0], b[2] - b[0])
+    len1 = float(np.linalg.norm(n1))
+    len2 = float(np.linalg.norm(n2))
+    if len1 <= eps * eps or len2 <= eps * eps:
+        return False
+    n1 = n1 / len1
+    n2 = n2 / len2
+    sb = (b - a[0]) @ n1
+    sa = (a - b[0]) @ n2
+    if (sb > eps).all() or (sb < -eps).all():
+        return False
+    if (sa > eps).all() or (sa < -eps).all():
+        return False
+    if (np.abs(sb) <= eps).all() and (np.abs(sa) <= eps).all():
+        return _coplanar_overlap(a, b, n1, eps)
+    if shared >= 2:
+        return False
+    direction = np.cross(n1, n2)
+    norm = float(np.linalg.norm(direction))
+    if norm <= 1e-12:
+        return _coplanar_overlap(a, b, n1, eps)
+    direction = direction / norm
+    ca = _plane_section(a, sa, eps)
+    cb = _plane_section(b, sb, eps)
+    if len(ca) < 2 or len(cb) < 2:
+        return False
+    pa = [float(p @ direction) for p in ca]
+    pb = [float(p @ direction) for p in cb]
+    lo = max(min(pa), min(pb))
+    hi = min(max(pa), max(pb))
+    return hi - lo > eps
+
+
+def _refine_self_intersection_mask(mesh: Mesh, mask: np.ndarray) -> np.ndarray:
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    raw = np.asarray(mask, dtype=bool)
+    out = np.zeros(len(faces), dtype=bool)
+    selected = np.flatnonzero(raw)
+    if len(selected) < 2:
+        return out
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    tri = v[faces[selected]]
+    lo = tri.min(axis=1)
+    hi = tri.max(axis=1)
+    scale = float(np.max(np.abs(v))) if len(v) else 1.0
+    eps = 1e-9 * max(scale, 1.0)
+    k = len(selected)
+    hit = np.zeros(k, dtype=bool)
+    block = 256
+    cols = np.arange(k)[None, :]
+    for start in range(0, k, block):
+        stop = min(start + block, k)
+        overlap = np.all(
+            (lo[start:stop, None, :] <= hi[None, :, :] + eps)
+            & (hi[start:stop, None, :] >= lo[None, :, :] - eps),
+            axis=2,
+        )
+        rows = np.arange(start, stop)[:, None]
+        ii, jj = np.nonzero(overlap & (cols > rows))
+        for i, j in zip(ii, jj):
+            i = start + int(i)
+            j = int(j)
+            if hit[i] and hit[j]:
+                continue
+            shared = int(np.intersect1d(faces[selected[i]], faces[selected[j]]).size)
+            if shared >= 3:
+                hit[i] = True
+                hit[j] = True
+                continue
+            if _tri_tri_intersect(tri[i], tri[j], eps, shared):
+                hit[i] = True
+                hit[j] = True
+    out[selected[hit]] = True
+    return out
 
 
 def _pymeshlab_health(mesh: Mesh) -> HealthResult:
@@ -906,13 +1032,13 @@ def _pymeshlab_health(mesh: Mesh) -> HealthResult:
 
 
 def self_intersection_mask(mesh: Mesh) -> np.ndarray:
-    faces = np.asarray(mesh.faces, dtype=np.int64)
     try:
         ms = _to_ms(mesh)
         ms.compute_selection_by_self_intersections_per_face()
-        return np.asarray(ms.current_mesh().face_selection_array(), dtype=bool)
+        mask = np.asarray(ms.current_mesh().face_selection_array(), dtype=bool)
     except Exception as exc:
         raise HealthCheckError(f"self-intersection check failed: {exc}") from exc
+    return _refine_self_intersection_mask(mesh, mask)
 
 
 def non_manifold_vertex_mask(mesh: Mesh) -> np.ndarray:

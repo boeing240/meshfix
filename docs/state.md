@@ -588,6 +588,19 @@
   Живой повторный прогон GLM на текущем коде не завершён: сервер не успел
   загрузиться до остановки; прежний полный eval — 9/9 синтетики PASS,
   реальный скан FAIL (см. «Следующий шаг»).
+- **CI (2026-12-20):** run 50650203438 на `44987dc` падал только на
+  `test_mf09.test_t13_repair_uses_tolerance_and_records_simplify`: Simplify
+  откатывался (`self_intersections: 4`), т.к. фильтр pymeshlab
+  `compute_selection_by_self_intersections_per_face` на CI-результате decimate
+  помечал компланарные несмежные грани как самопересекающиеся (4 грани —
+  пары (6,460) и (2398,3428), геометрически не пересекаются; локально decimate
+  давал другие суммы вершин и SI 0). В `core.py` добавлено уточнение маски:
+  `_refine_self_intersection_mask` (AABB-фильтр + `_tri_tri_intersect`:
+  разделяющая плоскость, копланарный случай — `_coplanar_overlap`, общие
+  рёбра/вершины не пересечение, дубли граней — да), его используют
+  `_measure_self_intersections` и `self_intersection_mask`; регрессионный тест
+  `test_self_intersections_ignore_coplanar_neighbours` в `tests/test_core.py`.
+  Полный набор 239 OK (Python 3.14 и 3.12).
 
 ## План по ИИ (2026-12-19)
 
