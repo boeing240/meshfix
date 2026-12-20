@@ -13,182 +13,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from meshfix import core  # noqa: E402
 
 
-def defective_sphere(subdivisions: int = 4) -> core.Mesh:
-    mesh = trimesh.creation.icosphere(subdivisions=subdivisions)
-    rng = np.random.default_rng(7)
-    mesh.vertices += rng.normal(0, 0.006, mesh.vertices.shape)
-    mesh.update_faces(~(mesh.triangles_center[:, 0] > 0.9))
-    mesh.remove_unreferenced_vertices()
-    debris = trimesh.creation.icosphere(subdivisions=0)
-    debris.apply_translation([2.5, 0.0, 0.0])
-    combined = trimesh.util.concatenate([mesh, debris])
-    vertices = np.vstack([combined.vertices, combined.vertices[:5]])
-    faces = np.vstack([combined.faces, combined.faces[:3] + 0])
-    return core.weld_exact(vertices, faces)
-
-
-def folded_fan_with_twisted_rim(n: int = 40) -> core.Mesh:
-    t = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False)
-    rim = np.column_stack(
-        [np.sin(t), 0.5 * np.sin(2.0 * t), 0.15 * np.sin(t - math.pi / 4.0)]
-    )
-    vertices = np.vstack([rim, [[0.0, 0.0, 0.5]]])
-    faces = np.asarray([(i, (i + 1) % n, n) for i in range(n)], dtype=np.int64)
-    return core.Mesh(vertices, faces)
-
-
-def thick_ring_with_ragged_hole(rows: int = 3, n: int = 64) -> tuple[core.Mesh, float]:
-    R, r, h = 10.0, 5.0, 3.0
-    rng = np.random.default_rng(1)
-    verts = []
-    faces = []
-
-    def vid(x, y, z):
-        verts.append((x, y, z))
-        return len(verts) - 1
-
-    ang = [2 * math.pi * i / n for i in range(n)]
-    ob = [vid(R * math.cos(a), R * math.sin(a), 0) for a in ang]
-    ot = [vid(R * math.cos(a), R * math.sin(a), h) for a in ang]
-    ib = [vid(r * math.cos(a), r * math.sin(a), 0) for a in ang]
-    it = [vid(r * math.cos(a), r * math.sin(a), h) for a in ang]
-    rings = [it]
-    for k in range(1, rows):
-        z = h * (rows - k) / rows
-        rings.append([vid(r * math.cos(a), r * math.sin(a), z) for a in ang])
-    rings.append(ib)
-
-    def quad(a, b, c, d):
-        faces.append((a, b, c))
-        faces.append((a, c, d))
-
-    for i in range(n):
-        j = (i + 1) % n
-        quad(ob[i], ob[j], ot[j], ot[i])
-        quad(ot[i], ot[j], it[j], it[i])
-        quad(ib[i], ib[j], ob[j], ob[i])
-        for a, b in zip(rings, rings[1:]):
-            quad(a[i], a[j], b[j], b[i])
-    v = np.array(verts, float) + rng.normal(0, 0.05, (len(verts), 3))
-    base = core.Mesh(v, np.array(faces, np.int32))
-    cen = base.vertices[base.faces].mean(axis=1)
-    a = np.arctan2(cen[:, 1], cen[:, 0])
-    rad = np.hypot(cen[:, 0], cen[:, 1])
-    top = (np.abs(cen[:, 2] - h) < 0.25) & (rad > r - 0.5) & (rad < R - 2.0) & (np.abs(a) < 0.8)
-    depth = 1.2 + 0.5 * np.cos(5.0 * a) + 0.25 * np.sin(11.0 * a)
-    inner = (rad < r + 0.6) & (rad > r - 0.6) & (cen[:, 2] > depth) & (np.abs(a) < 0.8)
-    damaged = core.Mesh(base.vertices.copy(), base.faces[~(top | inner)].astype(np.int32))
-    return damaged, core.diagnose(base).volume
-
-
-def cup_with_ragged_recess(n: int = 48) -> tuple[core.Mesh, float]:
-    R, r, H, D, rings = 10.0, 3.0, 4.0, 1.0, 4
-    verts = []
-    faces = []
-
-    def vid(x, y, z):
-        verts.append((x, y, z))
-        return len(verts) - 1
-
-    ang = [2 * math.pi * i / n for i in range(n)]
-    ob = [vid(R * math.cos(a), R * math.sin(a), 0) for a in ang]
-    ot = [vid(R * math.cos(a), R * math.sin(a), H) for a in ang]
-    ib = [vid(r * math.cos(a), r * math.sin(a), D) for a in ang]
-    it = [vid(r * math.cos(a), r * math.sin(a), H) for a in ang]
-    wall = [it]
-    for k in range(1, rings):
-        z = H + (D - H) * k / rings
-        wall.append([vid(r * math.cos(a), r * math.sin(a), z) for a in ang])
-    wall.append(ib)
-    cb = vid(0, 0, 0)
-    ct = vid(0, 0, D)
-
-    def quad(a, b, c, d):
-        faces.append((a, b, c))
-        faces.append((a, c, d))
-
-    for i in range(n):
-        j = (i + 1) % n
-        quad(ob[i], ob[j], ot[j], ot[i])
-        quad(ot[i], ot[j], it[j], it[i])
-        for a, b in zip(wall, wall[1:]):
-            quad(a[i], a[j], b[j], b[i])
-        faces.append((ob[j], ob[i], cb))
-        faces.append((ib[i], ib[j], ct))
-    base = core.Mesh(np.array(verts, float), np.array(faces, np.int32))
-    cen = base.vertices[base.faces].mean(axis=1)
-    a = np.arctan2(cen[:, 1], cen[:, 0])
-    rad = np.hypot(cen[:, 0], cen[:, 1])
-    bottom = (np.abs(cen[:, 2] - D) < 1e-6) & (rad < r + 0.2)
-    wall_mask = (rad < r + 0.2) & (rad > r - 0.2)
-    depth = D + 1.2 + 0.5 * np.cos(4.0 * a) + 0.2 * np.sin(9.0 * a)
-    upper = wall_mask & (cen[:, 2] < depth) & (cen[:, 2] > D - 0.01)
-    damaged = core.Mesh(base.vertices.copy(), base.faces[~(bottom | upper)].astype(np.int32))
-    solid_volume = 0.5 * n * R * R * math.sin(2 * math.pi / n) * H
-    return damaged, solid_volume
-
-
-def plate_with_ragged_hole(
-    N: int = 24,
-    half: float = 10.0,
-    thick: float = 2.0,
-    hole_r: float = 2.5,
-    seed: int = 5,
-) -> tuple[core.Mesh, list[int]]:
-    rng = np.random.default_rng(seed)
-    xs = np.linspace(-half, half, N + 1)
-    verts: list[tuple[float, float, float]] = []
-    top: dict[tuple[int, int], int] = {}
-    bottom: dict[tuple[int, int], int] = {}
-    for j in range(N + 1):
-        for i in range(N + 1):
-            top[(i, j)] = len(verts)
-            verts.append((xs[i], xs[j], 0.0))
-    for j in range(N + 1):
-        for i in range(N + 1):
-            bottom[(i, j)] = len(verts)
-            verts.append((xs[i], xs[j], -thick))
-    faces: list[tuple[int, int, int]] = []
-    for j in range(N):
-        for i in range(N):
-            a, b, c, d = top[(i, j)], top[(i + 1, j)], top[(i + 1, j + 1)], top[(i, j + 1)]
-            faces += [(a, b, c), (a, c, d)]
-            a, b, c, d = bottom[(i, j)], bottom[(i, j + 1)], bottom[(i + 1, j + 1)], bottom[(i + 1, j)]
-            faces += [(a, b, c), (a, c, d)]
-    for i in range(N):
-        for tp, bt in (
-            ([top[(i, 0)], top[(i + 1, 0)]], [bottom[(i, 0)], bottom[(i + 1, 0)]]),
-            ([top[(N, i)], top[(N, i + 1)]], [bottom[(N, i)], bottom[(N, i + 1)]]),
-            ([top[(N - i, N)], top[(N - i - 1, N)]], [bottom[(N - i, N)], bottom[(N - i - 1, N)]]),
-            ([top[(0, N - i)], top[(0, N - i - 1)]], [bottom[(0, N - i)], bottom[(0, N - i - 1)]]),
-        ):
-            t0, t1 = tp
-            b0, b1 = bt
-            faces += [(t0, b0, b1), (t0, b1, t1)]
-    v = np.array(verts, dtype=float)
-    f = np.array(faces, dtype=np.int64)
-    vf = v[f]
-    on_top = np.abs(vf[:, :, 2]) < 1e-9
-    inside = on_top & (np.hypot(vf[:, :, 0], vf[:, :, 1]) < hole_r)
-    f = f[~inside.any(axis=1)]
-    lp = max(core.boundary_loops(f, len(v)), key=len)
-    for vi in lp:
-        x, y, _ = v[vi]
-        r = math.hypot(x, y)
-        ang = math.atan2(y, x)
-        v[vi, 2] += 0.45 * math.sin(3.0 * ang) + rng.normal(0, 0.25)
-        s = (r + 0.35 * math.sin(7.0 * ang)) / max(r, 1e-9)
-        v[vi, 0] *= s
-        v[vi, 1] *= s
-    return core.Mesh(v, f.astype(np.int32)), lp
-
-
-def subdivided_box(extent: float = 10.0, max_edge: float = 1.0) -> core.Mesh:
-    box = trimesh.creation.box(extents=[extent, extent, extent])
-    v, f = trimesh.remesh.subdivide_to_size(
-        box.vertices, box.faces, max_edge=max_edge
-    )
-    return core.weld_exact(np.asarray(v), np.asarray(f))
+from fixtures import (
+    box,
+    cup_with_ragged_recess,
+    defective_sphere,
+    folded_fan_with_twisted_rim,
+    open_tube,
+    overlapping_boxes,
+    plate_with_ragged_hole,
+    subdivided_box,
+    thick_ring_with_ragged_hole,
+)
 
 
 class CoreTests(unittest.TestCase):
@@ -791,15 +626,8 @@ class CoreTests(unittest.TestCase):
         self.assertTrue(d.watertight, d)
         self.assertAlmostEqual(d.volume, 100.0, delta=1.0)
 
-    def _open_tube(self, radius=10.0, height=40.0, sections=64):
-        cyl = trimesh.creation.cylinder(radius=radius, height=height, sections=sections)
-        faces = cyl.faces[np.abs(cyl.triangles_center[:, 2]) < height * 0.4]
-        tube = trimesh.Trimesh(cyl.vertices, faces, process=False)
-        tube.remove_unreferenced_vertices()
-        return core.weld_exact(np.asarray(tube.vertices), np.asarray(tube.faces))
-
     def test_classify_holes_pipe_ends_are_openings(self):
-        d = core.diagnose(self._open_tube())
+        d = core.diagnose(open_tube())
         self.assertEqual(len(d.hole_info), 2)
         self.assertTrue(all(h.kind == "opening" for h in d.hole_info), d.hole_info)
         for h in d.hole_info:
@@ -809,7 +637,7 @@ class CoreTests(unittest.TestCase):
             self.assertLess(h.tube, 0.2)
 
     def test_hole_info_exposes_ambiguous_flag(self):
-        d = core.diagnose(self._open_tube())
+        d = core.diagnose(open_tube())
         self.assertTrue(all(isinstance(h.ambiguous, bool) for h in d.hole_info))
         self.assertTrue(all(not h.ambiguous for h in d.hole_info))
 
@@ -840,7 +668,7 @@ class CoreTests(unittest.TestCase):
         self.assertFalse(defects[0].ambiguous)
 
     def test_classify_holes_pipe_wall_defect_is_not_opening(self):
-        tube = self._open_tube()
+        tube = open_tube()
         v, f = trimesh.remesh.subdivide_to_size(tube.vertices, tube.faces, max_edge=2.0)
         mesh = trimesh.Trimesh(np.asarray(v), np.asarray(f), process=False)
         centers = mesh.triangles_center
@@ -897,26 +725,13 @@ class CoreTests(unittest.TestCase):
 
 
 class NewToolsTests(unittest.TestCase):
-    def _box(self, size=20.0, center=(0.0, 0.0, 0.0)) -> core.Mesh:
-        m = trimesh.creation.box(extents=(size, size, size))
-        m.apply_translation(center)
-        return core.Mesh(np.asarray(m.vertices, float), np.asarray(m.faces, np.int32))
-
-    def _overlapping_boxes(self) -> core.Mesh:
-        a = self._box(20.0, (0.0, 0.0, 0.0))
-        b = self._box(20.0, (10.0, 5.0, 5.0))
-        return core.Mesh(
-            np.vstack([a.vertices, b.vertices]),
-            np.vstack([a.faces, b.faces + len(a.vertices)]),
-        )
-
     def test_diagnose_new_defects(self):
-        cube = core.diagnose(self._box())
+        cube = core.diagnose(box())
         self.assertEqual(cube.self_intersections, 0)
         self.assertEqual(cube.non_manifold_vertices, 0)
         self.assertEqual(cube.spikes, 0)
         self.assertEqual(cube.rough_faces, 0)
-        two = core.diagnose(self._overlapping_boxes())
+        two = core.diagnose(overlapping_boxes())
         self.assertGreater(two.self_intersections, 0)
         sphere = trimesh.creation.icosphere(subdivisions=4, radius=20.0)
         v = np.asarray(sphere.vertices, float).copy()
@@ -929,9 +744,9 @@ class NewToolsTests(unittest.TestCase):
         self.assertGreater(d.spikes, 0)
 
     def test_selection_masks(self):
-        two = self._overlapping_boxes()
+        two = overlapping_boxes()
         self.assertGreater(int(core.self_intersection_mask(two).sum()), 0)
-        cube = self._box()
+        cube = box()
         self.assertEqual(int(core.planar_face_mask(cube).sum()), 12)
         self.assertEqual(int(core.planar_face_mask(cube, largest=True).sum()), 2)
         self.assertEqual(int(core.facing_mask(cube, (0, 0, 1), 30).sum()), 2)
@@ -947,8 +762,8 @@ class NewToolsTests(unittest.TestCase):
         self.assertGreater(int(core.non_manifold_face_mask(nm).sum()), 0)
 
     def test_outer_inner_and_shells(self):
-        outer = self._box()
-        inner = self._box(10.0)
+        outer = box()
+        inner = box(10.0)
         hollow = core.Mesh(
             np.vstack([outer.vertices, inner.vertices]),
             np.vstack([outer.faces, inner.faces[:, ::-1] + len(outer.vertices)]),
@@ -963,7 +778,7 @@ class NewToolsTests(unittest.TestCase):
         self.assertEqual(int(im2.sum()), 0)
 
     def test_plane_cut_caps_and_keeps_side(self):
-        cube = self._box()
+        cube = box()
         cut, filled = core.cut_plane(cube, axis="z", value=5.0, keep="below")
         d = core.diagnose(cut)
         self.assertGreaterEqual(filled, 1)
@@ -976,7 +791,7 @@ class NewToolsTests(unittest.TestCase):
             core.cut_plane(cube, axis="z", value=10.0, keep="below")
 
     def test_fair_fill_keeps_shape_and_closes(self):
-        cube = self._box()
+        cube = box()
         centers = cube.vertices[cube.faces].mean(axis=1)
         open_mesh = core.delete_faces(cube, centers[:, 2] > 9.0)
         plain, n1 = core.fill_holes(open_mesh)
@@ -991,14 +806,14 @@ class NewToolsTests(unittest.TestCase):
         self.assertAlmostEqual(df.volume, 8000.0, places=1)
 
     def test_meshfix_repair_removes_self_intersections(self):
-        fixed = core.meshfix_repair(self._overlapping_boxes())
+        fixed = core.meshfix_repair(overlapping_boxes())
         d = core.diagnose(fixed)
         self.assertTrue(d.watertight)
         self.assertEqual(d.self_intersections, 0)
         self.assertGreater(len(fixed.faces), 0)
 
     def test_fix_normals_reorients_coherently(self):
-        cube = self._box()
+        cube = box()
         bad = core.Mesh(
             cube.vertices,
             np.vstack([cube.faces[:3], cube.faces[3:, ::-1]]),
@@ -1010,7 +825,7 @@ class NewToolsTests(unittest.TestCase):
         self.assertAlmostEqual(d.volume, 8000.0, places=1)
 
     def test_remove_spikes_pulls_outlier_back(self):
-        cube = self._box()
+        cube = box()
         v = cube.vertices.copy()
         v[0] += np.array([40.0, 40.0, 40.0])
         spiky = core.Mesh(v, cube.faces)
@@ -1021,13 +836,13 @@ class NewToolsTests(unittest.TestCase):
         self.assertTrue(core.diagnose(fixed).watertight)
 
     def test_diagnose_reports_median_edge(self):
-        cube = core.diagnose(self._box())
+        cube = core.diagnose(box())
         self.assertAlmostEqual(cube.median_edge, 20.0, places=3)
-        remeshed = core.remesh_isotropic(self._box(), target_edge=5.0)
+        remeshed = core.remesh_isotropic(box(), target_edge=5.0)
         self.assertLess(core.diagnose(remeshed).median_edge, 10.0)
 
     def test_remesh_isotropic(self):
-        cube = self._box()
+        cube = box()
         remeshed = core.remesh_isotropic(cube, target_edge=3.0)
         d = core.diagnose(remeshed)
         self.assertGreater(len(remeshed.faces), len(cube.faces))
