@@ -45,7 +45,8 @@ python -m PyInstaller --noconfirm meshfix.spec
   `dist/meshfix.exe` на `windows-latest`, пишет `meshfix.exe.sha256` и
   публикует GitHub Release с обоими файлами (повторный запуск обновляет
   вложения существующего релиза).
-- Первый релиз — тег `v0.1.0`.
+- Первый релиз — [v0.1.0](https://github.com/boeing240/meshfix/releases/tag/v0.1.0):
+  CI и Release прошли, `meshfix.exe` и `meshfix.exe.sha256` приложены к релизу.
 - Для локальной сборки нужны `pyinstaller` и `pillow` (extra `build` в
   `pyproject.toml`).
 
@@ -218,7 +219,9 @@ python -m PyInstaller --noconfirm meshfix.spec
   GitHub Actions: `ci.yml` (тесты на push/PR) и `release.yml` (по тегу `v*` —
   тесты, сборка `meshfix.exe`, `meshfix.exe.sha256` и GitHub Release);
   в `pyproject.toml` добавлен extra `build` (`pyinstaller`, `pillow`),
-  описание пакета и репозитория — без 3D-печати; первый релиз — `v0.1.0`.
+  описание пакета и репозитория — без 3D-печати; первый релиз —
+  [v0.1.0](https://github.com/boeing240/meshfix/releases/tag/v0.1.0) (CI и
+  Release прошли, ассеты проверены).
 
 - 2026-12-20 — убрана привязка к 3D-печати и отчёт стал плавающим: заголовок
   окна `meshfix — mesh repair`, подзаголовок `Mesh repair`, баннер статуса

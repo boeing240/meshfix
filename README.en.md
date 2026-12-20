@@ -45,6 +45,9 @@ builds `dist/meshfix.exe` on `windows-latest`, writes `meshfix.exe.sha256` and
 publishes a GitHub Release with both files attached. `.github/workflows/ci.yml`
 runs the test suite on every push to `main` and on pull requests.
 
+The first release is [v0.1.0](https://github.com/boeing240/meshfix/releases/tag/v0.1.0)
+with `meshfix.exe` and `meshfix.exe.sha256` attached.
+
 ## How to use
 
 The UI is in English.
@@ -206,7 +209,8 @@ The UI is in English.
 
 ## Status
 
-Version 0.1.0. Test suite: 100 tests (`python -m unittest discover -s tests`).
+Version 0.1.0 — [release v0.1.0](https://github.com/boeing240/meshfix/releases/tag/v0.1.0).
+Test suite: 100 tests (`python -m unittest discover -s tests`).
 Highlights:
 - one-click Auto Repair pipeline with per-step settings;
 - brush/box/hole/part selection, multi-area selection with Ctrl/Alt, smart

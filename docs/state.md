@@ -460,13 +460,21 @@
   `dist/meshfix.exe` на `windows-latest`, SHA256-файл и GitHub Release с
   вложениями; повторный запуск обновляет вложения). Actions запинены по SHA:
   `actions/checkout@3d3c42e5…` (v7.0.1), `actions/setup-python@6d4fd22b…`
-  (v7.1.0).
+  (v7.1.0). Коммиты `0b811a8` (код) и `1d3f138` (docs/CI) запушены в `main`,
+  тег `v0.1.0` → `1d3f138`. GitHub Actions: CI run 50590682672 — success,
+  Release run 50590683700 — success; опубликован GitHub Release
+  https://github.com/boeing240/meshfix/releases/tag/v0.1.0 с `meshfix.exe`
+  (217 845 382 Б, SHA256
+  `daf5fa9852232df1749f24dfb4407f2e996b26f31f4759fa2314584a79b852ae`)
+  и `meshfix.exe.sha256`. Скачанный из релиза exe проверен: SHA256 совпал,
+  smoke-тест с STL прошёл (окно `meshfix - mesh repair`, Responding=True).
 
 ## В работе
 
-- Ничего не в работе; семантика 3D-печати убрана, отчёт стал плавающим
-  оверлеем, тесты (100 OK), UI-сценарии и регрессии пройдены; exe пересобран,
-  подменён и проверен smoke-тестом. На 8080 оставлен запущенным
+- Ничего не в работе; релиз `v0.1.0` опубликован и проверен (CI/Release
+  success, ассеты сверены, smoke-тест скачанного exe прошёл); семантика
+  3D-печати убрана, отчёт стал плавающим оверлеем, тесты (100 OK),
+  UI-сценарии и регрессии пройдены. На 8080 оставлен запущенным
   llama-server с gpt-oss-20b (Qwen3.5-2B остановлен).
 
 ## План по ИИ (2026-12-19)
