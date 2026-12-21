@@ -18,6 +18,13 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from meshfix import ai, core
 from meshfix.ui import MainWindow
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixtures import (
+    cup_with_ragged_recess,
+    pipe_wall_hole,
+    plate_with_ragged_hole,
+)
+
 
 def sphere(subdivisions=2):
     m = trimesh.creation.icosphere(subdivisions=subdivisions)
@@ -688,6 +695,143 @@ class MainWindowWiringTests(unittest.TestCase):
         self.assertIsNone(self.win._deviation_scalars)
         self.assertIn("Deviation not measured", self.win.preview_label.text())
         self.assertEqual(len(self.win.plotter.scalar_bars), 0)
+
+    def select_problem(self, key):
+        tree = self.win.problems_tree
+        for i in range(tree.topLevelItemCount()):
+            top = tree.topLevelItem(i)
+            for j in range(top.childCount()):
+                child = top.child(j)
+                if child.data(0, Qt.ItemDataRole.UserRole) == key:
+                    tree.setCurrentItem(child)
+                    self.pump(0.05)
+                    return child
+        return None
+
+    def test_problem_list_groups_highlight_show_select(self):
+        mesh, _ = plate_with_ragged_hole()
+        self.load(mesh)
+        fix = [
+            p
+            for p in self.win._problems
+            if p.group == "fix" and p.kind == "hole"
+        ]
+        self.assertTrue(fix)
+        self.assertIn("Can fix", self.win.problems_summary.text())
+        self.assertIn("Next:", self.win.problems_summary.text())
+        child = self.select_problem(fix[0].key)
+        self.assertIsNotNone(child)
+        self.assertIn("problem", self.win.plotter.actors)
+        self.assertTrue(self.win.problem_show_btn.isEnabled())
+        self.assertTrue(self.win.problem_select_btn.isEnabled())
+        self.assertTrue(self.win.problem_back_btn.isHidden())
+        self.win._problem_show()
+        self.assertFalse(self.win.problem_back_btn.isHidden())
+        self.win._problem_back()
+        self.assertTrue(self.win.problem_back_btn.isHidden())
+        self.win._problem_select()
+        self.assertIsNotNone(self.win.selected)
+        self.assertEqual(int(self.win.selected.sum()), len(fix[0].faces))
+
+    def test_auto_repair_expectations_and_remaining_summary(self):
+        mesh = pipe_wall_hole()
+        self.load(mesh)
+        expect = self.win.repair_expect.text()
+        self.assertIn("Expected:", expect)
+        self.assertIn("fill 1 hole", expect)
+        self.assertIn("keep 2 opening(s)", expect)
+        self.win.do_repair()
+        self.assertTrue(self.wait_idle())
+        preview = self.win.doc.preview
+        self.assertIsNotNone(preview)
+        self.assertTrue(self.win._last_repair_summary.startswith("Stages:"))
+        self.assertIn("Remaining:", preview.summary)
+        self.assertIn("2 kept", preview.summary)
+
+    def test_decide_contour_can_be_filled_or_kept(self):
+        mesh, _ = cup_with_ragged_recess()
+        self.load(mesh)
+        decide = [
+            p
+            for p in self.win._problems
+            if p.group == "decide" and p.kind == "hole"
+        ]
+        self.assertTrue(decide)
+        self.select_problem(decide[0].key)
+        self.assertFalse(self.win.problem_fill_btn.isHidden())
+        self.assertTrue(self.win.problem_fill_btn.isEnabled())
+        self.win._problem_fill()
+        self.assertTrue(self.wait_idle())
+        self.assertIsNotNone(self.win.doc.preview)
+        preview = self.win.doc.preview
+        loops = core.real_loops(preview.mesh.faces, len(preview.mesh.vertices))
+        self.assertLess(len(loops), len(core.real_loops(mesh.faces, len(mesh.vertices))))
+        self.win._cancel_preview()
+        self.assertTrue(self.wait_idle())
+        self.select_problem(decide[0].key)
+        self.win._problem_toggle_protect()
+        self.pump(0.05)
+        self.assertEqual(len(self.win._protected), 1)
+        self.assertEqual(self.win._find_problem(decide[0].key).group, "keep")
+        self.assertTrue(self.win.problem_fill_btn.isHidden())
+        self.assertEqual(self.win.problem_protect_btn.text(), "Allow fixing")
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            self.win._problem_toggle_protect()
+        self.pump(0.05)
+        self.assertEqual(len(self.win._protected), 0)
+
+    def test_protected_contour_kept_by_auto_repair(self):
+        mesh = pipe_wall_hole()
+        self.load(mesh)
+        fix = [
+            p
+            for p in self.win._problems
+            if p.group == "fix" and p.kind == "hole"
+        ]
+        keep = [p for p in self.win._problems if p.group == "keep"]
+        self.assertEqual(len(fix), 1)
+        self.assertEqual(len(keep), 2)
+        self.select_problem(fix[0].key)
+        self.win._problem_toggle_protect()
+        self.pump(0.05)
+        self.assertIn("Protected contours: 1", self.win.protection_label.text())
+        self.assertEqual(self.win._find_problem(fix[0].key).group, "keep")
+        self.win.do_repair()
+        self.assertTrue(self.wait_idle())
+        preview = self.win.doc.preview
+        self.assertIsNotNone(preview)
+        loops = core.real_loops(preview.mesh.faces, len(preview.mesh.vertices))
+        self.assertEqual(len(loops), 3)
+        self.win._cancel_preview()
+        self.assertTrue(self.wait_idle())
+        self.assertEqual(len(self.win._protected), 1)
+
+    def test_stale_protection_requires_recheck_before_auto_repair(self):
+        mesh, _ = plate_with_ragged_hole()
+        self.load(mesh)
+        fix = [
+            p
+            for p in self.win._problems
+            if p.group == "fix" and p.kind == "hole"
+        ]
+        self.select_problem(fix[0].key)
+        self.win._problem_toggle_protect()
+        self.pump(0.05)
+        self.win.doc.apply_change(sphere(2), "Other")
+        self.win._refresh_after_change()
+        self.assertTrue(self.wait_idle())
+        self.assertIn("re-check", self.win.protection_label.text())
+        self.assertFalse(self.win.recheck_protect_btn.isHidden())
+        with mock.patch.object(QMessageBox, "information") as info:
+            self.win.do_repair()
+            self.assertTrue(self.wait_idle())
+        self.assertTrue(info.called)
+        self.assertIsNone(self.win.doc.preview)
+        self.win._recheck_protection()
+        self.pump(0.05)
+        self.assertEqual(len(self.win._protected), 0)
+        self.assertTrue(self.win.recheck_protect_btn.isHidden())
+        self.assertEqual(self.win.protection_label.text(), "Protected contours: none")
 
     def test_escape_rolls_back_gesture_before_exiting_tool(self):
         self.win.set_tool("rect")

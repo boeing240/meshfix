@@ -57,6 +57,8 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QStatusBar,
     QTabWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -71,7 +73,7 @@ from vtkmodules.vtkRenderingCore import (
     vtkPolyDataMapper2D,
 )
 
-from . import actions, ai, core, settings as settings_store
+from . import actions, ai, core, problems as problems_mod, settings as settings_store
 from .ui_state import DocumentState
 
 MODEL_FILTER = "3D models (*.stl *.obj *.ply *.3mf);;All files (*)"
@@ -297,6 +299,10 @@ class MainWindow(QMainWindow):
         self._deviation_scalars: np.ndarray | None = None
         self._deviation_error: str | None = None
         self._deviation_key: tuple | None = None
+        self._protected: list[core.LoopSnapshot] = []
+        self._problems: list[problems_mod.Problem] = []
+        self._problem_camera: tuple | None = None
+        self._problem_sel: str | None = None
         self._history_sig: tuple | None = None
         self.tool = "orbit"
         self.brush_px = 28
@@ -476,6 +482,72 @@ class MainWindow(QMainWindow):
 
         repair_page_layout = self._add_inspector_tab("diagnostics", "Diagnostics")
 
+        self.problems_header, self.problems_content, problems_layout = (
+            self._collapsible("Problems")
+        )
+        self.problems_summary = QLabel("No analysis yet")
+        self.problems_summary.setWordWrap(True)
+        self.problems_summary.setStyleSheet("color: #9aa4ad; font-size: 11px;")
+        problems_layout.addWidget(self.problems_summary)
+        self.problems_tree = QTreeWidget()
+        self.problems_tree.setHeaderHidden(True)
+        self.problems_tree.setMinimumHeight(120)
+        self.problems_tree.currentItemChanged.connect(self._on_problem_selected)
+        self.problems_tree.itemDoubleClicked.connect(lambda *_: self._problem_show())
+        problems_layout.addWidget(self.problems_tree)
+        problem_btns = QHBoxLayout()
+        problem_btns.setSpacing(4)
+        self.problem_show_btn = QPushButton("Show")
+        self.problem_show_btn.setToolTip("Zoom to this problem with a margin")
+        self.problem_show_btn.clicked.connect(self._problem_show)
+        problem_btns.addWidget(self.problem_show_btn)
+        self.problem_back_btn = QPushButton("Back to view")
+        self.problem_back_btn.setToolTip("Restore the camera from before Show")
+        self.problem_back_btn.clicked.connect(self._problem_back)
+        problem_btns.addWidget(self.problem_back_btn)
+        self.problem_select_btn = QPushButton("Select")
+        self.problem_select_btn.setToolTip(
+            "Put this problem's faces into the working selection"
+        )
+        self.problem_select_btn.clicked.connect(self._problem_select)
+        problem_btns.addWidget(self.problem_select_btn)
+        problems_layout.addLayout(problem_btns)
+        problem_btns2 = QHBoxLayout()
+        problem_btns2.setSpacing(4)
+        self.problem_protect_btn = QPushButton("Protect")
+        self.problem_protect_btn.setToolTip(
+            "Keep this contour open: Auto Repair and Fill Holes will not fill it"
+        )
+        self.problem_protect_btn.clicked.connect(self._problem_toggle_protect)
+        problem_btns2.addWidget(self.problem_protect_btn)
+        self.problem_fill_btn = QPushButton("Fill this contour")
+        self.problem_fill_btn.setToolTip(
+            "Fill only this contour with the current trim, smooth edge and fair settings"
+        )
+        self.problem_fill_btn.clicked.connect(self._problem_fill)
+        problem_btns2.addWidget(self.problem_fill_btn)
+        problems_layout.addLayout(problem_btns2)
+        self.problems_hint = QLabel("")
+        self.problems_hint.setWordWrap(True)
+        self.problems_hint.setStyleSheet("color: #888; font-size: 11px;")
+        problems_layout.addWidget(self.problems_hint)
+        protection_row = QHBoxLayout()
+        protection_row.setSpacing(4)
+        self.protection_label = QLabel("Protected contours: none")
+        self.protection_label.setWordWrap(True)
+        self.protection_label.setStyleSheet("color: #9aa4ad; font-size: 11px;")
+        protection_row.addWidget(self.protection_label, 1)
+        self.recheck_protect_btn = QPushButton("Re-check protection")
+        self.recheck_protect_btn.setToolTip(
+            "Drop protected contours that no longer match any open boundary"
+        )
+        self.recheck_protect_btn.setVisible(False)
+        self.recheck_protect_btn.clicked.connect(self._recheck_protection)
+        protection_row.addWidget(self.recheck_protect_btn)
+        problems_layout.addLayout(protection_row)
+        repair_page_layout.addWidget(self.problems_header)
+        repair_page_layout.addWidget(self.problems_content)
+
         self.repair_header, self.repair_content, repair_layout = self._collapsible(
             "Auto Repair"
         )
@@ -483,6 +555,10 @@ class MainWindow(QMainWindow):
         self.repair_summary.setWordWrap(True)
         self.repair_summary.setStyleSheet("color: #9aa4ad; font-size: 11px;")
         repair_layout.addWidget(self.repair_summary)
+        self.repair_expect = QLabel("")
+        self.repair_expect.setWordWrap(True)
+        self.repair_expect.setStyleSheet("color: #9aa4ad; font-size: 11px;")
+        repair_layout.addWidget(self.repair_expect)
 
         (
             self.repair_settings_header,
@@ -2384,6 +2460,45 @@ class MainWindow(QMainWindow):
                 + f"{int(self.decimate_thresh_spin.value()):,}".replace(",", " ")
             )
         self.repair_summary.setText(" · ".join(parts) if parts else "All steps off")
+        self._update_repair_expectations()
+
+    def _update_repair_expectations(self):
+        label = getattr(self, "repair_expect", None)
+        if label is None:
+            return
+        if not self._problems:
+            label.setText("")
+            return
+        limit = float(self.hole_size_spin.value())
+        fill_on = self.fill_check.isChecked()
+        fill = [
+            p
+            for p in self._problems
+            if p.kind == "hole"
+            and p.group == "fix"
+            and fill_on
+            and (p.size or 0.0) <= limit
+        ]
+        keep = [
+            p
+            for p in self._problems
+            if p.kind == "hole" and p.group == "keep"
+        ]
+        decide = [
+            p
+            for p in self._problems
+            if p.kind == "hole" and p.group == "decide"
+        ]
+        parts = []
+        if fill:
+            parts.append(f"fill {len(fill)} hole(s) up to {limit:g} mm")
+        if keep:
+            parts.append(f"keep {len(keep)} opening(s)")
+        if decide:
+            parts.append(f"review {len(decide)} contour(s) manually")
+        if not fill_on:
+            parts.append("hole filling is off")
+        label.setText("Expected: " + ", ".join(parts) if parts else "")
 
     def _load_ai_settings(self):
         settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
@@ -3428,6 +3543,7 @@ class MainWindow(QMainWindow):
         self._update_compare_ui()
         self._update_document_ui()
         self._update_ai_ui()
+        self._update_problem_buttons()
 
     def _update_compare_ui(self):
         bar = getattr(self, "compare_bar", None)
@@ -3585,13 +3701,345 @@ class MainWindow(QMainWindow):
         self._update_busy_ui()
         self._update_buttons()
 
+    def _protected_split(self, mesh: core.Mesh):
+        stale = problems_mod.stale_snapshots(mesh, self._protected)
+        stale_ids = {id(s) for s in stale}
+        valid = [s for s in self._protected if id(s) not in stale_ids]
+        return valid, stale
+
+    def _refresh_problems(self):
+        tree = getattr(self, "problems_tree", None)
+        if tree is None:
+            return
+        mesh = self.mesh
+        diag = self._diag
+        self._problems = []
+        tree.blockSignals(True)
+        tree.clear()
+        if mesh is None or diag is None:
+            if self.doc.diag_analyzing:
+                self.problems_summary.setText("Analyzing\u2026")
+            else:
+                self.problems_summary.setText("No analysis yet")
+            tree.blockSignals(False)
+            self._update_protection_ui(0)
+            self._update_problem_buttons()
+            return
+        items = problems_mod.build_problems(diag, mesh, self._protected)
+        self._problems = items
+        text = problems_mod.summary_text(items)
+        rec = problems_mod.recommendation(items)
+        if rec:
+            text += "\n" + rec
+        self.problems_summary.setText(text)
+        selected = None
+        for group in problems_mod.GROUPS:
+            rows = [p for p in items if p.group == group]
+            if not rows:
+                continue
+            top = QTreeWidgetItem(
+                [f"{problems_mod.GROUP_TITLES[group]} ({len(rows)})"]
+            )
+            top.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            tree.addTopLevelItem(top)
+            for p in rows:
+                child = QTreeWidgetItem([p.title])
+                child.setData(0, Qt.ItemDataRole.UserRole, p.key)
+                child.setToolTip(0, p.detail)
+                top.addChild(child)
+                if p.key == self._problem_sel:
+                    selected = child
+            top.setExpanded(True)
+        tree.blockSignals(False)
+        if selected is not None:
+            tree.setCurrentItem(selected)
+        else:
+            self._problem_sel = None
+            self._highlight_problem(None)
+        _, stale = self._protected_split(mesh)
+        self._update_protection_ui(len(stale))
+        self._update_repair_expectations()
+        self._update_problem_buttons()
+
+    def _update_protection_ui(self, stale_count: int):
+        label = getattr(self, "protection_label", None)
+        if label is None:
+            return
+        n = len(self._protected)
+        if n == 0:
+            label.setText("Protected contours: none")
+        elif stale_count:
+            label.setText(
+                f"Protected contours: {n} \u2014 {stale_count} no longer match the "
+                "mesh: re-check before Auto Repair"
+            )
+        else:
+            label.setText(f"Protected contours: {n}")
+        self.recheck_protect_btn.setVisible(bool(stale_count))
+
+    def _find_problem(self, key: str | None):
+        if key is None:
+            return None
+        for p in self._problems:
+            if p.key == key:
+                return p
+        return None
+
+    def _current_problem(self):
+        tree = getattr(self, "problems_tree", None)
+        if tree is None:
+            return None
+        item = tree.currentItem()
+        if item is None:
+            return None
+        return self._find_problem(item.data(0, Qt.ItemDataRole.UserRole))
+
+    def _on_problem_selected(self, *_):
+        p = self._current_problem()
+        self._problem_sel = p.key if p is not None else None
+        self._highlight_problem(p)
+        self._update_problem_buttons()
+
+    def _highlight_problem(self, p):
+        plotter = getattr(self, "plotter", None)
+        if plotter is None:
+            return
+        if "problem" in plotter.actors:
+            plotter.remove_actor("problem", render=False)
+        mesh = self.mesh
+        if (
+            p is not None
+            and p.localizable
+            and mesh is not None
+            and self.doc.preview is None
+        ):
+            try:
+                if p.loop:
+                    pts = np.asarray(mesh.vertices, dtype=float)[list(p.loop)]
+                    pts = np.vstack([pts, pts[:1]])
+                    poly = pv.lines_from_points(pts, close=False)
+                    plotter.add_mesh(
+                        poly,
+                        color="#ffb300",
+                        line_width=5,
+                        name="problem",
+                        render=False,
+                    )
+                else:
+                    f = mesh.faces[p.faces]
+                    faces_pv = np.hstack(
+                        [np.full((len(f), 1), 3, dtype=np.int64), f.astype(np.int64)]
+                    ).ravel()
+                    poly = pv.PolyData(mesh.vertices.astype(np.float32), faces_pv)
+                    plotter.add_mesh(
+                        poly, color="#ffb300", name="problem", render=False
+                    )
+            except Exception:
+                pass
+        plotter.render()
+
+    def _problem_show(self):
+        p = self._current_problem()
+        mesh = self.mesh
+        if p is None or not p.localizable or mesh is None or self._busy:
+            return
+        verts = np.unique(mesh.faces[p.faces])
+        pts = np.asarray(mesh.vertices, dtype=float)[verts]
+        lo = pts.min(axis=0)
+        hi = pts.max(axis=0)
+        pad = max(0.25 * float(np.linalg.norm(hi - lo)), 1e-3)
+        if self._problem_camera is None:
+            try:
+                self._problem_camera = tuple(self.plotter.camera_position)
+            except Exception:
+                self._problem_camera = None
+        self.plotter.reset_camera(
+            bounds=(
+                float(lo[0] - pad),
+                float(hi[0] + pad),
+                float(lo[1] - pad),
+                float(hi[1] + pad),
+                float(lo[2] - pad),
+                float(hi[2] + pad),
+            )
+        )
+        self.plotter.render()
+        self._update_problem_buttons()
+
+    def _problem_back(self):
+        if self._problem_camera is None:
+            return
+        try:
+            self.plotter.camera_position = self._problem_camera
+        except Exception:
+            pass
+        self._problem_camera = None
+        self.plotter.render()
+        self._update_problem_buttons()
+
+    def _problem_select(self):
+        p = self._current_problem()
+        mesh = self.mesh
+        if p is None or not p.localizable or mesh is None or self._busy:
+            return
+        if self.doc.preview is not None:
+            return
+        mask = np.zeros(len(mesh.faces), dtype=bool)
+        mask[p.faces] = True
+        self._gesture_mode = "replace"
+        self._apply_selection_mask(mask)
+        self.log(f"Selected: {p.title}")
+
+    def _problem_toggle_protect(self):
+        p = self._current_problem()
+        mesh = self.mesh
+        if p is None or p.kind != "hole" or not p.loop or mesh is None:
+            return
+        if self._busy or self.doc.preview is not None:
+            return
+        snap = core.snapshot_loop(mesh.vertices, p.loop)
+        if p.protected:
+            answer = QMessageBox.question(
+                self,
+                "meshfix",
+                f"Allow fixing this contour?\n{p.title}\n"
+                "Future Auto Repair and Fill Holes may fill it.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+            self._protected = [
+                s for s in self._protected if not core.snap_matches(s, snap)
+            ]
+            self.log(f"Protection removed: {p.title}")
+        else:
+            if any(core.snap_matches(s, snap) for s in self._protected):
+                return
+            self._protected.append(snap)
+            self.log(f"Protected: {p.title}")
+        self._refresh_problems()
+
+    def _problem_fill(self):
+        p = self._current_problem()
+        mesh = self.mesh
+        if (
+            p is None
+            or p.kind != "hole"
+            or not p.loop
+            or mesh is None
+            or self._busy
+            or self.doc.preview is not None
+            or p.protected
+        ):
+            return
+        trim = float(self.fill_all_trim_spin.value())
+        smooth = self.fill_all_smooth_check.isChecked()
+        fair = self.fill_all_fair_check.isChecked()
+        self.push_undo("Fill Contour")
+
+        def work():
+            return core.fill_holes(
+                mesh,
+                allowed_loops=[list(p.loop)],
+                trim_mm=trim,
+                smooth_edge=smooth,
+                fair=fair,
+            )
+
+        def done(result):
+            out, count = result
+            if not count:
+                self._discard_pending()
+                self.log("Contour was not filled: it is no longer open or is protected")
+                return
+            self._apply_result(out, f"Filled {count} contour(s)")
+
+        self._run_bg(work, done, "Filling contour")
+
+    def _recheck_protection(self):
+        mesh = self.mesh
+        if mesh is None:
+            return
+        valid, stale = self._protected_split(mesh)
+        self._protected = valid
+        if stale:
+            self.log(
+                f"Protection re-checked: dropped {len(stale)} contour(s) that "
+                "no longer match the mesh"
+            )
+        self._refresh_problems()
+
+    def _update_problem_buttons(self):
+        p = self._current_problem()
+        idle = (
+            not self._busy
+            and self.doc.preview is None
+            and self.mesh is not None
+        )
+        local = bool(p is not None and p.localizable and idle)
+        for name in ("problem_show_btn", "problem_select_btn"):
+            btn = getattr(self, name, None)
+            if btn is None:
+                continue
+            btn.setEnabled(local)
+            if local:
+                tip = ""
+            elif p is None:
+                tip = "Select a problem first"
+            elif not p.localizable:
+                tip = "Aggregate count: no single location to show"
+            else:
+                tip = "Finish or cancel the current task first"
+            btn.setToolTip(tip)
+        back = getattr(self, "problem_back_btn", None)
+        if back is not None:
+            back.setVisible(self._problem_camera is not None)
+            back.setEnabled(self._problem_camera is not None)
+        protect = getattr(self, "problem_protect_btn", None)
+        if protect is not None:
+            is_hole = p is not None and p.kind == "hole"
+            protect.setEnabled(bool(is_hole and idle))
+            protect.setText(
+                "Allow fixing" if p is not None and p.protected else "Protect"
+            )
+        fill = getattr(self, "problem_fill_btn", None)
+        if fill is not None:
+            fill.setVisible(
+                p is not None and p.kind == "hole" and p.group == "decide"
+            )
+            fill.setEnabled(
+                bool(
+                    p is not None
+                    and p.kind == "hole"
+                    and not p.protected
+                    and idle
+                )
+            )
+        hint = getattr(self, "problems_hint", None)
+        if hint is not None:
+            if self.doc.preview is not None:
+                hint.setText(
+                    "Problems show the current model. Apply or cancel the "
+                    "preview to act on them."
+                )
+            elif p is not None:
+                hint.setText(p.detail)
+            else:
+                hint.setText(
+                    "Click a problem to highlight it; Show zooms in, Select "
+                    "copies its faces to the working selection."
+                )
+
     def _start_diagnose(self):
         mesh = self.mesh
         if mesh is None:
             self.doc.invalidate_diag()
+            self._refresh_problems()
             self.update_status()
             return
         token = self.doc.begin_diag()
+        self._refresh_problems()
         self.update_status()
         worker = Worker(lambda: core.diagnose(mesh), self)
         worker.done.connect(
@@ -3617,6 +4065,7 @@ class MainWindow(QMainWindow):
                 self._update_plane_default()
             elif error is not None:
                 self.log(f"Analysis failed: {error}")
+            self._refresh_problems()
         self.update_status()
         self._update_busy_ui()
         self._update_buttons()
@@ -3759,7 +4208,7 @@ class MainWindow(QMainWindow):
             [np.full((len(m.faces), 1), 3, dtype=np.int64), m.faces.astype(np.int64)]
         ).ravel()
         poly = pv.PolyData(m.vertices.astype(np.float32), faces_pv)
-        for name in ("mesh", "selection"):
+        for name in ("mesh", "selection", "problem"):
             if name in self.plotter.actors:
                 self.plotter.remove_actor(name, render=False)
         scalars = None
@@ -3948,6 +4397,10 @@ class MainWindow(QMainWindow):
             self._pending_label = None
             self._preview_show_before = False
             self._last_repair_summary = ""
+            self._protected = []
+            self._problem_camera = None
+            self._problem_sel = None
+            self._reset_deviation()
             self._reset_ai_chat()
             self.decimate_spin.setValue(min(300_000, max(1000, len(mesh.faces))))
             self._refresh_after_change(reset_camera=True)
@@ -3988,6 +4441,17 @@ class MainWindow(QMainWindow):
         mesh = self.mesh
         s = self._repair_settings()
         limit = s["hole_size"]
+        valid_protected, stale_protected = self._protected_split(mesh)
+        if stale_protected:
+            QMessageBox.information(
+                self,
+                "meshfix",
+                f"Protection needs re-check: {len(stale_protected)} protected "
+                "contour(s) no longer match the mesh.\nUse Re-check protection "
+                "in Diagnostics before Auto Repair.",
+            )
+            self._discard_pending()
+            return
         params = core.RepairParams(
             min_component_fraction=s["fragment_fraction"] / 100.0,
             max_hole_diameter=limit,
@@ -4001,6 +4465,7 @@ class MainWindow(QMainWindow):
             fill_holes=s["fill"],
             smooth=s["smooth"],
             simplify=s["simplify"],
+            policy=core.RepairPolicy(protected_loops=valid_protected),
         )
 
         def work():
@@ -4013,7 +4478,7 @@ class MainWindow(QMainWindow):
                 self.log("  • " + step)
             if report.skipped:
                 self.log("  • Skipped or rolled back: " + ", ".join(report.skipped))
-            self._last_repair_summary = repair_stage_summary(report)
+            kept_largest = False
             if len(report.large_components) > 1:
                 sizes = ", ".join(str(n) for n in report.large_components[:6])
                 answer = QMessageBox.question(
@@ -4026,7 +4491,19 @@ class MainWindow(QMainWindow):
                 )
                 if answer == QMessageBox.Yes:
                     fixed = core.keep_largest_component(fixed)
+                    kept_largest = True
                     self.log("  • Kept only the largest shell")
+            summary = repair_stage_summary(report)
+            if report.after is not None and not kept_largest:
+                items = problems_mod.build_problems(report.after, fixed)
+                counts = problems_mod.summarize(items)
+                left = counts["fix"] + counts["decide"]
+                if left or counts["keep"]:
+                    summary += (
+                        f" · Remaining: {left} to fix or review, "
+                        f"{counts['keep']} kept"
+                    )
+            self._last_repair_summary = summary
             self._stage_result(fixed, self._last_repair_summary)
 
         self._run_bg(work, done, "Repairing model")
@@ -4040,6 +4517,19 @@ class MainWindow(QMainWindow):
         trim = float(self.fill_all_trim_spin.value())
         smooth = self.fill_all_smooth_check.isChecked()
         fair = self.fill_all_fair_check.isChecked()
+        valid_protected, _ = self._protected_split(mesh)
+        allowed = None
+        if valid_protected:
+            v = np.asarray(mesh.vertices, dtype=float)
+            f = np.asarray(mesh.faces, dtype=np.int64)
+            allowed = []
+            for lp in core.real_loops(f, len(v)):
+                geom = core.snapshot_loop(v, lp)
+                if not any(core.snap_matches(s, geom) for s in valid_protected):
+                    allowed.append(list(lp))
+            if not allowed:
+                self.log("Fill Holes: every open boundary is protected")
+                return
         self.push_undo("Fill Holes")
         self._run_bg(
             lambda: core.fill_holes(
@@ -4048,6 +4538,7 @@ class MainWindow(QMainWindow):
                 trim_mm=trim,
                 smooth_edge=smooth,
                 fair=fair,
+                allowed_loops=allowed,
             ),
             self._apply_fill,
             "Filling holes",
