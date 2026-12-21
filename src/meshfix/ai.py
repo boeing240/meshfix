@@ -370,7 +370,7 @@ def _request_json(
         raise AIError(_error_message(body, exc.code)) from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         reason = getattr(exc, "reason", exc)
-        raise AIError(f"Cannot reach {url}: {reason}") from None
+        raise AIError(f"Cannot reach the AI server: {reason}") from None
     try:
         return json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):

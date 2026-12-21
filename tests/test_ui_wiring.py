@@ -11,8 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import numpy as np
 import trimesh
-from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
+from PySide6.QtCore import QEvent, QPointF, QSettings, QThread, Qt
 from PySide6.QtGui import QCloseEvent, QMouseEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from meshfix import ai, core
@@ -260,6 +261,66 @@ class MainWindowWiringTests(unittest.TestCase):
         self.assertIsNone(self.win._ai_agent)
         self.assertTrue(worker.waited)
         self.assertFalse(self.win.doc.busy)
+
+    def test_stale_ai_reply_timeout_and_stop_series(self):
+        win = self.win
+        win.ai_url_edit.setText("http://10.0.0.5:8080/v1")
+        win.ai_key_edit.setText("sk-secret")
+        win.ai_enabled_check.setChecked(False)
+        win.ai_enabled_check.setChecked(True)
+        self.pump(0.05)
+        log = win.report.toPlainText()
+        self.assertIn("AI assistant on", log)
+        self.assertNotIn("10.0.0.5", log)
+        self.assertNotIn("sk-secret", log)
+        action = ai.AISuggestion("smooth", "Smooth", {})
+        gen = win._ai_gen
+        old_stamp = (id(win.doc.mesh), win.doc.version, win.doc.revision)
+        self.agent([action])
+        self.load(sphere(3))
+        worker = DummyWorker()
+        win._ai_workers.append(worker)
+        win._finish_ai(
+            worker, "fix it", ai.AIReply("do smooth", [action]), None, gen, old_stamp
+        )
+        self.assertIsNone(win._ai_agent)
+        self.assertIsNone(win._ai_suggestion)
+        self.assertIsNone(win.doc.preview)
+        self.assertEqual(win.doc.version, 0)
+        self.assertNotIn(worker, win._ai_workers)
+        self.assertIn("Stale reply ignored", win.ai_chat.toPlainText())
+        self.assertIn("AI reply ignored", win.report.toPlainText())
+        self.agent([action])
+        timeout_worker = DummyWorker()
+        win._ai_workers.append(timeout_worker)
+        current = (id(win.doc.mesh), win.doc.version, win.doc.revision)
+        win._finish_ai(
+            timeout_worker, "fix it", None, "Cannot reach the AI server: timed out",
+            win._ai_gen, current,
+        )
+        self.assertIsNone(win._ai_agent)
+        self.assertIsNone(win.doc.preview)
+        self.assertEqual(win.doc.version, 0)
+        self.assertIn("Cannot reach the AI server", win.report.toPlainText())
+        self.assertNotIn("10.0.0.5", win.report.toPlainText())
+        self.agent([action])
+        running = DummyWorker(running=True)
+        win._ai_workers.append(running)
+        win._ai_stop()
+        self.assertEqual(win._ai_gen, gen + 1)
+        self.assertIsNone(win._ai_agent)
+        self.assertIsNone(win.doc.preview)
+        self.assertIsNone(win._ai_suggestion)
+        late = (id(win.doc.mesh), win.doc.version, win.doc.revision)
+        win._finish_ai(
+            running, "fix it", ai.AIReply("do smooth", [action]), None, gen, late
+        )
+        self.assertIsNone(win._ai_agent)
+        self.assertIsNone(win._ai_suggestion)
+        self.assertIsNone(win.doc.preview)
+        self.assertEqual(win.doc.version, 0)
+        self.assertNotIn(running, win._ai_workers)
+        self.assertIn("Stopped by user", win.ai_chat.toPlainText())
 
     def test_close_flow_preview_dirty_and_discard(self):
         saved_q = QMessageBox.question
@@ -544,6 +605,46 @@ class MainWindowWiringTests(unittest.TestCase):
         self.win._fit_view(True)
         self.assertNotEqual(tuple(cam.GetPosition()), whole)
 
+    def test_accessibility_numeric_fields_and_help(self):
+        win = self.win
+        win.set_tool("brush")
+        spin = win.hole_size_spin
+        self.assertEqual(spin.value(), 3.0)
+        spin.setFocus()
+        self.pump(0.05)
+        edit = spin.lineEdit()
+        edit.selectAll()
+        QTest.keyClicks(edit, "9.5")
+        self.pump(0.05)
+        self.assertEqual(spin.value(), 9.5)
+        QTest.keyClick(edit, Qt.Key.Key_Escape)
+        self.pump(0.05)
+        self.assertEqual(spin.value(), 3.0)
+        self.assertEqual(win.tool, "brush")
+        edit.selectAll()
+        QTest.keyClicks(edit, "1,5")
+        self.pump(0.05)
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+        self.pump(0.05)
+        self.assertEqual(spin.value(), 1.5)
+        self.assertEqual(win.tool, "brush")
+        self.assertEqual(win.doc.version, 0)
+        self.assertIsNone(win.doc.preview)
+        win.ai_enabled_check.setChecked(True)
+        self.pump(0.05)
+        win.ai_input.setFocus()
+        self.pump(0.05)
+        QTest.keyClicks(win.ai_input, "BRHP 2.5")
+        self.pump(0.05)
+        self.assertEqual(win.tool, "brush")
+        self.assertEqual(win.ai_input.text(), "BRHP 2.5")
+        keys = {sc.key().toString() for sc in win._shortcuts}
+        for seq in ("F1", "Ctrl+O", "Ctrl+Return", "Esc", "Ctrl+Shift+Z"):
+            self.assertIn(seq, keys)
+        with mock.patch.object(QMessageBox, "exec", return_value=0) as shown:
+            win._show_help()
+        self.assertEqual(shown.call_count, 1)
+
     def test_shift_right_drag_pans_without_opening_menu(self):
         def mouse(kind, x, y, mods=Qt.KeyboardModifier.NoModifier):
             return QMouseEvent(
@@ -628,6 +729,81 @@ class MainWindowWiringTests(unittest.TestCase):
                 )
             )
             self.assertGreater(dist3, dist1)
+    def test_local_actions_preview_and_empty_mask_blocks(self):
+        win = self.win
+        base = sphere(3)
+        centers = base.vertices[base.faces].mean(axis=1)
+        opened = core.delete_faces(base, centers[:, 2] > 0.8)
+        self.load(opened)
+        mesh = win.mesh
+        f = mesh.faces
+        edges = np.sort(
+            np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1
+        )
+        uniq, counts = np.unique(edges, axis=0, return_counts=True)
+        boundary_verts = np.unique(uniq[counts == 1])
+        rim = np.isin(f, boundary_verts).any(axis=1)
+        self.assertTrue(rim.any())
+        side = np.zeros(len(f), dtype=bool)
+        side[:40] = True
+        for name, mask in (
+            ("sel_fill", rim),
+            ("sel_close_end", rim),
+            ("sel_make_wall", side),
+            ("sel_smooth", side),
+            ("sel_delete", side),
+        ):
+            win._apply_selection_mask(mask)
+            self.pump(0.05)
+            getattr(win, name)()
+            self.assertTrue(self.wait_idle())
+            self.assertIsNotNone(win.doc.preview, name)
+            win._cancel_preview()
+            self.assertTrue(self.wait_idle())
+        for name in (
+            "sel_fill",
+            "sel_close_end",
+            "sel_make_wall",
+            "sel_smooth",
+            "sel_delete",
+        ):
+            win.sel_clear()
+            self.pump(0.05)
+            version = win.doc.version
+            getattr(win, name)()
+            self.pump(0.05)
+            self.assertIsNone(win.doc.preview, name)
+            self.assertEqual(win.doc.version, version, name)
+
+    def test_reset_is_history_step_and_patch_params_independent(self):
+        win = self.win
+        self.load(sphere(3))
+        original = win.mesh.vertices.copy()
+        win.smooth_combo.setCurrentIndex(2)
+        win.do_smooth()
+        self.assertTrue(self.wait_idle())
+        win._accept_preview()
+        self.assertTrue(self.wait_idle())
+        self.assertEqual(win.doc.version, 1)
+        win.reset()
+        self.assertEqual(win.doc.version, 2)
+        self.assertEqual(win.doc.state_label, "Reset")
+        win.undo()
+        self.assertEqual(win.doc.version, 1)
+        self.assertEqual(win.doc.state_label, "Smooth")
+        win.redo()
+        self.assertEqual(win.doc.version, 2)
+        self.assertEqual(win.doc.state_label, "Reset")
+        np.testing.assert_allclose(win.mesh.vertices, original, atol=1e-9)
+        win.fill_all_max_spin.setValue(12.0)
+        win.hole_size_spin.setValue(3.0)
+        self.assertEqual(win.fill_all_max_spin.value(), 12.0)
+        self.assertEqual(win.hole_size_spin.value(), 3.0)
+        win.fill_all_fair_check.setChecked(True)
+        self.assertFalse(win.fair_check.isChecked())
+        win.hole_size_spin.setValue(7.0)
+        self.assertEqual(win.fill_all_max_spin.value(), 12.0)
+
     def test_local_simplify_and_remesh_selected(self):
         self.load(sphere(3))
         mesh = self.win.mesh
@@ -686,6 +862,31 @@ class MainWindowWiringTests(unittest.TestCase):
         self.assertFalse(self.win.deviation_btn.isEnabled())
         self.assertEqual(len(self.win.plotter.scalar_bars), 0)
 
+    def test_cancel_preview_reuses_cached_diagnosis(self):
+        calls = []
+        real = core.diagnose
+
+        def counted(mesh):
+            calls.append(len(mesh.faces))
+            return real(mesh)
+
+        with mock.patch.object(core, "diagnose", side_effect=counted):
+            self.load(sphere(3))
+            self.assertEqual(len(calls), 1)
+            threads_before = len(self.win.findChildren(QThread))
+            mesh = self.win.mesh
+            grown = core.Mesh(mesh.vertices * 1.05, mesh.faces.copy())
+            self.win._stage_result(grown, "Test edit")
+            self.assertTrue(self.wait_idle())
+            self.assertEqual(len(calls), 2)
+            self.win._cancel_preview()
+            self.assertTrue(self.wait_idle())
+            self.assertEqual(len(calls), 2)
+            self.assertIsNotNone(self.win._diag)
+            self.assertFalse(self.win._analyzing)
+            self.assertEqual(self.win._diag_workers, [])
+            self.assertEqual(len(self.win.findChildren(QThread)), threads_before)
+
     def test_preview_deviation_reports_unmeasured(self):
         self.load(sphere(2))
         mesh = self.win.mesh
@@ -741,6 +942,7 @@ class MainWindowWiringTests(unittest.TestCase):
     def test_auto_repair_expectations_and_remaining_summary(self):
         mesh = pipe_wall_hole()
         self.load(mesh)
+        self.win.hole_size_spin.setValue(25.0)
         expect = self.win.repair_expect.text()
         self.assertIn("Expected:", expect)
         self.assertIn("fill 1 hole", expect)

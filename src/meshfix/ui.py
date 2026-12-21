@@ -87,8 +87,34 @@ RECT_COLORS = {
     "subtract": (0.90, 0.22, 0.21),
 }
 SPINNER = "◐◓◑◒"
+class DecimalSpinBox(QDoubleSpinBox):
+    @staticmethod
+    def _fix(text: str) -> str:
+        if "," in text and "." not in text:
+            return text.replace(",", ".")
+        return text
+
+    def validate(self, text, pos):
+        return super().validate(self._fix(text), pos)
+
+    def valueFromText(self, text):
+        return super().valueFromText(self._fix(text))
+
+    def fixup(self, text):
+        return super().fixup(self._fix(text))
+
+
 SETTINGS_ORG = "meshfix"
 SETTINGS_APP = "meshfix"
+
+
+def _settings() -> QSettings:
+    return QSettings(
+        QSettings.defaultFormat(),
+        QSettings.Scope.UserScope,
+        SETTINGS_ORG,
+        SETTINGS_APP,
+    )
 NARROW_WIDTH = 1200
 REPLACE_WIDTH = 840
 TOOL_STATUS = {
@@ -301,8 +327,10 @@ class Worker(QThread):
         self._fn = fn
 
     def run(self):
+        fn = self._fn
+        self._fn = None
         try:
-            result = self._fn()
+            result = fn()
         except Exception as exc:
             self.failed.emit(str(exc))
             return
@@ -353,6 +381,7 @@ class MainWindow(QMainWindow):
         self._worker: Worker | None = None
         self._op_label = ""
         self._diag_workers: list[tuple[int, Worker]] = []
+        self._diag_cache: dict[int, core.Diagnostics] = {}
         self._spin_index = 0
         self._mesh_actor = None
         self._last_repair_summary = ""
@@ -360,6 +389,7 @@ class MainWindow(QMainWindow):
         self._ai_workers: list[Worker] = []
         self._ai_suggestion: ai.AISuggestion | None = None
         self._ai_agent: dict | None = None
+        self._ai_gen = 0
         self._narrow_params = False
         self._layout_mode = ""
         self._responsive_ready = False
@@ -369,6 +399,8 @@ class MainWindow(QMainWindow):
         self._on_model_action_changed()
         self._build_plotter()
         self._build_shortcuts()
+        for spin in self.findChildren(QDoubleSpinBox):
+            spin.installEventFilter(self)
         self._spin_timer = QTimer(self)
         self._spin_timer.setInterval(120)
         self._spin_timer.timeout.connect(self._spin_tick)
@@ -444,7 +476,7 @@ class MainWindow(QMainWindow):
         return [(step.mesh, step.label) for step in self.doc.redo_stack]
 
     def _build_ui(self):
-        settings_store.migrate(QSettings(SETTINGS_ORG, SETTINGS_APP))
+        settings_store.migrate(_settings())
         check_icon = self._write_check_icon()
         self.setStyleSheet(
             "QPushButton:pressed { background-color: #1565c0; color: white; }"
@@ -607,7 +639,7 @@ class MainWindow(QMainWindow):
         repair_settings_layout.addWidget(self.fragments_check)
         fragment_row = QHBoxLayout()
         fragment_row.addWidget(QLabel("Smaller than:"))
-        self.fragment_spin = QDoubleSpinBox()
+        self.fragment_spin = DecimalSpinBox()
         self.fragment_spin.setRange(0.1, 50.0)
         self.fragment_spin.setDecimals(1)
         self.fragment_spin.setSingleStep(0.1)
@@ -640,7 +672,7 @@ class MainWindow(QMainWindow):
         repair_settings_layout.addWidget(self.fill_check)
         hole_row = QHBoxLayout()
         hole_row.addWidget(QLabel("Limit:"))
-        self.hole_size_spin = QDoubleSpinBox()
+        self.hole_size_spin = DecimalSpinBox()
         self.hole_size_spin.setRange(0.1, 1000.0)
         self.hole_size_spin.setDecimals(1)
         self.hole_size_spin.setSingleStep(0.5)
@@ -869,7 +901,7 @@ class MainWindow(QMainWindow):
         fill_layout.setSpacing(6)
         trim_row = QHBoxLayout()
         trim_row.addWidget(QLabel("Trim rim:"))
-        self.trim_spin = QDoubleSpinBox()
+        self.trim_spin = DecimalSpinBox()
         self.trim_spin.setRange(0.0, 100.0)
         self.trim_spin.setDecimals(1)
         self.trim_spin.setSingleStep(0.5)
@@ -899,7 +931,7 @@ class MainWindow(QMainWindow):
         close_layout.setSpacing(6)
         end_row = QHBoxLayout()
         end_row.addWidget(QLabel("End length:"))
-        self.close_end_spin = QDoubleSpinBox()
+        self.close_end_spin = DecimalSpinBox()
         self.close_end_spin.setRange(0.0, 1000.0)
         self.close_end_spin.setDecimals(1)
         self.close_end_spin.setSingleStep(1.0)
@@ -924,7 +956,7 @@ class MainWindow(QMainWindow):
         wall_layout.setSpacing(6)
         wall_row = QHBoxLayout()
         wall_row.addWidget(QLabel("Thickness:"))
-        self.wall_spin = QDoubleSpinBox()
+        self.wall_spin = DecimalSpinBox()
         self.wall_spin.setRange(0.1, 1000.0)
         self.wall_spin.setDecimals(1)
         self.wall_spin.setSingleStep(0.5)
@@ -1025,7 +1057,7 @@ class MainWindow(QMainWindow):
         fill_all_layout.setSpacing(6)
         fill_all_row = QHBoxLayout()
         fill_all_row.addWidget(QLabel("Max hole:"))
-        self.fill_all_max_spin = QDoubleSpinBox()
+        self.fill_all_max_spin = DecimalSpinBox()
         self.fill_all_max_spin.setRange(0.0, 1000.0)
         self.fill_all_max_spin.setDecimals(1)
         self.fill_all_max_spin.setSingleStep(1.0)
@@ -1040,7 +1072,7 @@ class MainWindow(QMainWindow):
         fill_all_layout.addLayout(fill_all_row)
         trim_all_row = QHBoxLayout()
         trim_all_row.addWidget(QLabel("Trim rim:"))
-        self.fill_all_trim_spin = QDoubleSpinBox()
+        self.fill_all_trim_spin = DecimalSpinBox()
         self.fill_all_trim_spin.setRange(0.0, 100.0)
         self.fill_all_trim_spin.setDecimals(1)
         self.fill_all_trim_spin.setSingleStep(0.5)
@@ -1074,7 +1106,7 @@ class MainWindow(QMainWindow):
         close_all_layout.setSpacing(6)
         close_all_row = QHBoxLayout()
         close_all_row.addWidget(QLabel("End length:"))
-        self.close_all_end_spin = QDoubleSpinBox()
+        self.close_all_end_spin = DecimalSpinBox()
         self.close_all_end_spin.setRange(0.0, 1000.0)
         self.close_all_end_spin.setDecimals(1)
         self.close_all_end_spin.setSingleStep(1.0)
@@ -1101,7 +1133,7 @@ class MainWindow(QMainWindow):
         wall_all_layout.setSpacing(6)
         wall_all_row = QHBoxLayout()
         wall_all_row.addWidget(QLabel("Thickness:"))
-        self.wall_all_spin = QDoubleSpinBox()
+        self.wall_all_spin = DecimalSpinBox()
         self.wall_all_spin.setRange(0.1, 1000.0)
         self.wall_all_spin.setDecimals(1)
         self.wall_all_spin.setSingleStep(0.5)
@@ -1227,7 +1259,7 @@ class MainWindow(QMainWindow):
         scale_layout.setSpacing(6)
         scale_row = QHBoxLayout()
         scale_row.addWidget(QLabel("Scale:"))
-        self.scale_spin = QDoubleSpinBox()
+        self.scale_spin = DecimalSpinBox()
         self.scale_spin.setRange(1.0, 10000.0)
         self.scale_spin.setDecimals(1)
         self.scale_spin.setSingleStep(10.0)
@@ -1259,7 +1291,7 @@ class MainWindow(QMainWindow):
         plane_row.addWidget(QLabel("Axis:"))
         plane_row.addWidget(self.plane_axis_combo, 1)
         plane_row.addWidget(QLabel("At:"))
-        self.plane_at_spin = QDoubleSpinBox()
+        self.plane_at_spin = DecimalSpinBox()
         self.plane_at_spin.setRange(-100000.0, 100000.0)
         self.plane_at_spin.setDecimals(2)
         self.plane_at_spin.setSingleStep(1.0)
@@ -1287,7 +1319,7 @@ class MainWindow(QMainWindow):
         remesh_layout.setSpacing(6)
         remesh_row = QHBoxLayout()
         remesh_row.addWidget(QLabel("Target edge:"))
-        self.remesh_spin = QDoubleSpinBox()
+        self.remesh_spin = DecimalSpinBox()
         self.remesh_spin.setRange(0.05, 100.0)
         self.remesh_spin.setDecimals(2)
         self.remesh_spin.setSingleStep(0.1)
@@ -1545,7 +1577,15 @@ class MainWindow(QMainWindow):
         self.ai_busy_label = QLabel("AI is thinking…")
         self.ai_busy_label.setStyleSheet("color: #ffb74d; font-size: 11px;")
         self.ai_busy_label.setVisible(False)
-        ai_body_layout.addWidget(self.ai_busy_label)
+        busy_row = QHBoxLayout()
+        busy_row.addWidget(self.ai_busy_label)
+        self.ai_stop_btn = QPushButton("Stop")
+        self.ai_stop_btn.setToolTip("Stop the AI reply or action series")
+        self.ai_stop_btn.setVisible(False)
+        self.ai_stop_btn.clicked.connect(self._ai_stop)
+        busy_row.addWidget(self.ai_stop_btn)
+        busy_row.addStretch(1)
+        ai_body_layout.addLayout(busy_row)
         ai_layout.addWidget(self.ai_body)
 
         ai_panel_layout.addWidget(self.ai_header)
@@ -1813,7 +1853,7 @@ class MainWindow(QMainWindow):
         self._build_status_bar()
 
         self.inspector_btn.toggled.connect(self._on_inspector_toggled)
-        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        settings = _settings()
         self._restore_window_state(settings)
         visible = settings.value("window/inspector_visible", True, type=bool)
         width = settings_store.inspector_width(settings)
@@ -2055,7 +2095,7 @@ class MainWindow(QMainWindow):
             self.section_axis_combo.addItem(label, key)
         self.section_axis_combo.currentIndexChanged.connect(self._on_section_changed)
         row.addWidget(self.section_axis_combo)
-        self.section_pos_spin = QDoubleSpinBox()
+        self.section_pos_spin = DecimalSpinBox()
         self.section_pos_spin.setDecimals(2)
         self.section_pos_spin.setRange(-1e6, 1e6)
         self.section_pos_spin.setSuffix(" mm")
@@ -2261,7 +2301,7 @@ class MainWindow(QMainWindow):
                 self.splitter.setSizes([max(400, total - width), width])
 
     def _save_window_state(self):
-        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        settings = _settings()
         settings.setValue("window/geometry", self.saveGeometry())
         settings.setValue("window/inspector_visible", self.inspector_btn.isChecked())
         settings.setValue("window/inspector_width", self.inspector_scroll.width())
@@ -2289,11 +2329,11 @@ class MainWindow(QMainWindow):
         def apply(checked: bool):
             content.setVisible(checked)
             header.setText(("▾ " if checked else "▸ ") + title)
-            settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+            settings = _settings()
             key = "ui/sections/" + title.strip().lower().replace(" ", "_")
             settings.setValue(key, bool(checked))
 
-        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        settings = _settings()
         key = "ui/sections/" + title.strip().lower().replace(" ", "_")
         expanded = settings.value(key, expanded, type=bool)
         header.toggled.connect(apply)
@@ -2513,6 +2553,7 @@ class MainWindow(QMainWindow):
             shortcut(QKeySequence.StandardKey.Save, self.do_save),
             shortcut(QKeySequence.StandardKey.Open, self.open_dialog),
             shortcut("Ctrl+Return", self._accept_preview),
+            shortcut("F1", self._show_help),
             shortcut("Ctrl+Enter", self._accept_preview),
             shortcut(QKeySequence(Qt.Key.Key_Escape), self._escape),
             shortcut("B", lambda: self.set_tool("brush")),
@@ -2609,13 +2650,13 @@ class MainWindow(QMainWindow):
         self._on_repair_setting_changed()
 
     def _load_repair_settings(self):
-        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        settings = _settings()
         self._apply_repair_settings(
             settings_store.repair_values(settings, REPAIR_DEFAULTS)
         )
 
     def _save_repair_settings(self):
-        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        settings = _settings()
         settings_store.save_repair_values(settings, self._repair_settings())
         settings.sync()
 
@@ -2707,7 +2748,7 @@ class MainWindow(QMainWindow):
         label.setText("Expected: " + ", ".join(parts) if parts else "")
 
     def _load_ai_settings(self):
-        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        settings = _settings()
         self.ai_enabled_check.setChecked(
             settings.value("ai/enabled", False, type=bool)
         )
@@ -2727,7 +2768,7 @@ class MainWindow(QMainWindow):
         )
 
     def _save_ai_settings(self, *_):
-        settings = QSettings(SETTINGS_ORG, SETTINGS_APP)
+        settings = _settings()
         settings.setValue("ai/enabled", self.ai_enabled_check.isChecked())
         settings.setValue("ai/url", self.ai_url_edit.text().strip())
         settings.setValue("ai/model", self.ai_model_edit.text().strip())
@@ -2737,8 +2778,9 @@ class MainWindow(QMainWindow):
     def _on_ai_toggled(self, checked: bool):
         self._save_ai_settings()
         if checked:
-            url = self.ai_url_edit.text().strip() or "not set"
-            self.log(f"AI assistant on — server: {url}")
+            self.log(
+                "AI assistant on — model state text and questions go to the configured server"
+            )
         else:
             self.log("AI assistant off — nothing is sent")
         self._update_ai_ui()
@@ -2856,6 +2898,7 @@ class MainWindow(QMainWindow):
         working = self._ai_agent is not None and not self._ai_workers
         self.ai_busy_label.setText("AI is working…" if working else "AI is thinking…")
         self.ai_busy_label.setVisible(busy)
+        self.ai_stop_btn.setVisible(busy)
         self.ai_suggest_btn.setVisible(show_suggest)
         self.ai_conn_toggle.setVisible(enabled)
         self.ai_conn_widget.setVisible(show_conn)
@@ -3047,16 +3090,36 @@ class MainWindow(QMainWindow):
             )
             return ai.chat_reply(config, messages, agent=agent, structured=True)
 
+        gen = self._ai_gen
+        stamp = (id(self.doc.mesh), self.doc.version, self.doc.revision)
         worker = Worker(work, self)
-        worker.done.connect(lambda result: self._finish_ai(worker, text, result, None))
-        worker.failed.connect(lambda msg: self._finish_ai(worker, text, None, msg))
+        worker.done.connect(
+            lambda result: self._finish_ai(worker, text, result, None, gen, stamp)
+        )
+        worker.failed.connect(
+            lambda msg: self._finish_ai(worker, text, None, msg, gen, stamp)
+        )
         self._ai_workers.append(worker)
         self._update_ai_ui()
         worker.start()
 
-    def _finish_ai(self, worker, question, result, error):
+    def _finish_ai(self, worker, question, result, error, gen=None, stamp=None):
         worker.wait(2000)
+        self._release_worker(worker)
         self._ai_workers = [w for w in self._ai_workers if w is not worker]
+        if gen is not None and gen != self._ai_gen:
+            self._update_ai_ui()
+            return
+        current = (id(self.doc.mesh), self.doc.version, self.doc.revision)
+        if stamp is not None and stamp != current:
+            self._ai_agent = None
+            self._ai_append(
+                "AI note",
+                "Stale reply ignored: the model changed while the AI was answering",
+            )
+            self.log("AI reply ignored: the model changed")
+            self._update_ai_ui()
+            return
         agent = self._ai_agent
         if error is not None:
             self._ai_show_error(error)
@@ -3175,6 +3238,18 @@ class MainWindow(QMainWindow):
         self._ai_history.append({"role": "assistant", "content": answer})
         self._ai_history = self._ai_history[-12:]
         self._set_ai_suggestion(suggestion)
+        self._update_ai_ui()
+
+    def _ai_stop(self):
+        self._ai_gen += 1
+        if self.doc.op_active:
+            self.doc.request_cancel()
+        self._ai_agent = None
+        self._set_ai_suggestion(None)
+        self._ai_append("AI note", "Stopped by user")
+        self.log("AI stopped by user")
+        self._update_busy_ui()
+        self._update_buttons()
         self._update_ai_ui()
 
     def _ai_run_next_action(self):
@@ -3394,6 +3469,7 @@ class MainWindow(QMainWindow):
         self._op_label = ""
         status = self.doc.finish_op(token)
         worker.wait(2000)
+        self._release_worker(worker)
         agent = self._ai_agent
         if status != "accepted":
             if agent is not None:
@@ -3588,6 +3664,7 @@ class MainWindow(QMainWindow):
 
     def _finish_ai_test(self, worker, models, error):
         worker.wait(2000)
+        self._release_worker(worker)
         self._ai_workers = [w for w in self._ai_workers if w is not worker]
         if error is not None:
             self.ai_conn_label.setText("Failed: " + error)
@@ -4032,12 +4109,18 @@ class MainWindow(QMainWindow):
         worker.start()
         return token
 
+    def _release_worker(self, worker) -> None:
+        if isinstance(worker, Worker):
+            worker._fn = None
+            worker.deleteLater()
+
     def _finish_bg(self, token, worker, result, on_done, error):
         if self._worker is worker:
             self._worker = None
         self._op_label = ""
         status = self.doc.finish_op(token)
         worker.wait(2000)
+        self._release_worker(worker)
         if status != "accepted":
             self._pending_label = None
             if status == "cancelled":
@@ -4391,23 +4474,35 @@ class MainWindow(QMainWindow):
             self._refresh_problems()
             self.update_status()
             return
+        revision = self.doc.revision
+        cached = self._diag_cache.get(revision)
+        if cached is not None:
+            token = self.doc.begin_diag()
+            self._diag = cached
+            self.doc.finish_diag(token)
+            self._refresh_problems()
+            self.update_status()
+            self._update_busy_ui()
+            self._update_buttons()
+            return
         token = self.doc.begin_diag()
         self._refresh_problems()
         self.update_status()
         worker = Worker(lambda: core.diagnose(mesh), self)
         worker.done.connect(
-            lambda result: self._finish_diagnose(token, worker, result, None)
+            lambda result: self._finish_diagnose(token, worker, result, None, revision)
         )
         worker.failed.connect(
-            lambda msg: self._finish_diagnose(token, worker, None, msg)
+            lambda msg: self._finish_diagnose(token, worker, None, msg, revision)
         )
         self._diag_workers.append((token, worker))
         self._update_busy_ui()
         self._update_buttons()
         worker.start()
 
-    def _finish_diagnose(self, token, worker, result, error=None):
+    def _finish_diagnose(self, token, worker, result, error=None, revision=None):
         worker.wait(2000)
+        self._release_worker(worker)
         self._diag_workers = [
             (t, w) for t, w in self._diag_workers if w is not worker
         ]
@@ -4415,6 +4510,10 @@ class MainWindow(QMainWindow):
         if status == "accepted":
             if result is not None:
                 self._diag = result
+                if revision is not None:
+                    self._diag_cache[revision] = result
+                    while len(self._diag_cache) > 4:
+                        self._diag_cache.pop(next(iter(self._diag_cache)))
                 self._update_plane_default()
             elif error is not None:
                 self.log(f"Analysis failed: {error}")
@@ -4756,6 +4855,7 @@ class MainWindow(QMainWindow):
         def done(mesh: core.Mesh):
             name = Path(path).name
             self.doc.load(mesh, name, str(path))
+            self._diag_cache.clear()
             self._pending_label = None
             self._preview_show_before = False
             self._last_repair_summary = ""
@@ -5052,7 +5152,7 @@ class MainWindow(QMainWindow):
         spins: list[QDoubleSpinBox] = []
         for label in labels:
             row.addWidget(QLabel(label))
-            spin = QDoubleSpinBox()
+            spin = DecimalSpinBox()
             spin.setRange(lo, hi)
             spin.setDecimals(2)
             spin.setSingleStep(single)
@@ -5550,7 +5650,33 @@ class MainWindow(QMainWindow):
             else (Qt.CursorShape.CrossCursor if tool != "orbit" else Qt.CursorShape.ArrowCursor)
         )
 
+    def _show_help(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("Keyboard shortcuts")
+        box.setText("Keyboard and mouse")
+        lines = [
+            "Ctrl+O  Open a model",
+            "Ctrl+S  Save a copy",
+            "Ctrl+Z / Ctrl+Shift+Z  Undo / Redo",
+            "Ctrl+Enter  Apply preview",
+            "Esc  Cancel preview, gesture or input field, then return to Orbit",
+            "Enter in a numeric field  Commit the value",
+            "B / R / H / P  Brush / Box / Hole / Part selection",
+            "F / Shift+F  Fit view / Fit selection",
+            "[ / ]  Brush size",
+            "Right click  Context menu",
+            "Left drag  Orbit; Shift+right drag  Pan; Wheel  Zoom to cursor",
+            "F1  This help",
+        ]
+        box.setInformativeText(chr(10).join(lines))
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.exec()
+
     def _escape(self):
+        focus = QApplication.focusWidget()
+        if isinstance(focus, QDoubleSpinBox) and hasattr(focus, "_focus_value"):
+            focus.setValue(focus._focus_value)
+            return
         if self.doc.preview is not None and not self._busy:
             self._cancel_preview()
             return
@@ -5816,6 +5942,10 @@ class MainWindow(QMainWindow):
         if report is not None and obj is report:
             if et in (QEvent.Resize, QEvent.LayoutRequest, QEvent.Show):
                 self._position_report_overlay()
+            return False
+        if isinstance(obj, QDoubleSpinBox):
+            if et == QEvent.Type.FocusIn:
+                obj._focus_value = obj.value()
             return False
         if obj is getattr(self, "view_area", None) and et == QEvent.Resize:
             self._position_ai_overlay()
