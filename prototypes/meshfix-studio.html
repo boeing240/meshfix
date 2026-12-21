@@ -1,0 +1,1264 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MeshFix · Студия ремонта</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px "Segoe UI",sans-serif;background:#f8fafb;color:#233342;height:100dvh;display:grid;grid-template-rows:46px 74px 1fr 30px;overflow:hidden;--a:#007d74;--l:#d9e0e5}button,input{font:inherit;color:inherit}button{border:none;background:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;border-radius:6px;padding:8px 11px;font-weight:500;white-space:nowrap}button:hover{background:#e2ebef}button:disabled{opacity:.38;cursor:default}button.active,.active:hover{background:#d9f2ee;color:#006c62}button:focus-visible{outline:2px solid #009e90}svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}header,nav,footer,.row{display:flex;align-items:center;gap:6px}header{background:#182733;color:white;padding:0 16px;gap:10px}header button:hover{background:#374957}header strong{font-size:18px;letter-spacing:-.6px;margin-right:12px}header b{margin:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}header i,nav i{height:55%;border-left:1px solid #ffffff36;margin:0 5px}header small{color:#aac0cd}.primary,.primary:hover{color:white;background:var(--a);font-weight:600}.primary:hover{background:#00695f}header .primary{background:#088d80}nav{background:white;border-bottom:1px solid var(--l);padding:5px 16px;gap:3px}nav button{flex-direction:column;min-width:80px;font-size:12px;gap:5px;padding:7px 10px}nav svg{width:25px;height:25px;stroke-width:1.5}nav i{border-color:var(--l);margin:0 12px;height:46px}nav .auto{color:var(--a);font-weight:650}main{display:grid;min-height:0;grid-template-columns:1fr clamp(305px,23vw,370px)}#view{position:relative;min-width:0;overflow:hidden;background:radial-gradient(ellipse at 50% 40%,#f9fbfc,#dce4ea);user-select:none}canvas{width:100%;height:100%;position:absolute;touch-action:none}#gl{cursor:grab}#gl:active{cursor:grabbing}#marks{pointer-events:none}.float{position:absolute;background:#fff;border:1px solid #ccd6dd;border-radius:9px;padding:4px;box-shadow:0 3px 12px #24384812;display:flex;gap:2px}.rail{left:16px;top:50%;transform:translateY(-50%);flex-direction:column}.rail button{width:42px;height:42px}.rail svg{width:22px;height:22px}.views{bottom:19px;left:50%;transform:translateX(-50%)}.views button{font-size:12px}.viewname{position:absolute;top:19px;left:21px;color:#516676;font-size:12px;letter-spacing:.3px}.viewname b{display:block;color:#304454;font-weight:600;font-size:14px;margin-bottom:3px}#axis{position:absolute;right:13px;top:13px;width:94px;height:94px;pointer-events:none}aside{background:#fff;border-left:1px solid var(--l);display:flex;flex-direction:column;min-height:0}.tabs{display:flex;padding:0 14px;border-bottom:1px solid var(--l)}.tabs button{border-radius:0;padding:16px 5px;flex:1;font-size:13px;border-bottom:3px solid transparent}.tabs .active{background:none;border-color:var(--a);font-weight:650}#panel{overflow:auto;padding:19px;flex:1}h2{font-size:19px;letter-spacing:-.4px;margin:0 0 7px}h3{font-size:14px;margin:20px 0 9px}p,small{font-size:13px;line-height:1.5;color:#607381;margin:5px 0 12px}hr{border:none;border-top:1px solid var(--l);margin:17px 0}dl{font-size:13px;display:grid;grid-template-columns:auto 1fr;gap:10px}dt{color:#607381}dd{margin:0;text-align:right;font-weight:600;font-variant-numeric:tabular-nums}.item{width:100%;justify-content:start;padding:11px 9px;white-space:normal;text-align:left;border:1px solid var(--l);margin:3px 0;gap:10px}.item span{flex:1}.item small{display:block;margin:2px 0 0;font-size:12px}.item.active{border-color:var(--a)}em{background:#fff0d9;color:#a5500a;width:25px;height:25px;border-radius:50%;font:600 13px/25px "Segoe UI";text-align:center;flex:none}.tag{background:#eef1f4;border-radius:4px;color:#456070;padding:3px 7px;font-size:12px;font-weight:500}.ok{color:var(--a);background:#e3f6f1}#actions{padding:14px 18px;border-top:1px solid var(--l);background:#fbfcfd}#actions button{width:100%;min-height:39px}#actions p{margin:0 0 10px}input{accent-color:var(--a)}input[type=range]{width:100%}input[type=number]{border:1px solid var(--l);border-radius:4px;padding:7px;width:80px}label{display:flex;align-items:center;gap:7px;font-size:13px;margin:12px 0}#context{z-index:3;flex-direction:column;min-width:185px}#context button{justify-content:start}#msg{position:absolute;bottom:78px;left:50%;transform:translateX(-50%);background:#182733;color:white;border-radius:7px;padding:10px 15px;max-width:85%}#compare{top:16px;left:50%;transform:translateX(-50%)}footer{font-size:12px;background:white;border-top:1px solid var(--l);padding:0 16px;gap:16px;color:#536674}footer span:first-child{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}[hidden]{display:none!important}.danger{color:#ac402e}.stretch{flex:1}#view.drop{outline:3px dashed var(--a);outline-offset:-6px}
+@media(max-width:1120px){nav button{min-width:55px;padding:7px 6px}nav i{margin:0 4px}nav{overflow-x:auto;padding:3px 8px}header small,.wide{display:none}.views button{padding:8px}.views{bottom:12px}}
+@media(max-width:800px){main{grid-template-columns:1fr 275px}.rail{left:5px}.views{display:none}header{gap:2px;padding:0 5px}header strong{display:none}#panel{padding:12px}}
+body{grid-template-rows:44px 35px 67px minmax(0,1fr) 28px}
+#categories{display:flex;padding:0 12px;gap:3px;align-items:stretch;background:#f0f4f6;border-bottom:1px solid var(--l);overflow-x:auto}
+#categories button{font-size:13px;border-radius:0;padding:0 15px;border-bottom:3px solid transparent}
+#categories .chosen{background:white;border-color:var(--a);font-weight:650;color:#006c62}
+#categories .native{color:#006c62}
+nav{overflow-x:auto;gap:2px;padding:3px 12px;scrollbar-width:thin}nav button{min-width:68px;padding:6px 9px;gap:4px}nav i{margin:0 6px}
+.native,.planned{position:relative}nav .native:after,nav .planned:after{position:absolute;top:3px;right:6px;font-size:10px;color:#778b99;content:'◆'}nav .planned:after{content:'◇'}
+.legend{font-size:11px;white-space:nowrap;margin:0 5px 0 12px}
+.rail button{height:36px;width:38px}.rail svg{width:20px;height:20px}
+#panel .row button{padding:7px;font-size:13px}
+#panel .xyz{width:112px;margin-left:auto}
+#panel h2{font-size:18px}
+#gl.ghost{opacity:.48}
+@media(max-width:1250px){nav button{min-width:56px;padding:5px 6px}nav i{margin:0 3px}nav .legend{display:none}#categories button{padding:0 10px}}
+@media(max-height:660px){.rail button{height:29px}body{grid-template-rows:40px 32px 61px minmax(0,1fr) 26px}.viewname{top:6px;left:8px}.viewname span{display:none}.views{bottom:4px}}
+header .repairGroup{display:flex;gap:1px}header .repairGroup button{border-radius:0;background:#078c7d;color:white;font-weight:600}header .repairGroup button:first-child{border-radius:6px 0 0 6px}header .repairGroup button:last-child{border-radius:0 6px 6px 0;padding-inline:8px}header .repairGroup button:hover{background:#007369}header button[data-a=save]{background:#344958}header button[data-a=save]:hover{background:#466172}#panel label.stage{margin:9px 0}#panel .stage input{margin:0}#panel .stage small{margin:0 0 0 auto;font-size:11px}
+@media(max-width:900px){header strong,header small,header i{display:none}header button{padding-inline:6px}}
+#quick{bottom:18px;left:50%;transform:translateX(-50%);align-items:center;max-width:96%;overflow-x:auto;z-index:2}
+#quick:not([hidden])~.views{display:none}
+#quick button{font-size:13px;padding:8px}
+#quick [data-a=selected],#categories [data-a=selected]{background:#fff0d9;color:#90430b;font-weight:650}
+#categories [data-a=selected].chosen{border-color:#df7100}
+nav [data-a=selected]{font-size:13px}
+@media(max-width:980px){#quick button{font-size:12px;padding:6px}#quick button:not([data-a=clear]) svg{display:none}#categories button{padding:0 7px}}
+#categories [data-a=smart]{font-weight:650;color:#007a71;border-right:1px solid var(--l)}
+#smartMenu{width:min(720px,94vw);max-height:90vh;padding:20px 24px;border:1px solid var(--l);border-radius:12px;color:inherit;box-shadow:0 12px 40px #172a3730}
+#smartMenu::backdrop{background:#152c4338}
+#smartMenu .smartGrid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px 16px}
+#smartMenu section:nth-child(2){grid-row:span 2}
+#smartMenu h3{margin:6px 0;color:var(--a)}
+#smartMenu section button{display:flex;width:100%;text-align:left;justify-content:start;padding:7px 4px;white-space:normal;font-size:13px}
+#pickNote{margin:8px 0 0;color:#9b4a13}
+@media(max-width:850px){#smartMenu .smartGrid{grid-template-columns:1fr 1fr}}
+#quick [data-a=fill]{color:#006f66;background:#daf4ee}
+@media(max-width:1120px){#quick button{padding:7px 6px;font-size:12px}#quick button:not([data-a=clear]) svg{display:none}}
+.scope{display:flex;gap:3px;padding:3px;background:#eef2f4;border-radius:8px;margin-bottom:10px}.scope button{flex:1;padding:8px 4px;font-size:13px}.scope button.active{background:#007d74;color:white}.scope+p{font-size:13px;margin:9px 0 15px}
+body{grid-template-rows:44px 35px 81px minmax(0,1fr) 28px}
+#tools.editing{gap:0;align-items:stretch;padding:3px 4px;overflow-x:auto}
+.toolgroup{display:flex;flex-direction:column;justify-content:center;align-items:stretch;padding-inline:clamp(3px,.7vw,15px);border-right:1px solid var(--l)}
+.toolgroup:last-child{border:0}
+.toolgroup div{display:flex;align-items:center;justify-content:space-around;gap:2px}
+.toolgroup button{font-size:12px;min-width:clamp(53px,5vw,86px);padding:4px 7px;gap:3px}
+.toolgroup strong{text-align:center;font-size:11px;font-weight:600;letter-spacing:.25px;color:#607381;padding-top:3px}
+#tools button[data-blocked]{opacity:.36;cursor:help}
+#editScope{padding:10px 16px 8px;border-bottom:1px solid var(--l);background:#fafcfd}
+#editScope .scope{margin:0 0 5px}
+#editScope small{display:block;margin:0;font-size:12px}
+#categories .legend{margin-right:12px}
+@media(max-width:1190px){.toolgroup button{font-size:11px;padding:4px 3px;min-width:48px}.toolgroup{padding-inline:4px}.toolgroup svg{width:21px;height:21px}#tools:not(.editing) button{font-size:11px;min-width:45px;padding:6px 4px}}
+@media(max-width:960px){#categories button{padding-inline:7px}.toolgroup button{min-width:42px;font-size:10px}#tools.editing{padding-inline:0}.toolgroup{padding-inline:2px}}
+@media(max-height:650px){body{grid-template-rows:39px 33px 71px minmax(0,1fr) 26px}.toolgroup svg{height:20px}.rail button{height:27px}}
+</style>
+<header><svg viewBox="0 0 28 28" style="width:29px;height:29px;color:#49debf"><path d="M2 7 14 1 26 7 26 21 14 27 2 21Z M2 7 14 14 26 7 M14 14V27 M2 21 14 14 26 21 M14 1V14"/></svg><strong>MeshFix</strong><i></i><button data-a="open">Открыть STL</button><button data-a="demo" class="wide">Пример</button><i></i><button data-a="undo" title="Отменить · Ctrl+Z"></button><button data-a="redo" title="Повторить · Ctrl+Y"></button><b id="name"></b><small>ПРОТОТИП 09</small><div class="repairGroup"><button data-a="repair" title="Авторемонт всей модели · Предпросмотр">Авторемонт</button><button data-a="settings" title="Настройки авторемонта" aria-label="Настройки авторемонта"></button></div><button class="primary" data-a="save">Экспорт STL</button><input id="file" type="file" accept=".stl" hidden></header>
+<div id="categories"></div><nav id="tools"></nav>
+<main><section id="view"><canvas aria-label="Трёхмерная модель" id="gl"></canvas><canvas id="marks"></canvas><div class="viewname"><b id="mode"></b><span id="desc"></span></div><div class="float rail" id="rail"></div><svg id="axis" viewBox="-50 -50 100 100"></svg><div class="float" id="quick" hidden></div><div class="float views" id="views"></div><div class="float" id="context" hidden></div><div class="float" id="compare" hidden></div><div id="msg" hidden></div></section><aside><div class="tabs" id="tabs"></div><div id="editScope" hidden></div><div id="panel"></div><div id="actions"></div></aside></main>
+<footer><span id="hint"></span><span id="stat"></span><span>мм</span></footer>
+<script>
+'use strict'
+const $=id=>document.getElementById(id), cv=$('gl'), ctx=$('marks').getContext('2d'), view=$('view')
+const icons={
+open:'M3 19V5H9L12 8H21V11M3 19H19L22 11H6Z',save:'M12 3V16M7 11L12 16L17 11M3 16V21H21V16',undo:'M9 5L3 11L9 17M3 11H15Q21 11 21 18',redo:'M15 5L21 11L15 17M21 11H9Q3 11 3 18',
+auto:'M3 21L15 9L12 6L1 18ZM18 2V8M15 5H21M18 13V21M14 17H22M6 2V8M3 5H9',check:'M16 16L22 22M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10M6 10L9 13L14 7',
+fill:'M2 8L12 3L22 8L12 13ZM2 12L12 17L22 12M2 16L12 21L22 16M8 6L16 11M8 11L16 6',
+smooth:'M2 8Q6 1 12 8T22 8M2 14Q6 8 12 14T22 14M2 20Q6 15 12 20T22 20',
+del:'M3 6H21M9 6V3H15V6M5 6L7 21H17L19 6M10 10V17M14 10V17',
+wire:'M12 2L22 8V17L12 22L2 17V8ZM2 8L12 13L22 8M12 13V22M2 17L12 13L22 17M12 2V13',
+slice:'M5 10V4H19V10M5 14V20H19V14M1 12L5 9H23L19 12ZM9 12V16M15 12V16',
+fit:'M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15M7 7H17V17H7Z',
+orbit:'M4 13A8 8 0 1 1 12 20M1 10L4 14L8 10M15 17L12 20L16 23M15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12',
+brush:'M9 14L18 3Q22 1 21 6L12 17M9 14Q4 13 3 21Q14 22 12 17Z',
+face:'M4 3L20 13L13 14L10 21ZM13 14L19 20',ring:'M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M17 12A5 5 0 1 1 7 12A5 5 0 1 1 17 12',
+clear:'M5 5L19 19M19 5L5 19',back:'M9 5L16 12L9 19',lock:'M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10',
+}
+const icon=k=>icons[k]?'<svg viewBox="0 0 24 24"><path d="'+icons[k]+'"/></svg>':''
+const btn=(a,t='',cl='',title=t)=>'<button data-a="'+a+'" class="'+cl+'" title="'+title+'" aria-label="'+title+'">'+icon(a)+t+'</button>'
+icons.repair=icons.auto
+icons.settings='M10 2H14L15 5L18 6L20 5L22 9L20 11V13L22 15L20 19L17 18L15 19L14 22H10L9 19L6 18L4 19L2 15L4 13V11L2 9L4 5L7 6L9 5ZM16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12'
+document.querySelectorAll('header button').forEach(b=>b.innerHTML=icon(b.dataset.a)+b.innerHTML)
+// Группы ленты и доступность функций в автономном прототипе.
+const editGroups=[
+ ['Восстановление','fill cap meshfix poisson'],
+ ['Поверхность','smoothAll simplify remesh'],
+ ['Геометрия','wall cut del'],
+ ['Очистка','loose spikes normals flip']
+]
+const groups={
+ 'Выделение':'smart | brush rect lasso ring part face | parts edges | invert clear selundo selredo',
+ 'Редактирование':editGroups.flatMap(([,items])=>items.split(' ')).join(' '),
+ 'Преобразования':'move rotate scale place',
+ 'Измерения':'distance angle diameter thickness | stats | erase',
+ 'Вид':'fit zoomsel wire normalview ghost slice | deviations | resetview'
+}
+const titles={
+ smoothAll:'Сгладить',
+ check:'Анализ',ring:'Контуры',edges:'Края',parts:'Оболочки',stats:'Параметры',wire:'Сетка',slice:'Сечение',fit:'Вписать',
+ holes:'Зашить отверстия',fill:'Один контур',cap:'Закрыть торец',wall:'Стенка',normals:'Нормали',meshfix:'MeshFix',loose:'Фрагменты',spikes:'Шипы',
+ brush:'Кисть',rect:'Рамка',lasso:'Лассо',part:'Участок',invert:'Инверсия',clear:'Снять',del:'Удалить',
+ move:'Сдвиг',rotate:'Поворот',scale:'Масштаб',place:'На основание',smooth:'Сгладить',flip:'Развернуть',simplify:'Упростить',remesh:'Перестроить',poisson:'Poisson',cut:'Обрезать',
+ distance:'Расстояние',angle:'Угол',diameter:'Диаметр',thickness:'Толщина',erase:'Сброс замера',zoomsel:'К выбору',normalview:'Ориентация',ghost:'Прозрачность',deviations:'Отклонения',resetview:'Сброс вида',assistant:'AI-помощник',
+ face:'Треугольники',orbit:'Осмотр'
+}
+const native={
+ cap:'Продолжить торец на заданную длину и закрыть крышкой. Параметры — длина в мм и выравнивание кромки.',
+ wall:'Создать оболочку с заданной толщиной. Направление — внутрь, наружу или в обе стороны.',
+ normals:'Согласовать обход граней модели и ориентацию оболочек. Для ручного изменения выделения используйте «Редактирование → Разворот».',
+ meshfix:'Исправить пересечения и повреждённую топологию. Сравните число оболочек и сохранность каналов после расчёта.',
+ loose:'Оставить только крупнейшую оболочку. В прототипе можно выбрать отдельную оболочку через «Проверка → Оболочки» и удалить её вручную.',
+ spikes:'Подтянуть одиночные шипы к поверхности. Параметр — чувствительность к выбросам.',
+ simplify:'Уменьшить число треугольников. Задайте цель в гранях и проверьте сохранность формы.',
+ remesh:'Перестроить сетку с заданной длиной ребра. Результат меняет нумерацию граней.',
+ poisson:'Полностью восстановить поверхность методом Пуассона. Возможно закрытие функциональных отверстий.',
+ cut:'Разрезать по плоскости X, Y или Z и закрыть срез. В «Вид → Сечение» можно осмотреть внутреннюю геометрию без изменения сетки.',
+ assistant:'Анализ состояния и предложения по ремонту доступны при подключении модели в настольном приложении. Этот HTML работает локально и ничего не отправляет.'
+}
+const planned={deviations:'Цветовая карта расстояний между исходной поверхностью и результатом правки.'}
+Object.assign(icons,{
+ rect:'M3 5H21V19H3ZM7 9V15H17V9Z',lasso:'M6 17C-4 9 10 0 18 5S18 21 9 18Q3 16 6 13Q10 10 10 18L7 22',
+ part:'M3 7L11 2L21 6V16L13 22L3 17ZM3 7L13 12L21 6M13 12V22M3 17L13 12',
+ invert:'M12 2A10 10 0 1 1 12 22A10 10 0 1 1 12 2V22M8 4V20M5 7V17',
+ edges:'M3 18L10 4L21 18ZM3 18L12 12L21 18M10 4L12 12',parts:'M2 6L8 3L14 6V12L8 15L2 12ZM10 17L16 21L22 18V11L17 8M2 6L8 9L14 6M8 9V15',
+ stats:'M4 3V21H22M8 17V12M13 17V5M18 17V9',
+ move:'M2 12H22M12 2V22M8 6L12 2L16 6M8 18L12 22L16 18M6 8L2 12L6 16M18 8L22 12L18 16',
+ rotate:'M4 8A9 9 0 1 1 4 16M3 3V9H9M9 10H15V16H9Z',scale:'M3 21V12H12V21ZM3 9V3H21V21H15M15 9L21 3',place:'M2 21H22M6 9H18V18H6ZM12 1V7M9 4L12 7L15 4',
+ distance:'M2 16L16 2L22 8L8 22ZM6 12L9 15M10 8L13 11M14 4L17 7',angle:'M20 3L3 20H22M10 13Q14 15 14 20',diameter:'M12 3A9 9 0 1 1 11.99 3M2 22L22 2',thickness:'M3 3V21M21 3V21M6 12H18M9 9L6 12L9 15M15 9L18 12L15 15',
+ flip:'M3 16L11 4V20ZM21 16L14 4V20ZM6 5H2V9',normalview:'M3 16L12 11L21 16L12 21ZM12 16V2M8 6L12 2L16 6',ghost:'M3 6H14V17H3ZM10 10H21V21H10ZM6 9V14',
+ cap:'M5 6Q12 0 19 6V18Q12 24 5 18ZM5 6Q12 12 19 6',wall:'M4 3H20V21H4ZM8 7H16V17H8Z',spikes:'M1 18L6 15L9 18L13 2L16 18L20 12L23 18',
+ simplify:'M3 20L12 3L21 20ZM12 3V20',cut:'M3 4H21V20H3ZM1 17L23 7',
+ poisson:'M2 12L7 4L16 2L22 10L20 18L11 22L4 18ZM7 4L11 22L22 10L2 12',
+ zoomsel:'M10 3A7 7 0 1 1 9.99 3M15 15L22 22M6 10H14M10 6V14',
+ assistant:'M3 4H21V17H11L5 22V17H3ZM8 10H9M12 10H13M16 10H17'
+})
+for(let [k,v] of Object.entries({erase:'clear',resetview:'orbit',normals:'normalview',loose:'parts',meshfix:'auto',remesh:'wire',deviations:'smooth'}))icons[k]=icons[v]
+let transformInputs={},category=0,detail='',samples=[],transparent=false,showNormals=false,strokePath=[],selectionPast=[],selectionFuture=[],relation=null
+const measurement=k=>['distance','angle','diameter','thickness'].includes(k)
+const trNames=['move','rotate','scale','place']
+const selectTools=['face','brush','rect','lasso','part','parts']
+icons.localSurface=icons.wire;icons.holes=icons.fill;icons.smoothAll=icons.smooth
+Object.assign(titles,{smart:'По признаку',selundo:'Назад',selredo:'Повтор',fill:'Зашить',cap:'Торец',smoothAll:'Сгладить',part:'Участок',face:'Грани',flip:'Разворот',del:'Удалить'})
+Object.assign(icons,{smart:icons.check,selundo:icons.undo,selredo:icons.redo})
+const appCommands=new Set(['cap','meshfix','poisson','wall','cut','loose','spikes','normals'])
+const wholeOnly=new Set(['meshfix','poisson','cut','loose','spikes','normals'])
+const localOnly=new Set(['del','flip'])
+function blockedEdit(k){
+ if(!localScope&&localOnly.has(k))return 'Доступно только для выделенных граней'
+ if(localScope&&wholeOnly.has(k))return 'Доступно только для всей модели'
+ if(localScope&&!sel.size&&!(focus>=0&&['fill','cap'].includes(k)))return 'Выберите грани модели'
+ if(k==='del'&&sel.size===m.f.length)return 'Нельзя удалить все грани'
+ if(k==='fill'&&localScope&&focus>=0&&protectedSet().has(focus))return 'Контур защищён'
+ return ''
+}
+function ribbon(){
+ $('categories').innerHTML=Object.keys(groups).map((title,i)=>btn('cat'+i,title,i===category?'chosen':'')).join('')+'<div class="stretch"></div><small class="wide legend">◆ В приложении　◇ В плане</small>'+btn('assistant','AI','native','AI-помощник · В приложении')
+ const tool=k=>{
+  if(k==='|')return '<i></i>'
+  const help=appCommands.has(k)?' · В приложении':planned[k]?' · В плане':''
+  const reason=category===1?blockedEdit(k):''
+  const caption={fill:'Зашить отверстия',cap:'Закрыть торцы',loose:'Удалить отдельные фрагменты',normals:'Исправить нормали',flip:'Развернуть нормали выделения',spikes:'Убрать шипы',smart:'Выделить по признаку · S',selundo:'Отменить выделение',selredo:'Повторить выделение'}[k]||titles[k]
+  const html=btn(k,titles[k],appCommands.has(k)?'native':planned[k]?'planned':k==='del'?'danger':'',caption+(reason?' · '+reason:help))
+  return reason?html.replace('<button ','<button data-blocked="1" '):html
+ }
+ $('tools').classList.toggle('editing',category===1)
+ $('tools').innerHTML=category===1?editGroups.map(([name,items])=>'<section class="toolgroup"><div>'+items.split(' ').map(tool).join('')+'</div><strong>'+name+'</strong></section>').join(''):Object.values(groups)[category].split(' ').map(tool).join('')+(category===2?'<small class="wide legend">Вся модель · положение, ориентация и размер</small>':'')
+}
+
+const modes={orbit:'Осмотр',ring:'Контур · H',face:'Треугольники · T',brush:'Кисть · B',rect:'Рамка · R',lasso:'Лассо · L',part:'Участок · P',clear:'Снять выделение'}
+$('rail').innerHTML=Object.entries(modes).map(([k,t])=>btn(k,'','',t)).join('')
+$('views').innerHTML=['Изометрия','Сверху','Спереди','Справа'].map((t,i)=>btn('cam'+i,t)).join('')
+$('tabs').innerHTML=btn('inspect','Диагностика')+btn('edit','Параметры')+btn('history','История')
+$('compare').innerHTML=btn('before','До')+btn('after','После')
+let timer
+function say(t){$('msg').textContent=t;$('msg').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('msg').hidden=true,3500)}
+const add=(a,b)=>a.map((v,i)=>v+b[i]),sub=(a,b)=>a.map((v,i)=>v-b[i]),mul=(a,n)=>a.map(v=>v*n),dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],len=a=>Math.hypot(...a),cross=([x,y,z],[a,b,c])=>[y*c-z*b,z*a-x*c,x*b-y*a],unit=a=>mul(a,1/(len(a)||1)),pi=Math.PI
+function builder(){
+ let p=[],f=[],map=new Map()
+ function id(v){let key=v.join(',');if(!map.has(key)){map.set(key,p.length);p.push(v)}return map.get(key)}
+ function tri(a,b,c){let i=id(a),j=id(b),k=id(c);if(i!==j&&j!==k&&i!==k)f.push([i,j,k])}
+ return {p,f,tri,quad(a,b,c,d){tri(a,b,c);tri(a,c,d)}}
+}
+function demo(){
+ const m=builder(),n=8,S=16,N=n*S,ang=2*pi/N
+ const polar=(r,a,z)=>[r*Math.cos(a),r*Math.sin(a),z].map(x=>+x.toFixed(5))
+ // Радиальный профиль фланца проходит от основания к внутренней поверхности.
+ const profile=[[49,0],[50,1],[50,8],[49,9],null,[32,9],[30,9.3],[28.6,10.2],[27.5,11.5],[27,13],[27,15]]
+ for(let j=1;j<=16;j++)profile.push([27-j*.09,15+j*1.35])
+ profile.push([25.56,38],[26.5,39],[28,39],[28.5,39.5],[28.5,42.5],[27.5,43.5],[22.5,43.5],[21.5,42.5],[21.5,1],[22.5,0],[32,0])
+ for(let j=0;j<profile.length-1;j++){
+  if(!profile[j]||!profile[j+1])continue
+  for(let i=0;i<N;i++){
+   let hole=((i-107)/3.3)**2+((j-18)/3.5)**2<1||((i-121)/2.3)**2+((j-15)/2.2)**2<1
+   if(hole)continue
+   let at=(k,l)=>polar(profile[k][0],l*ang,profile[k][1])
+   m.quad(at(j,i),at(j,i+1),at(j+1,i+1),at(j+1,i))
+  }
+ }
+ for(let k=0;k<n;k++){
+  let a=(k+.5)*S*ang,c=polar(40.5,a,0),rim=[]
+  for(let j=0;j<S;j++)rim.push([49,(k*S+j)*ang])
+  for(let j=0;j<S;j++)rim.push([49-17*j/S,(k+1)*S*ang])
+  for(let j=0;j<S;j++)rim.push([32,(k*S+S-j)*ang])
+  for(let j=0;j<S;j++)rim.push([32+17*j/S,k*S*ang])
+  const pt=(i,j)=>{
+   let [r,b]=rim[i%rim.length],q=polar(r,b,0),t=Math.atan2(q[1]-c[1],q[0]-c[0])
+   let [R,z]=[[0,9],[5,9],[4.3,8.3],[4.3,.7],[5,0],[0,0]][j]
+   return R?add(c,polar(R,t,z)):polar(r,b,z)
+  }
+  for(let i=0;i<rim.length;i++)for(let j=0;j<5;j++)m.quad(pt(i,j),pt(i+1,j),pt(i+1,j+1),pt(i,j+1))
+ }
+ return {p:m.p,f:m.f}
+}
+function readSTL(buf){
+ const d=new DataView(buf),m=builder(),n=buf.byteLength>=84?d.getUint32(80,true):0
+ function take(a){if(a.some(x=>!Number.isFinite(x)||Math.abs(x)>1e12))throw Error('Некорректные координаты');m.tri(a.slice(0,3),a.slice(3,6),a.slice(6))}
+ if(n&&84+n*50<=buf.byteLength){
+  if(n>400000)throw Error('Лимит прототипа — 400 000 граней')
+  for(let i=0;i<n;i++)take(Array.from({length:9},(_,j)=>d.getFloat32(96+i*50+j*4,true)))
+ }else{
+  let a=[]
+  for(let v of new TextDecoder().decode(buf).matchAll(/\bvertex\s+(\S+)\s+(\S+)\s+(\S+)/gi)){
+   a.push(+v[1],+v[2],+v[3]);if(a.length===9){take(a);a=[]}
+   if(m.f.length>400000)throw Error('Лимит прототипа — 400 000 граней')
+  }
+  if(a.length)throw Error('Неполная грань STL')
+ }
+ if(!m.f.length)throw Error('Не удалось прочитать треугольники STL')
+ return {p:m.p,f:m.f}
+}
+function binary({p,f}){
+ let buf=new ArrayBuffer(84+50*f.length),d=new DataView(buf)
+ d.setUint32(80,f.length,true)
+ f.forEach(([i,j,k],l)=>{
+  let a=p[i],b=p[j],c=p[k],v=unit(cross(sub(b,a),sub(c,a))).concat(a,b,c)
+  v.forEach((x,t)=>d.setFloat32(84+l*50+t*4,x,true))
+ })
+ return buf
+}
+function analyze({p,f}){
+ let edges=new Map(),num=p.length,lo=[Infinity,Infinity,Infinity],hi=lo.map(x=>-x),bad=0
+ for(let face of f)for(let k=0;k<3;k++){
+  let a=face[k],b=face[(k+1)%3],key=Math.min(a,b)*num+Math.max(a,b)
+  for(let j=0;j<3;j++){lo[j]=Math.min(lo[j],p[a][j]);hi[j]=Math.max(hi[j],p[a][j])}
+  let old=edges.get(key)
+  if(old===0)bad++
+  else if(old===a*num+b+1)bad++
+  edges.set(key,old===undefined?a*num+b+1:0)
+ }
+ let next=new Map(),incoming=new Set(),loops=[]
+ for(let e of edges.values())if(e){
+  let a=Math.floor((e-1)/num),b=(e-1)%num
+  if(next.has(a)||incoming.has(b))bad++
+  next.set(a,b);incoming.add(b)
+ }
+ while(next.size){
+  let start=next.keys().next().value,i=start,ids=[]
+  while(next.has(i)){ids.push(i);let j=next.get(i);next.delete(i);i=j}
+  if(i!==start||ids.length<3){bad++;continue}
+  let c=mul(ids.reduce((s,i)=>add(s,p[i]),[0,0,0]),1/ids.length),r=0,normal=[0,0,0]
+  for(let [k,i] of ids.entries()){
+   let v=sub(p[i],c),w=sub(p[ids[(k+1)%ids.length]],c)
+   r=Math.max(r,len(v));normal=add(normal,cross(v,w))
+  }
+  let ok=ids.every((i,k)=>dot(normal,cross(sub(p[i],c),sub(p[ids[(k+1)%ids.length]],c)))>0)
+  loops.push({ids,c,r,ok})
+ }
+ return {loops,bad,size:sub(hi,lo),center:mul(add(lo,hi),.5)}
+}
+function patch(m,targets){
+ let p=m.p.slice(),f=m.f.slice()
+ for(let {ids,c,ok} of targets){
+  if(!ok)throw Error('Сложный контур. Прототип поддерживает простые заплатки.')
+  let j=p.push(c)-1
+  ids.forEach((a,k)=>f.push([ids[(k+1)%ids.length],a,j]))
+ }
+ return {p,f}
+}
+function smoothing(m,sel,count){
+ let adj=new Map(),inside=new Set()
+ for(let i of sel)for(let a of m.f[i])inside.add(a)
+ m.f.forEach((face,i)=>{if(!sel.has(i))for(let a of face)inside.delete(a)})
+ for(let i of sel)for(let a of m.f[i])if(inside.has(a)){
+  if(!adj.has(a))adj.set(a,new Set())
+  for(let b of m.f[i])if(b!==a)adj.get(a).add(b)
+ }
+ if(!adj.size)throw Error('Расширьте выделение кистью. Край области закреплён.')
+ let p=m.p.slice()
+ for(let j=0;j<count;j++){
+  let out=p.slice()
+  for(let [i,ns] of adj){
+   let c=[0,0,0];for(let b of ns)c=add(c,p[b])
+   out[i]=add(mul(p[i],.6),mul(c,.4/ns.size))
+  }
+  p=out
+ }
+ return {p,f:m.f}
+}
+const gl=cv.getContext('webgl2',{antialias:false,alpha:true,preserveDrawingBuffer:true})
+if(!gl){$('msg').hidden=false;$('msg').textContent='Для просмотра необходим WebGL 2. Проверьте аппаратное ускорение браузера.';throw Error('WebGL2')}
+const pr=gl.createProgram()
+function shader(type,src){let s=gl.createShader(type);gl.shaderSource(s,'#version 300 es\n'+src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(pr,s)}
+shader(gl.VERTEX_SHADER,`
+layout(location=0) in vec3 pos;
+layout(location=1) in vec3 norm;
+layout(location=2) in float selected;
+uniform vec3 X,Y,Z,C;
+uniform vec2 scale,offset;
+uniform float range;
+out vec3 N,B;
+out float h;
+flat out int id;
+flat out float mark;
+void main(){
+ vec3 p=pos-C;
+ gl_Position=vec4(vec2(dot(X,p),dot(Y,p))*scale+offset,-dot(Z,p)/range,1.);
+ N=vec3(dot(X,norm),dot(Y,norm),dot(Z,norm));
+ B=vec3(gl_VertexID%3==0,gl_VertexID%3==1,gl_VertexID%3==2);
+ id=gl_VertexID/3+1;mark=selected;h=p.z;
+}`)
+shader(gl.FRAGMENT_SHADER,`
+precision highp float;
+precision highp int;
+in vec3 N,B;
+in float h;
+flat in int id;
+flat in float mark;
+uniform float cut;
+uniform bool wire,pick,orientation,ghost;
+out vec4 color;
+void main(){
+ if(h>cut)discard;
+ if(pick){color=vec4(float(id&255),float((id>>8)&255),float((id>>16)&255),255.)/255.;return;}
+ vec3 n=normalize(N);if(n.z<0.)n=-n;
+ float key=max(0.,dot(n,normalize(vec3(-.55,.8,.55))));
+ float rim=pow(1.-abs(n.z),3.);
+ float light=.48+.53*key+.15*n.y+.09*n.x+.11*rim;
+ vec3 tint=vec3(.69,.78,.85);
+ if(mark>.5)tint=mark>1.5?vec3(.16,.97,.74):vec3(1.,.61,.19);
+ vec3 col=tint*light+.14*pow(max(0.,dot(n,normalize(vec3(-.3,.51,.82)))),18.);
+ vec3 edge=smoothstep(vec3(0.),fwidth(B)*1.25,B);
+ if(wire)col=mix(vec3(.12,.21,.27),col,min(min(edge.x,edge.y),edge.z)*.85+.15);
+ if(!gl_FrontFacing && mark<.5)col*=.53; if(orientation)col=gl_FrontFacing?vec3(.16,.62,.85)*light:vec3(1.,.28,.15);color=vec4(col,ghost ? .36 : 1.);
+}`)
+gl.linkProgram(pr);if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(pr))
+gl.useProgram(pr);gl.enable(gl.DEPTH_TEST);gl.disable(gl.DITHER)
+let buffers=[0,1,2].map((_,i)=>{let b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.vertexAttribPointer(i,i===2?1:3,gl.FLOAT,false,0,0);gl.enableVertexAttribArray(i);return b})
+const u=k=>gl.getUniformLocation(pr,k)
+let m,d,nameFile,historyList=[],cursor=0,saved,sel=new Set(),focus=-1,mode='orbit',tab='inspect',wire=false,slice=false,level=65,radius=26,iterations=4,limit=12,trial=null,before=false,example,az,el,zoom,pan,center,extent,W,H,D,X,Y,Z,px,dirty=true,lastMesh,paint,pointer,drag,markers=[]
+const mesh=()=>trial&&!before?trial.model:m
+function upload(model){
+ let {f,p}=model,n=f.length*9,positions=new Float32Array(n),normals=new Float32Array(n)
+ f.forEach(([i,j,k],q)=>{
+  let a=p[i],b=p[j],c=p[k],v=unit(cross(sub(b,a),sub(c,a)))
+  positions.set(a,q*9);positions.set(b,q*9+3);positions.set(c,q*9+6)
+  for(let t=0;t<3;t++)normals.set(v,q*9+3*t)
+ })
+ ;[positions,normals].forEach((a,i)=>{gl.bindBuffer(gl.ARRAY_BUFFER,buffers[i]);gl.bufferData(gl.ARRAY_BUFFER,a,gl.STATIC_DRAW)})
+ lastMesh=model;dirty=true
+}
+function project(v){let a=sub(v,center);return [W/2+pan[0]+px*dot(a,X),H/2+pan[1]-px*dot(a,Y)]}
+function draw(pick=false){
+ if(!m)return
+ let model=mesh()
+ if(lastMesh!==model)upload(model)
+ if(dirty){
+  paint=new Float32Array(model.f.length*3)
+  if(trial?.surface){
+   const marks=model===m?(trial.type==='smooth'?sel:null):trial.tags
+   if(marks)for(let i of marks)paint.fill(model===m?1:2,i*3,i*3+3)
+  }else if(model===m||trial?.type==='smooth')for(let i of sel)paint.fill(1,i*3,i*3+3)
+  if(model!==m&&trial.type==='fill')paint.fill(2,m.f.length*3)
+  if(model!==m&&trial.type==='repair')paint.fill(2,trial.addedFrom*3)
+  gl.bindBuffer(gl.ARRAY_BUFFER,buffers[2]);gl.bufferData(gl.ARRAY_BUFFER,paint,gl.DYNAMIC_DRAW);dirty=false
+ }
+ X=[Math.cos(az),Math.sin(az),0];Z=[Math.sin(az)*Math.cos(el),-Math.cos(az)*Math.cos(el),Math.sin(el)];Y=cross(Z,X)
+ px=Math.min(W*.78,H*.74)*zoom/extent
+ gl.viewport(0,0,cv.width,cv.height);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT)
+ for(let [k,v] of Object.entries({X,Y,Z,C:center}))gl.uniform3fv(u(k),v)
+ gl.uniform2f(u('scale'),2*px/W,2*px/H);gl.uniform2f(u('offset'),2*pan[0]/W,-2*pan[1]/H)
+ gl.uniform1f(u('range'),extent*3);gl.uniform1f(u('cut'),slice?d.center[2]+d.size[2]*(level/100-.5)-center[2]:extent*3)
+ gl.uniform1i(u('orientation'),showNormals);gl.uniform1i(u('wire'),wire);gl.uniform1i(u('pick'),pick);gl.uniform1i(u('ghost'),transparent&&!pick)
+ if(transparent&&!pick){
+  gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA)
+  gl.disable(gl.DEPTH_TEST)
+ }
+ gl.drawArrays(gl.TRIANGLES,0,model.f.length*3)
+ gl.disable(gl.BLEND);gl.enable(gl.DEPTH_TEST)
+ if(pick)return
+ ctx.setTransform(D,0,0,D,0,0);ctx.clearRect(0,0,W,H);markers=[]
+ if(!trial&&tab==='inspect'||trial?.choice)d.loops.forEach(({ids,c},i)=>{
+  if(trial?.choice&&!trial.choice.hits.includes(i))return
+  if(!trial&&i>79&&i!==focus)return
+  let color=trial?.choice?(trial.choice.chosen.has(i)?'#00776d':'#596779'):protectedSet().has(i)?'#00776d':i===focus?'#dc4700':'#ec8510'
+  ctx.strokeStyle=color;ctx.lineWidth=i===focus?4:2;ctx.beginPath()
+  ids.forEach(j=>ctx.lineTo(...project(m.p[j])));ctx.closePath();ctx.stroke()
+  let [x,y]=project(c),tx=x+(x<W/2?-38:38),ty=y-38
+  ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(tx,ty);ctx.stroke()
+  ctx.beginPath();ctx.arc(tx,ty,12,0,pi*2);ctx.fillStyle=color;ctx.fill()
+  ctx.fillStyle='white';ctx.textAlign='center';ctx.font='bold 12px Segoe UI';ctx.fillText(i+1,tx,ty+4);if(!trial)markers.push([tx,ty,i])
+ })
+ if(pointer&&mode==='brush'&&!trial){ctx.strokeStyle='#007d74';ctx.lineWidth=1.5;ctx.fillStyle='#22d3bb25';ctx.beginPath();ctx.arc(...pointer,radius,0,pi*2);ctx.fill();ctx.stroke()}
+ overlay();$('axis').innerHTML=['#c15549','#278957','#287ad1'].map((col,i)=>'<path d="M0 0L'+X[i]*29+' '+(-Y[i]*29)+'" stroke="'+col+'"/><text x="'+X[i]*39+'" y="'+(-Y[i]*39+4)+'" fill="'+col+'" text-anchor="middle" stroke="none" font-size="12" font-weight="bold">'+'XYZ'[i]+'</text>').join('')
+}
+function resize(){W=view.clientWidth;H=view.clientHeight;D=Math.min(2,devicePixelRatio);for(let c of [cv,$('marks')]){c.width=W*D;c.height=H*D}draw()}
+function pickAt(x,y,r){
+ draw(true)
+ let a=Math.max(0,Math.floor((x-r)*D)),b=Math.max(0,Math.floor((H-y-r)*D)),w=Math.min(cv.width-a,Math.ceil(2*r*D)),h=Math.min(cv.height-b,Math.ceil(2*r*D))
+ let ids=new Set()
+ if(w>0&&h>0){
+  let ar=new Uint8Array(w*h*4);gl.readPixels(a,b,w,h,gl.RGBA,gl.UNSIGNED_BYTE,ar)
+  for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+   let k=(i+j*w)*4;if(ar[k+3]!==255||(a+i-x*D)**2+(b+j-(H-y)*D)**2>(r*D)**2)continue
+   let id=ar[k]+ar[k+1]*256+ar[k+2]*65536-1
+   if(id>=0&&id<m.f.length)ids.add(id)
+  }
+ }
+ return ids
+}
+
+const protectedSet=()=>historyList[cursor].locks
+const fmt=n=>n.toLocaleString('ru-RU',{maximumFractionDigits:2})
+const targets=(max=limit)=>d.loops.filter((l,i)=>!protectedSet().has(i)&&l.ok&&l.r*2<=max)
+const stages=['Очистка и сварка','Удаление фрагментов','Топология и нормали','Самопересечения','Зашивка отверстий','Шипы и сглаживание','Упрощение']
+let enabled=stages.map(()=>true),repairLimit=3
+// Область и параметры общие для ленты и контекстных команд.
+const surfaceOps=['smoothAll','simplify','remesh','poisson','cut']
+let localScope=false,surfaceOp='smoothAll',reducePct=20,edgeMM=2
+function openSurface(op=surfaceOp,local=sel.size>0){
+ if(!surfaceOps.includes(op))return
+ category=1;tab='details';detail=surfaceOp=op;localScope=local
+ mode='orbit';focus=-1;render();$('panel').scrollTop=0
+}
+function surfaceInfo(k){
+ const n=localScope?sel.size:m.f.length
+ let text='<h2>'+titles[k]+'</h2>'
+ if(localScope&&!n)return [text+'<p>Выберите грани кистью, рамкой или по признаку. Операция не перейдёт на всю модель автоматически.</p>',btn('brush','Выбрать кистью')+btn('smart','Выделить по признаку')]
+ if(k==='poisson'||k==='cut')return [text+'<span class="tag">'+(localScope?'Локальный режим недоступен':'В настольном MeshFix')+'</span><p>'+(localScope?(k==='cut'?'Срез и крышка требуют всей модели.':'Для локального восстановления требуется расчёт заплатки со стыковкой краёв. Вся модель не будет перестроена.'):native[k])+'</p>',btn('inspect','К проверке')]
+ const params={
+  smoothAll:['Итерации',iterations,1,20,'Соседние невыбранные грани и открытые края закреплены. Сглаживание может изменить форму участка.'],
+  simplify:['Убрать до, %',reducePct,1,80,'Один проход по почти плоским участкам. Граница области и изломы закреплены. Фактическое уменьшение может быть меньше цели.'],
+  remesh:['Ребро длиннее, мм',edgeMM,.001,100000,'Уплотнение за один проход. Длинные общие рёбра делятся только внутри области. Это упрощённый вариант перестроения.']
+ }[k]
+ text+='<hr><label>'+params[0]+'<input id="surfaceValue" type="number" step="'+(k==='remesh'?'any':'1')+'" min="'+params[2]+'" max="'+params[3]+'" value="'+params[1]+'"></label><p>'+params[4]+'</p>'
+ return [text,'<p>Сначала откроется предпросмотр.</p>'+btn('runSurface',localScope?'Обработать выделение':'Обработать всю модель','primary')+btn(localScope?'selected':'inspect',localScope?'К выделению':'К проверке')]
+}
+// Одно ребро на треугольник, всегда с обеих сторон. Нет висячих вершин.
+function refineRegion(ids){
+ const p=m.p.slice(),f=m.f.slice(),taken=new Set(),tags=new Set(),list=adjacent()
+ for(const i of ids){
+  if(taken.has(i))continue
+  let best=edgeMM,split=null
+  for(const j of list[i]){
+   if(taken.has(j)||!ids.has(j))continue
+   const common=m.f[i].filter(v=>m.f[j].includes(v))
+   if(common.length!==2)continue
+   const [a,b]=common,size=len(sub(p[a],p[b]))
+   if(size>best){best=size;split={a,b,j}}
+  }
+  if(!split)continue
+  if(f.length+2>400000)throw Error('Получится более 400 000 граней. Уменьшите область.')
+  const {a,b,j}=split,mid=p.push(mul(add(p[a],p[b]),.5))-1
+  for(const t of [i,j]){
+   const face=m.f[t],k=face.findIndex(v=>v!==a&&v!==b),c=face[k]
+   f[t]=[c,face[(k+1)%3],mid];f.push([c,mid,face[(k+2)%3]])
+   tags.add(t);tags.add(f.length-1);taken.add(t)
+  }
+ }
+ if(!tags.size)throw Error('Нет подходящих внутренних рёбер. Расширьте область или уменьшите порог.')
+ const mapped=new Set(ids)
+ for(let i=m.f.length;i<f.length;i++)mapped.add(i)
+ return {out:{p,f},tags,mapped}
+}
+// Консервативное схлопывание независимых рёбер без перемещения соседних вершин.
+function simplifyRegion(ids){
+ const {p,f}=m,incident=new Map(),fixed=new Set(),busy=new Set(),replace=new Map()
+ for(const l of d.loops)for(const v of l.ids)fixed.add(v)
+ f.forEach((face,i)=>{for(const v of face){
+  if(!ids.has(i)){fixed.add(v);continue}
+  if(!incident.has(v))incident.set(v,[])
+  incident.get(v).push(i)
+ }})
+ const budget=Math.floor(ids.size*reducePct/200)
+ const neighbours=v=>{let s=new Set();for(const i of incident.get(v))for(const u of f[i])if(u!==v)s.add(u);return s}
+ for(const [v,star] of incident){
+  if(replace.size>=budget)break
+  if(fixed.has(v)||busy.has(v)||star.length<3)continue
+  const axis=normal(star[0]),ring=neighbours(v)
+  if(star.length!==ring.size||star.some(i=>dot(normal(i),axis)<.999999))continue
+  for(const u of ring){
+   if(busy.has(u)||fixed.has(u))continue
+   const shared=[...neighbours(u)].filter(a=>ring.has(a))
+   if(shared.length!==2||star.filter(i=>f[i].includes(u)).length!==2)continue
+   if(incident.get(u).some(i=>shared.every(a=>f[i].includes(a))))continue
+   const valid=star.every(i=>{
+    if(f[i].includes(u))return true
+    let [a,b,c]=f[i].map(j=>p[j===v?u:j])
+    return dot(axis,cross(sub(b,a),sub(c,a)))>1e-12
+   })
+   if(!valid)continue
+   replace.set(v,u);busy.add(v);for(const a of ring)busy.add(a);break
+  }
+ }
+ if(!replace.size)throw Error('Нет безопасных сокращений. Выберите более крупный плоский участок или повысьте процент.')
+ const faces=[],tags=new Set(),mapped=new Set()
+ f.forEach((face,i)=>{
+  if(!ids.has(i)){faces.push(face);return}
+  const out=face.map(v=>replace.get(v)??v)
+  if(new Set(out).size<3)return
+  mapped.add(faces.length)
+  if(face.some(v=>replace.has(v)))tags.add(faces.length)
+  faces.push(out)
+ })
+ return {out:{p,f:faces},tags,mapped}
+}
+function surfacePreview(k,local){
+ if(trial||!['smoothAll','simplify','remesh'].includes(k))return
+ if(local&&!sel.size)throw Error('Сначала выделите область')
+ if(d.bad)throw Error('Сначала проверьте топологию модели')
+ const ids=local?sel:new Set(m.f.keys())
+ let out,tags,mapped
+ if(k==='smoothAll'){
+  if(!Number.isInteger(iterations)||iterations<1||iterations>20)throw Error('Выберите от 1 до 20 итераций')
+  out=smoothing(m,ids,iterations)
+  for(const l of d.loops)for(const v of l.ids)out.p[v]=m.p[v]
+  tags=local?new Set(ids):null;mapped=tags
+ }else if(k==='simplify'){
+  if(!Number.isInteger(reducePct)||reducePct<1||reducePct>80)throw Error('Укажите процент от 1 до 80')
+  ;({out,tags,mapped}=simplifyRegion(ids))
+ }else{
+  if(!Number.isFinite(edgeMM)||edgeMM<.001||edgeMM>100000)throw Error('Проверьте длину ребра')
+  ;({out,tags,mapped}=refineRegion(ids))
+ }
+ const diag=analyze(out)
+ if(diag.bad||diag.loops.length!==d.loops.length)throw Error('Проверка границ не пройдена. Исходная сетка сохранена.')
+ const area=local?'Выделение':'Вся модель',delta=out.f.length-m.f.length
+ trial={model:out,diag,label:titles[k]+' · '+area,type:local?'smooth':'global',locks:matchLocks(diag),surface:true,tags,nextMask:local?mapped:null,op:k,
+  scopeNote:area+' · граней '+fmt(ids.size)+' → '+fmt(ids.size+delta)+(k==='smoothAll'?' · итераций '+iterations:' · включите сетку для сравнения')}
+ before=false;render();$('panel').scrollTop=0
+}
+
+function repairPreview(){
+ const report=[],seen=new Set()
+ let removed=0
+ const f=enabled[0]?m.f.filter(face=>{
+  const [a,b,c]=face.map(i=>m.p[i])
+  const key=face.slice().sort((i,j)=>i-j).join(',')
+  if(seen.has(key)||len(cross(sub(b,a),sub(c,a)))===0){removed++;return false}
+  seen.add(key);return true
+ }):m.f
+ if(!f.length)throw Error('Очистка оставила бы пустую модель')
+ report.push(enabled[0]?'Удалено повторных и нулевых граней: '+removed:'Очистка выключена')
+ const cleaned={p:m.p,f},base=removed?analyze(cleaned):d
+ const keep=matchLocks(base)
+ const eligible=enabled[4]&&repairLimit>0&&!base.bad&&base.loops.length<=200
+ const list=eligible?base.loops.filter((l,i)=>!keep.has(i)&&l.ok&&l.r*2<=repairLimit):[]
+ const out=list.length?patch(cleaned,list):cleaned,diag=list.length?analyze(out):base
+ const locks=matchLocks(diag)
+ if(diag.bad>d.bad)throw Error('Результат ухудшает топологию. Изменения отклонены.')
+ report.push(!enabled[4]||!repairLimit?'Зашивка выключена':eligible?'Закрыто контуров: '+list.length:'Сложные границы пропущены')
+ report.push('Проверка границ: '+d.loops.length+' → '+diag.loops.length)
+ const unavailable=stages.filter((s,i)=>i!==0&&i!==4&&enabled[i])
+ if(unavailable.length)report.push('Не выполнено в браузере: '+unavailable.join(', ').toLowerCase())
+ trial={model:out,diag,label:'Авторемонт · прототип',type:'repair',locks,report,unchanged:!removed&&!list.length,addedFrom:f.length}
+ before=false;render();$('panel').scrollTop=0
+}
+function matchLocks(diag){
+ const locks=new Set()
+ for(let i of protectedSet()){
+  let orig=d.loops[i].ids,first=orig[0]
+  let index=diag.loops.findIndex(l=>{let k=l.ids.indexOf(first);return k>=0&&l.ids.length===orig.length&&orig.every((a,j)=>a===l.ids[(j+k)%orig.length])})
+  if(index<0)throw Error('Нельзя сохранить защищённый контур')
+  locks.add(index)
+ }
+ return locks
+}
+function repairStatus(){
+ const blocked=!enabled[0]&&!(enabled[4]&&repairLimit>0)?'Включите доступный этап':''
+ return {blocked,message:blocked||'Область обработки — вся модель'}
+}
+function repairPanel(settings){
+ let html='<h2>'+(settings?'Настройки авторемонта':'Авторемонт')+'</h2><p>Вся модель · Защищено контуров: '+protectedSet().size+'</p><p>В прототипе доступны очистка граней, простые заплатки и проверка границ. Полный ремонт выполняет настольный MeshFix.</p>'
+ if(settings){
+  html+=stages.map((title,i)=>'<label class="stage"><input type="checkbox" data-stage="'+i+'" '+(enabled[i]?'checked':'')+'>'+title+(i===4||i===0?'':'<small>макет</small>')+'</label>'+(i===4?'<label>Лимит, мм <input id="repairLimit" type="number" step="any" min="0" value="'+repairLimit+'" '+(enabled[i]?'':'disabled')+'></label>':'')).join('')
+  html+='<p>Проверка результата обязательна. Настройки действуют в этой вкладке.</p>'+btn('defaults','Сбросить настройки')
+ }else{
+  html+='<h3>Этапы ремонта</h3>'+stages.map((t,i)=>'<p>'+(enabled[i]?'✓ ':'— ')+t+(i===4?' до '+fmt(repairLimit)+' мм':i===0?'':' ◆')+'</p>').join('')+'<p>Итоговая проверка качества</p>'+btn('settings','Настроить этапы')
+ }
+ return [html,'<p id="repairSummary">'+repairStatus().message+'</p>'+btn('runRepair','Предпросмотр ремонта','primary')+btn('inspect','К проверке')]
+}
+function fit(){center=d.center;extent=Math.max(...d.size)||1;zoom=1;pan=[0,0]}
+function camera(k){[az,el]=[[.62,.61],[0,pi/2],[0,0],[pi/2,0]][k];fit()}
+function reset(){category=0;surfaceOp='smoothAll';localScope=false;transformInputs={};detail='';samples=[];selectionPast=[];selectionFuture=[];strokePath=[];relation=null;sel.clear();trial=null;focus=-1;before=false;dirty=true;mode='orbit';tab='inspect';$('context').hidden=true}
+function load(model,n,isDemo=false){
+ let diag=analyze(model)
+ reset();m=model;d=diag;nameFile=n;example=isDemo;historyList=[{model,label:'Исходная модель',locks:new Set()}];cursor=0;saved=m;transparent=showNormals=false;slice=false;wire=false;limit=isDemo?12:3;camera(0);render()
+}
+function restore(i){
+ if(!historyList[i])return
+ reset();cursor=i;m=historyList[i].model;d=analyze(m);if(len(sub(d.center,center))>extent||Math.max(...d.size)>extent*2)fit();render()
+}
+function selectLoop(i,close=false){
+ if(!d.loops[i])return
+ focus=i;sel.clear();dirty=true;tab='inspect';mode='orbit';selectionReady()
+ if(close){let l=d.loops[i];center=l.c;zoom=Math.min(60,extent/(l.r*4));pan=[0,0]}
+ render()
+}
+// Match core._selected_loops: a single selected rim vertex is enough.
+function selectedRims(){
+ const vertices=new Uint8Array(m.p.length),hits=[]
+ for(let id of sel)for(let v of m.f[id])vertices[v]=1
+ d.loops.forEach((loop,i)=>{
+  if(loop.ids.some(v=>vertices[v]))hits.push(i)
+ })
+ return hits
+}
+function localFillChoice(){
+ const hits=selectedRims()
+ if(!hits.length)throw Error('Выделение не касается края отверстия. Удерживая Ctrl, добавьте грань на кромке.')
+ if(hits.length>200)throw Error('Выделено более 200 контуров. Уточните область зашивки.')
+ const chosen=new Set(hits.filter(i=>!protectedSet().has(i)&&d.loops[i].ok))
+ if(!chosen.size)throw Error('Все затронутые контуры защищены или слишком сложны для простой заплатки. Выделение сохранено.')
+ return {hits,chosen}
+}
+function preview(type,max=limit,choice=null){
+
+ if(trial&&!choice)return
+ let model,label
+ if(type==='auto'||type==='fill'){
+  if(type==='fill'&&sel.size)choice=choice||localFillChoice()
+  if(!choice&&type==='fill'&&focus<0&&tab!=='inspect'){tab='inspect';mode='ring';render();say('Укажите контур для зашивки');return}
+  let list=choice?[...choice.chosen].map(i=>d.loops[i]):type==='auto'?targets(max):focus>=0&&!protectedSet().has(focus)?[d.loops[focus]]:[]
+  if(choice&&!list.length)throw Error('Оставьте хотя бы один контур или отмените просмотр.')
+  if(!list.length){tab='inspect';mode='orbit';render();say('Выберите незакреплённый контур на модели или в списке');return}
+  if(d.bad)throw Error('Есть неоднозначные границы. Зашивка заблокирована.')
+  model=patch(m,list);label=(choice?'По выделению':'Зашивка')+' · '+list.length+' конт.'
+  type='fill'
+ }else{
+  if(!sel.size){tab='edit';mode='brush';render();say('Выделите участок кистью');return}
+  let border=new Set([...protectedSet()].flatMap(i=>d.loops[i].ids))
+  if([...sel].some(i=>m.f[i].some(v=>border.has(v))))throw Error('В выделении есть защищённая граница')
+  if(type==='del'){
+   if(sel.size===m.f.length)throw Error('Нельзя удалить все грани')
+   model={p:m.p,f:m.f.filter((_,i)=>!sel.has(i))};label='Удаление · '+fmt(sel.size)+' граней'
+  }else{model=smoothing(m,sel,iterations);label='Сглаживание · '+iterations+' ит.'}
+ }
+ let diag=analyze(model),locks=matchLocks(diag)
+ if(choice){tab='edit';detail=''}
+ else if(tab==='details'||type==='fill'){tab=type==='fill'?'inspect':'edit';mode='orbit'}
+ trial={model,diag,label,type,locks,choice};before=false;render()
+}
+
+// Общие рёбра задают смежность даже у раздельных оболочек с одной общей вершиной.
+function adjacent(){
+ if(relation?.faces===m.f)return relation.list
+ let list=m.f.map(()=>[]),seen=new Map()
+ m.f.forEach((face,i)=>face.forEach((a,k)=>{
+  let b=face[(k+1)%3],key=Math.min(a,b)*m.p.length+Math.max(a,b)
+  if(seen.has(key)){let j=seen.get(key);list[i].push(j);list[j].push(i)}
+  else seen.set(key,i)
+ }))
+ relation={faces:m.f,list};return list
+}
+function normal(i){
+ let [a,b,c]=m.f[i].map(j=>m.p[j]);return unit(cross(sub(b,a),sub(c,a)))
+}
+function flood(i,whole){
+ let list=adjacent(),seen=new Set([i]),q=[i],initial=normal(i)
+ while(q.length){
+  let a=q.pop()
+  for(let b of list[a])if(!seen.has(b)&&(whole||dot(initial,normal(b))>.8660254)){seen.add(b);q.push(b)}
+ }
+ return seen
+}
+function remember(){
+ selectionPast.push(new Set(sel));if(selectionPast.length>8)selectionPast.shift()
+ selectionFuture=[]
+}
+function setFaces(ids,subtract=false,replace=true){
+ if(!ids.size){say('В этой области нет видимых граней');return}
+ remember()
+ if(replace&&!subtract)sel.clear()
+ for(let id of ids)subtract?sel.delete(id):sel.add(id)
+ focus=-1;tab='edit';detail='';dirty=true;selectionReady()
+}
+function maskAction(k){
+ if(k==='selundo'||k==='selredo'){
+  let back=k==='selundo',from=back?selectionPast:selectionFuture
+  if(!from.length)return
+  ;(back?selectionFuture:selectionPast).push(sel);sel=from.pop()
+ }else{
+  remember()
+  if(k==='invert'){
+   let out=new Set();for(let i=0;i<m.f.length;i++)if(!sel.has(i))out.add(i);sel=out
+  }else if(k==='edges'){
+   let vs=new Set(d.loops.flatMap(l=>l.ids))
+   sel=new Set();m.f.forEach((t,i)=>{if(t.some(a=>vs.has(a)))sel.add(i)})
+  }
+ }
+ focus=-1;detail='';mode='orbit';tab='edit';selectionReady();render()
+}
+function dragFaces(){
+ let points=strokePath.map(([x,y])=>[x*D,cv.height-y*D])
+ if(points.length<2)return new Set()
+ let xs=points.map(p=>p[0]),ys=points.map(p=>p[1])
+ let x=Math.max(0,Math.floor(Math.min(...xs))),y=Math.max(0,Math.floor(Math.min(...ys)))
+ let w=Math.min(cv.width,Math.ceil(Math.max(...xs)))-x,h=Math.min(cv.height,Math.ceil(Math.max(...ys)))-y
+ let ids=new Set()
+ if(w<=0||h<=0)return ids
+ draw(true)
+ let pixels=new Uint8Array(4*w*h);gl.readPixels(x,y,w,h,gl.RGBA,gl.UNSIGNED_BYTE,pixels)
+ for(let row=0;row<h;row++){
+  let spans=[0,w]
+  if(mode==='lasso'){
+   spans=[];let yy=row+y+.5
+   points.forEach(([a,b],i)=>{
+    let [c,d]=points[(i+1)%points.length]
+    if((b>yy)!==(d>yy))spans.push(Math.max(0,Math.min(w,Math.round(a+(yy-b)*(c-a)/(d-b)-x))))
+   });spans.sort((a,b)=>a-b)
+  }
+  for(let t=0;t<spans.length;t+=2)for(let col=spans[t];col<spans[t+1];col++){
+   let k=(row*w+col)*4,id=pixels[k]+pixels[k+1]*256+pixels[k+2]*65536-1
+   if(pixels[k+3]===255&&id>=0&&id<m.f.length)ids.add(id)
+  }
+ }
+ return ids
+}
+function surfacePoint(x,y){
+ let id=pickAt(x,y,1.5).values().next().value
+ if(id===undefined)return null
+ let ray=add(center,add(mul(X,(x-W/2-pan[0])/px),mul(Y,(H/2-y+pan[1])/px)))
+ let n=normal(id),den=dot(Z,n)
+ if(Math.abs(den)<1e-5)return null
+ let p=add(ray,mul(Z,dot(sub(m.p[m.f[id][0]],ray),n)/den))
+ if(mode!=='thickness')return p
+ // Первый выход вдоль внутренней нормали.
+ if(den<=0)return null
+ let dir=mul(n,-1),best=Infinity,exit=false
+ for(let i=0;i<m.f.length;i++){
+  if(i===id)continue
+  let f=m.f[i],a=m.p[f[0]],e1=sub(m.p[f[1]],a),e2=sub(m.p[f[2]],a)
+  let h=cross(dir,e2),det=dot(e1,h)
+  if(Math.abs(det)<1e-12)continue
+  let q=sub(p,a),u=dot(q,h)/det
+  if(u<0||u>1)continue
+  let r=cross(q,e1),v=dot(dir,r)/det
+  if(v<0||u+v>1)continue
+  let t=dot(e2,r)/det
+  if(t>extent*1e-7&&t<best){best=t;exit=det<0}
+ }
+ return exit?[p,add(p,mul(dir,best))]:null
+}
+function measureValue(){
+ if(mode==='thickness')return samples.length===2?'≈ '+fmt(len(sub(samples[0],samples[1])))+' мм':''
+ if(samples.length!==(mode==='distance'?2:3))return ''
+ let [a,b,c]=samples
+ if(mode==='distance')return fmt(len(sub(a,b)))+' мм'
+ let u=sub(a,b),v=sub(c,b),area=len(cross(u,v))
+ if(mode==='angle')return fmt(Math.atan2(area,dot(u,v))*180/pi)+'°'
+ return area>1e-9?fmt(len(u)*len(v)*len(sub(a,c))/area)+' мм':'Точки на одной линии'
+}
+function overlay(){
+ if(strokePath.length){
+  ctx.strokeStyle='#008071';ctx.fillStyle='#00807122';ctx.setLineDash([6,3]);ctx.lineWidth=1.5;ctx.beginPath()
+  let [x,y]=strokePath[0],[x1,y1]=strokePath.at(-1)
+  if(mode==='rect')ctx.rect(x,y,x1-x,y1-y)
+  else{strokePath.forEach(p=>ctx.lineTo(...p));ctx.closePath()}
+  ctx.stroke();ctx.fill();ctx.setLineDash([])
+ }
+ if(measurement(mode)&&samples.length){
+  let pts=samples.map(project);ctx.strokeStyle='#ff9f15';ctx.lineWidth=2;ctx.beginPath();pts.forEach(p=>ctx.lineTo(...p));ctx.stroke()
+  pts.forEach(([x,y])=>{ctx.beginPath();ctx.arc(x,y,5,0,2*pi);ctx.fillStyle='#19313d';ctx.fill();ctx.stroke()})
+  let v=measureValue()
+  if(v){let [x,y]=pts.at(-1);x=Math.max(90,Math.min(W-90,x));y=Math.max(50,y)
+   ctx.font='600 14px Segoe UI';ctx.textAlign='center';let w=ctx.measureText(v).width+18
+   ctx.fillStyle='#173443';ctx.fillRect(x-w/2,y-39,w,26);ctx.fillStyle='white';ctx.fillText(v,x,y-21)}
+ }
+}
+function transformModel(k){
+ let values=Array.from($('panel').querySelectorAll('input.xyz'),b=>b.valueAsNumber)
+ if(values.some(v=>!Number.isFinite(v)||Math.abs(v)>1e6)||k==='scale'&&values[0]<=0)throw Error('Проверьте значения полей. Масштаб должен быть положительным.')
+ let f=m.f,p=m.p
+ if(k==='flip'){
+  if(!sel.size)throw Error('Сначала выделите грани')
+  if(protectedSet().size)throw Error('Разворот недоступен при защищённых границах')
+  f=f.map(([a,b,c],i)=>sel.has(i)?[a,c,b]:[a,b,c])
+ }else p=p.map(v=>{
+  if(k==='place')return sub(v,[d.center[0],d.center[1],d.center[2]-d.size[2]/2])
+  if(k==='move')return add(v,values)
+  let q=sub(v,d.center)
+  if(k==='scale')return add(d.center,mul(q,values[0]/100))
+  values.forEach((a,i)=>{let j=(i+1)%3,k=(i+2)%3,c=Math.cos(a*pi/180),s=Math.sin(a*pi/180)
+   ;[q[j],q[k]]=[q[j]*c-q[k]*s,q[j]*s+q[k]*c]})
+  return add(d.center,q)
+ })
+ let model={p,f},diag=analyze(model)
+ let cameraState={center,extent,zoom,pan}
+ if(k!=='flip'&&(len(sub(diag.center,center))+Math.max(...diag.size)/2)*px>Math.min(W,H)*.49){
+  center=mul(add(d.center,diag.center),.5);extent=Math.max(...d.size,...diag.size)+len(sub(d.center,diag.center));zoom=1;pan=[0,0]
+ }
+ trial={model,diag,cameraState,label:titles[k],type:k,locks:new Set(protectedSet())};before=false;if(tab==='details'){tab='inspect';mode='orbit'}detail='';render()
+}
+function info(k){
+ if(surfaceOps.includes(k))return surfaceInfo(k)
+ if(k==='repair'||k==='settings')return repairPanel(k==='settings')
+ let back=btn('check','К проверке'),h='<h2>'+titles[k]+'</h2>'
+ if(native[k]||planned[k])return [h+'<span class="tag">'+(native[k]?'В настольном MeshFix':'В плане разработки')+'</span><hr><p>'+(native[k]||planned[k])+'</p><p>В этом прототипе операция недоступна.</p>',back]
+ if(k==='stats'){
+  let area=0
+  for(let f of m.f){let [a,b,c]=f.map(j=>m.p[j]);area+=len(cross(sub(b,a),sub(c,a)))/2}
+  return [h+'<dl><dt>Вершины</dt><dd>'+fmt(new Set(m.f.flat()).size)+'</dd><dt>Площадь</dt><dd>'+fmt(area)+' мм²</dd>'+d.size.map((v,i)=>'<dt>Размер '+'XYZ'[i]+'</dt><dd>'+fmt(v)+' мм</dd>').join('')+'<dt>Контуры</dt><dd>'+d.loops.length+'</dd></dl><p>Единицы STL приняты за миллиметры.</p>',back]
+ }
+ if(measurement(k))return [h+'<p>'+({thickness:'Щёлкните по внешней стороне. Показано расстояние до первого выхода луча вдоль внутренней нормали. На открытых сетках луч может попасть в другую стенку.',distance:'Отметьте две точки на поверхности.',angle:'Отметьте три точки. Вторая задаёт вершину угла.',diameter:'Отметьте три точки на окружности. Вычисляется диаметр проходящей через них окружности.'})[k]+'</p><h2>'+ (measureValue()||'Точек выбрано · '+samples.length)+'</h2><p>Замер по щелчку приблизительный. ПКМ вращает модель. Новый замер начинается следующим щелчком.</p>',btn('erase','Сбросить замер')+back]
+ let fields=k==='scale'?['Масштаб, %']:k==='place'?[]:['X','Y','Z']
+ return [h+'<p>Вся модель · '+({scale:'от центра габаритов',move:'смещение в мм',rotate:'углы в градусах вокруг центра, порядок XYZ',place:'центрировать в XY и опустить на Z = 0'})[k]+'</p>'+fields.map((t,i)=>'<label>'+t+'<input class="xyz" type="number" step="any" value="'+(transformInputs[k]?.[i]??(k==='scale'?100:0))+'"></label>').join(''),btn('transform','Предпросмотр','primary')+back]
+}
+function extended(k){
+ if(k==='smart'){if(!trial){$('pickNote').textContent='';smartMenu.showModal()}return true}
+ if(k==='repair'||k==='settings'||k==='defaults'){
+  category=0;
+  if(k==='defaults'){enabled.fill(true);repairLimit=3;k='settings'}
+  tab='details';detail=k;mode='orbit';render();$('panel').scrollTop=0;return true
+ }
+ if(k==='holes'){
+  if(localScope&&(sel.size||focus>=0)){preview('fill');return true}
+  category=1;localScope=false;tab='manualFill';mode='orbit';render();$('panel').scrollTop=0;return true
+ }
+ if(k==='fill'&&category===1&&!localScope)return extended('holes')
+ if(k==='runRepair'){if(!repairStatus().blocked)repairPreview();return true}
+ if(k==='localScope'||k==='allScope'){
+  localScope=k==='localScope'
+  if(tab==='details'&&surfaceOps.includes(detail)&&!blockedEdit(detail))return openSurface(detail,localScope),true
+  if(tab==='manualFill'&&!localScope){render();return true}
+  tab=localScope&&focus>=0?'inspect':'edit';detail='';mode='orbit'
+  render();$('panel').scrollTop=0;return true
+ }
+ if(k==='runSurface'){surfacePreview(surfaceOp,localScope);return true}
+ if(k==='localSurface'){openSurface('smoothAll',true);return true}
+ if(k==='smooth'&&sel.size){surfacePreview('smoothAll',true);return true}
+ if(surfaceOps.includes(k)){openSurface(k,category===1?localScope:sel.size>0);return true}
+ if(k==='selected'){tab=sel.size?'edit':'inspect';detail='';mode='orbit';selectionReady();render();return true}
+ if(k.startsWith('cat')){
+  const next=+k.slice(3)
+  if(next!==category){
+   category=next;detail='';mode='orbit';samples=[]
+   if(category===1){
+    localScope=!!sel.size||focus>=0
+    tab=focus>=0?'inspect':'edit'
+   }else tab='inspect'
+  }
+  render();$('panel').scrollTop=0;return true
+ }
+ if(['invert','edges','selundo','selredo'].includes(k)){maskAction(k);return true}
+ if(k==='transform'||k==='flip'){transformModel(k==='flip'?k:detail);return true}
+ if(k==='erase'){samples=[];render();return true}
+ if(measurement(k)||trNames.includes(k)||native[k]||planned[k]||k==='stats'){
+  detail=k;tab='details';mode=measurement(k)?k:'orbit';samples=[];if(category!==1)focus=-1;render();return true
+ }
+ if(k==='normalview')showNormals=!showNormals
+ else if(k==='ghost')transparent=!transparent
+ else if(k==='resetview'){camera(0);wire=slice=showNormals=transparent=false}
+ else if(k==='zoomsel'){
+  if(!sel.size)throw Error('Сначала выделите грани')
+  let box=analyze({p:m.p,f:Array.from(sel,i=>m.f[i])});center=box.center;pan=[0,0];zoom=Math.min(100,extent/Math.max(...box.size))
+ }else return false
+ render();return true
+}
+
+// Быстрый выбор. Ключи совпадают с SMART_SELECTS настольного приложения.
+const smartGroups=[
+ ['Границы',[['defects','Дефектные отверстия'],['holes','Все отверстия'],['boundary','Открытые края']]],
+ ['Поверхность',[['sharp','Острые рёбра'],['planar','Плоские участки'],['planar_largest','Крупнейшая плоскость'],['front','К камере'],['outer','Внешняя поверхность'],['inner','Внутри и в углублениях']]],
+ ['Дефекты',[['rough','Шумные участки'],['spikes','Шипы'],['selfint','Самопересечения'],['nonmanifold','Неманифолдные места']]],
+ ['Оболочки',[['shell_largest','Крупнейшая оболочка'],['shell_others','Остальные оболочки']]]
+]
+const needsCore={defects:'Нужен классификатор MeshFix, чтобы отличить разрыв от функционального отверстия.',selfint:'Точный поиск пересечений выполняется в настольном MeshFix.'}
+const approx=['planar','planar_largest','outer','inner','rough','spikes','nonmanifold']
+const smartMenu=document.createElement('dialog')
+smartMenu.id='smartMenu'
+smartMenu.innerHTML='<div class="row"><h2 class="stretch">Выделить по признаку</h2>'+btn('dismiss','','','Закрыть')+'</div><p>Заменить выделение · Ctrl добавить · Alt вычесть</p><div class="smartGrid">'+smartGroups.map(([group,items])=>'<section><h3>'+group+'</h3>'+items.map(([id,text])=>btn('pick_'+id,text+(needsCore[id]?' ◆':approx.includes(id)?' ≈':''),'',needsCore[id]||text)).join('')+'</section>').join('')+'</div><hr><small>≈ Приближённый поиск　 ◆ Только в приложении</small><p id="pickNote" role="status"></p>'
+document.body.appendChild(smartMenu)
+icons.dismiss=icons.clear
+smartMenu.querySelector('[data-a=dismiss]').innerHTML=icon('clear')
+smartMenu.onclick=e=>{
+ let b=e.target.closest('button')
+ if(!b)return
+ e.stopPropagation()
+ if(b.dataset.a==='dismiss'){smartMenu.close();return}
+ let key=b.dataset.a.slice(5)
+ if(needsCore[key]){$('pickNote').textContent=needsCore[key];return}
+ try{
+  let ids=smartSelection(key)
+  if(!ids.size){$('pickNote').textContent='Совпадений нет. Текущее выделение сохранено.';return}
+  smartMenu.close()
+  setFaces(ids,e.altKey&&!e.ctrlKey,!e.ctrlKey)
+  mode='orbit';render()
+  if(approx.includes(key))say('Приближённый выбор. Проверьте выделение перед правкой.')
+ }catch(err){$('pickNote').textContent=err.message}
+}
+function planarRegions(norms,largest){
+ const list=adjacent(),seen=new Uint8Array(list.length),minDot=Math.cos(8*pi/180)
+ const areas=m.f.map(([a,b,c])=>len(cross(sub(m.p[b],m.p[a]),sub(m.p[c],m.p[a])))/2)
+ const minimum=areas.reduce((s,n)=>s+n,0)*.003
+ let best=0,result=new Set()
+ for(let i=0;i<list.length;i++){
+  if(seen[i])continue
+  let queue=[i],area=0
+  seen[i]=1
+  for(let n=0;n<queue.length;n++){
+   let f=queue[n];area+=areas[f]
+   for(let j of list[f])if(!seen[j]&&dot(norms[i],norms[j])>=minDot){
+    seen[j]=1;queue.push(j)
+   }
+  }
+  if(queue.length<2||area<minimum||largest&&area<=best)continue
+  if(largest){best=area;result.clear()}
+  for(let j of queue)result.add(j)
+ }
+ return result
+}
+function smartSelection(key){
+ const {p,f}=m,result=new Set()
+ const matching=test=>{f.forEach((face,i)=>{if(test(face,i))result.add(i)});return result}
+ if(key==='holes'){
+  const rim=new Set(d.loops.flatMap(l=>l.ids))
+  return matching(face=>face.some(v=>rim.has(v)))
+ }
+ if(key==='front')return matching((_,i)=>dot(normal(i),Z)>0)
+ if(key==='shell_largest'||key==='shell_others'){
+  let seen=new Uint8Array(f.length),largest=new Set()
+  for(let i=0;i<f.length;i++)if(!seen[i]){
+   let piece=flood(i,true)
+   for(let j of piece)seen[j]=1
+   if(piece.size>largest.size)largest=piece
+  }
+  return key==='shell_largest'?largest:matching((_,i)=>!largest.has(i))
+ }
+ if(['boundary','nonmanifold','spikes'].includes(key)){
+  const counts=new Map(),edge=(a,b)=>Math.min(a,b)*p.length+Math.max(a,b)
+  for(let face of f)for(let k=0;k<3;k++){
+   let id=edge(face[k],face[(k+1)%3])
+   counts.set(id,(counts.get(id)||0)+1)
+  }
+  if(key!=='spikes')return matching(face=>face.some((v,i)=>{
+   let count=counts.get(edge(v,face[(i+1)%3]))
+   return key==='boundary'?count===1:count>2
+  }))
+  const sums=new Float64Array(p.length*5),lengths=[]
+  for(let id of counts.keys()){
+   let a=Math.floor(id/p.length),b=id%p.length,l=len(sub(p[a],p[b]))
+   lengths.push(l)
+   for(let [i,j] of [[a,b],[b,a]]){
+    for(let k=0;k<3;k++)sums[5*i+k]+=p[j][k]
+    sums[5*i+3]+=l;sums[5*i+4]++
+   }
+  }
+  lengths.sort((a,b)=>a-b)
+  let med=lengths[Math.floor(lengths.length/2)],spikes=new Set()
+  p.forEach((v,i)=>{
+   let n=sums[5*i+4]
+   if(n&&len(v.map((x,k)=>x-sums[5*i+k]/n))>1.5*Math.max(med,.6*sums[5*i+3]/n))spikes.add(i)
+  })
+  return matching(face=>face.some(v=>spikes.has(v)))
+ }
+ if(key==='outer'||key==='inner'){
+  // Приближение выпуклой оболочки опорными плоскостями по осям и сфере.
+  let axes=[[1,0,0],[0,1,0],[0,0,1]]
+  for(let i=0;i<60;i++){
+   let z=(i+.5)/60,r=Math.sqrt(1-z*z),a=i*2.39996323
+   axes.push([r*Math.cos(a),r*Math.sin(a),z])
+  }
+  let planes=axes.map(n=>{
+   let low=Infinity,high=-Infinity
+   for(let face of f)for(let v of face){let a=dot(p[v],n);low=Math.min(low,a);high=Math.max(high,a)}
+   return {n,low,high}
+  })
+  let tol=Math.max(.2,len(d.size)*.01)
+  return matching(([a,b,c])=>{
+   let center=mul(add(add(p[a],p[b]),p[c]),1/3)
+   let outside=planes.some(({n,low,high})=>{let v=dot(center,n);return v<=low+tol||v>=high-tol})
+   return outside===(key==='outer')
+  })
+ }
+ const norms=f.map((_,i)=>normal(i)),list=adjacent()
+ if(key==='planar'||key==='planar_largest')return planarRegions(norms,key==='planar_largest')
+ if(key==='sharp')return matching((_,i)=>list[i].some(j=>dot(norms[i],norms[j])<Math.cos(35*pi/180)))
+ if(key==='rough'){
+  const flat=planarRegions(norms,false)
+  return matching((_,i)=>!flat.has(i)&&list[i].filter(j=>dot(norms[i],norms[j])<Math.cos(15*pi/180)).length>=2)
+ }
+ return result
+}
+
+function selectionReady(){
+ category=1;localScope=true
+ $('panel').scrollTop=0
+}
+function editInspector(){
+ const area=$('editScope')
+ area.hidden=category!==1||!!trial
+ if(area.hidden){area.innerHTML='';return}
+ const note=localScope?(focus>=0?'Контур № '+(focus+1):sel.size?fmt(sel.size)+' граней выбрано':'Выберите грани или контур'):(sel.size||focus>=0?'Вся модель · выделение не ограничивает правку':fmt(m.f.length)+' граней')
+ area.innerHTML='<div class="scope">'+btn('localScope','Выделение')+btn('allScope','Вся модель')+'</div><small>'+note+'</small>'
+}
+function selectionTools(){
+ const faces=sel.size>0,loop=focus>=0&&d.loops[focus]
+ ribbon();editInspector()
+ const badge=$('quick')
+ badge.hidden=!!trial||(!faces&&!loop)||(category===1&&!localScope)
+ if(trial||(!faces&&!loop))return
+ const label=faces?'Выделено граней: '+fmt(sel.size):'Контур '+(focus+1)
+ const quick=faces?btn('fill','Зашить','','Зашить отверстия по выделению')+btn('smooth','Сгладить')+btn('flip','Развернуть','','Развернуть нормали выбранных граней')+btn('del','Удалить','danger'):btn('fill','Зашить')+btn('lock',protectedSet().has(focus)?'Разблокировать':'Защитить')
+ badge.innerHTML=btn('selected',label,'','Показать инструменты выделения')+quick+btn('clear','','','Снять выделение')
+
+}
+function render(){
+ selectionTools()
+
+ let locked=protectedSet(),l=d.loops[focus]
+ $('name').textContent=nameFile+(saved===m?'':' •')
+ $('mode').textContent=trial?(before?'До правки':'После правки'):(modes[mode]||titles[mode]).split(' ·')[0]
+ $('desc').textContent=(slice?'Сечение Z · '+level+'%':showNormals?'Голубой — лицевая сторона · Красный — обратная':'Ортографический вид')
+ $('compare').hidden=!trial
+ $('stat').textContent=fmt(mesh().f.length)+' граней'+(trial?.surface?'  ·  '+(trial.type==='smooth'?'Выделение':'Вся модель'):sel.size?'  ·  Выделено '+fmt(sel.size):'')
+ $('hint').textContent=trial?'Удерживайте пробел для сравнения · Esc отменяет просмотр':mode==='orbit'?'ЛКМ вращает · Колесо приближает · Shift + ЛКМ сдвигает · ПКМ меню':'ЛКМ выбирает · Ctrl добавляет · Alt вычитает · ПКМ вращает · Esc осмотр'
+ let p='',a=''
+ if(trial){
+  p='<span class="tag ok">Предпросмотр</span><h2 style="margin-top:14px">'+trial.label+'</h2><p>Сравните поверхность с исходной версией. Ракурс останется прежним.</p><hr><dl><dt>Грани</dt><dd>'+fmt(m.f.length)+' → '+fmt(trial.model.f.length)+'</dd><dt>Открытые границы</dt><dd>'+d.loops.length+' → '+trial.diag.loops.length+'</dd><dt>Защищено</dt><dd>'+trial.locks.size+'</dd></dl><hr><p>'+(trial.type==='fill'?'Новые грани показаны бирюзовым. Использована простая заплатка от центра контура.':'Проверьте обратную сторону и края выделения.')+'</p><p>Самопересечения и точность поверхности не проверены.</p>'
+  if(trial.surface)p='<p class="tag ok">'+trial.scopeNote+'</p>'+p
+  if(trial.report)p='<h2>Авторемонт</h2><span class="tag">'+(trial.unchanged?'Модель не изменена':'Предпросмотр · вся модель')+'</span><hr>'+trial.report.map(t=>'<p>'+t+'</p>').join('')+'<hr><p>Треугольники: '+fmt(m.f.length)+' → '+fmt(trial.model.f.length)+'</p><p>Защищено контуров: '+trial.locks.size+'. Самопересечения в прототипе не проверяются.</p>'
+  if(trial.choice){
+   const {hits,chosen}=trial.choice
+   const rows=hits.map(i=>{
+    const why=locked.has(i)?'защищён':!d.loops[i].ok?'сложный контур':''
+    return '<label><input type="checkbox" data-rim="'+i+'" '+(why?'disabled':chosen.has(i)?'checked':'')+'>№ '+(i+1)+' · ≈ '+fmt(d.loops[i].r*2)+' мм '+why+'</label>'
+   }).join('')
+   p='<h2>Зашивка по выделению</h2><p>К зашивке: '+chosen.size+' из '+hits.length+'. Снимите отметки с отверстий, которые нужно оставить открытыми.</p>'+rows+'<hr>'+p
+  }
+  a=btn('apply','Применить','primary')+btn('cancel','Отменить просмотр')
+ }else if(tab==='details'){
+  ;[p,a]=info(detail)
+ }else if(tab==='history'){
+  p='<h2>История модели</h2><p>Выберите версию для возврата к ней.</p>'+historyList.map((s,i)=>btn('step'+i,(i+1)+'. '+s.label+(saved===s.model?' ✓':''),'item '+(cursor===i?'active':''))).join('')+'<p>✓ Версия исходного или экспортированного файла. История хранится в этом окне.</p>'
+ }else if(tab==='manualFill'){
+  p='<h2>Зашить отверстия</h2><p>Вся модель · только открытые контуры. Параметры авторемонта остаются прежними.</p><label>Размер до, мм <input type="number" id="limit" min="0" step="any" value="'+limit+'"></label><p id="count"></p><p>Защищённые границы исключены.</p>'
+  a=btn('auto','Предпросмотр зашивки','primary')+btn('inspect','К проверке')
+ }else if(tab==='edit'){
+  p='<h2>Выбор области</h2><p>Выберите инструмент слева или найдите участок по признаку. После выделения откроется редактирование.</p>'+btn('smart','Выделить по признаку','item')+btn('brush','Кисть','item')+btn('ring','Контур','item')
+   +'<label>Диаметр кисти <b id="rad">'+(2*radius)+' px</b></label><input id="radius" type="range" min="10" max="180" step="2" value="'+(2*radius)+'">'
+  if(category===1&&!localScope){
+   p='<h2>Редактирование модели</h2><p>Выберите команду на ленте. Настройки откроются здесь.</p><hr><h3>Восстановление</h3><p>Зашивка, закрытие торцов и реконструкция.</p><h3>Поверхность</h3><p>Сглаживание и изменение плотности сетки.</p><h3>Геометрия</h3><p>Создание стенки и срез плоскостью.</p><h3>Очистка</h3><p>Фрагменты, шипы и ориентация граней.</p>'
+   a=btn('inspect','Диагностика модели')
+  }else if(sel.size){
+   const rims=selectedRims(),fillable=rims.filter(i=>!locked.has(i)&&d.loops[i].ok&&!d.bad)
+   p='<h2>Выделенный участок</h2><p>Выберите операцию в ленте сверху или под моделью. До применения можно сравнить результат.</p>'
+    +'<dl><dt>Грани</dt><dd>'+fmt(sel.size)+' из '+fmt(m.f.length)+'</dd><dt>Открытые контуры</dt><dd>'+rims.length+'</dd><dt>Защищённые</dt><dd>'+rims.filter(i=>locked.has(i)).length+'</dd></dl>'
+    +(fillable.length?btn('fill','Зашить по выделению · '+fillable.length,'item primary'):rims.length?'<p>Контуры защищены или требуют проверки.</p>':'<p>Для зашивки захватите кромку отверстия.</p>')
+    +'<hr>'+(mode==='brush'?'<label>Диаметр кисти <b id="rad">'+(2*radius)+' px</b></label><input id="radius" type="range" min="10" max="180" step="2" value="'+(2*radius)+'">':'')
+    +'<label>Итераций сглаживания <input id="iterations" type="number" min="1" max="20" value="'+iterations+'"></label><p>Ctrl добавляет грани, Alt вычитает.</p>'
+   a='<div class="row">'+btn('selundo','Шаг назад')+btn('selredo','Повторить')+'</div>'+btn('clear','Снять выделение')
+  }else a='<p>Выделите участок модели, чтобы открыть инструменты правки.</p>'
+ }else{
+  p='<h2>Анализ модели</h2><span class="tag '+(!d.bad&&!d.loops.length?'ok':'')+'">'+(d.bad?'Есть проблемы топологии':d.loops.length?'Есть открытые границы':'Открытых границ нет')+'</span><dl><dt>Габариты</dt><dd>'+d.size.map(fmt).join(' × ')+' мм</dd><dt>Треугольники</dt><dd>'+fmt(m.f.length)+'</dd></dl><hr><div class="row"><strong class="stretch">Контуры · '+d.loops.length+'</strong><span class="tag ok">'+locked.size+' защищено</span></div>'
+  if(d.loops.length)p+='<p>Выберите метку на детали или контур в списке. Размер указан приблизительно.</p>'
+  p+=d.loops.slice(0,200).map((o,i)=>'<button data-a="loop'+i+'" class="item '+(focus===i?'active':'')+'"><em>'+(i+1)+'</em><span>Контур '+(i+1)+' · ≈ '+fmt(o.r*2)+' мм<small>'+(locked.has(i)?'Защищён':!o.ok?'Сложная граница':o.ids.length+' рёбер')+'</small></span>'+icon(locked.has(i)?'lock':'back')+'</button>').join('')
+  if(d.loops.length>200)p+='<p>Показаны первые 200. Групповая зашивка отключена.</p>'
+  if(l)p+='<div class="row">'+btn('closeup','Приблизить')+btn('lock',locked.has(focus)?'Разблокировать':'Защитить')+'</div>'
+  
+  p+='<hr><small>'+(example?'Учебный фланец. Крепёжные отверстия имеют стенки и не входят в список открытых границ.':'STL открыт локально. Масштаб принят в миллиметрах.')+' Прототип проверяет границы, без полной диагностики MeshFix.</small>'
+  a=category===1&&!localScope?btn('holes','Зашить отверстия','primary'):sel.size?btn('fill','Зашить по выделению','primary')+btn('clear','Снять выделение'):l?btn('fill','Зашить контур '+(focus+1),'primary')+btn('clear','Ко всем контурам'):btn('repair','Авторемонт','primary')
+ }
+ if(slice)p='<label>Сечение Z <input id="level" type="range" value="'+level+'"></label><small>Только отображение</small><hr>'+p
+ $('panel').innerHTML=p;$('actions').innerHTML=a
+ for(let b of document.querySelectorAll('button[data-a]')){
+  let k=b.dataset.a
+  if(!k.startsWith('loop')&&!k.startsWith('step'))b.classList.toggle('active',[localScope?'localScope':'allScope',mode,transparent?'ghost':'',showNormals?'normalview':'',tab==='details'?detail:'',trial?'':tab==='details'||tab==='manualFill'?'edit':tab,wire?'wire':'',slice?'slice':'',trial?(before?'before':'after'):''].includes(k))
+  b.disabled=!!(b.dataset.blocked||k==='apply'&&trial?.unchanged||k==='runRepair'&&repairStatus().blocked||k==='selundo'&&!selectionPast.length||k==='selredo'&&!selectionFuture.length||trial&&!['apply','cancel','before','after','wire','slice','fit'].includes(k)&&!k.startsWith('cam')||k==='undo'&&!cursor||k==='redo'&&cursor===historyList.length-1||k==='fill'&&localScope&&l&&(locked.has(focus)||!l.ok||d.bad)||k==='auto'&&(d.bad||d.loops.length>200||!d.loops.length)||['smooth','del'].includes(k)&&!sel.size&&b.closest('#actions'))
+ }
+ if($('count'))$('count').textContent='Под лимит попадает контуров: '+targets().length
+ cv.style.cursor=trial||mode==='orbit'?'grab':'crosshair'
+ dirty=true;draw()
+}
+function command(k){
+ if(extended(k))return
+ if(k==='open')$('file').click()
+ else if(k==='demo'){if(saved===m||confirm('Заменить модель без экспорта?'))load(demo(),'Фланец · пример.stl',true);return}
+ else if(k==='save'){
+  if(!confirm('Скачать STL текущей версии? Это прототип. Самопересечения и точность не проверялись.'))return
+  let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([binary(m)],{type:'model/stl'}));a.download=nameFile.replace(/\.stl$/i,'')+'_preview.stl';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);saved=m
+ }else if(k==='undo'||k==='redo'||k.startsWith('step')){restore(k==='undo'?cursor-1:k==='redo'?cursor+1:+k.slice(4));return}
+ else if(k.startsWith('cam'))camera(+k.slice(3))
+ else if(k==='fit'){let box=trial&&!before?trial.diag:d;center=box.center;extent=Math.max(...box.size)||1;zoom=1;pan=[0,0]}
+ else if(k==='wire')wire=!wire
+ else if(k==='slice')slice=!slice
+ else if(k==='clear'){
+  if(sel.size)remember()
+  focus=-1;sel.clear()
+  if(category===1&&localScope){tab='edit';detail=''}
+ }
+ else if(k in modes||k==='parts'){
+  mode=k
+  if(k!=='orbit')category=0
+  if(k==='ring')tab='inspect'
+  if(k==='orbit'&&tab==='details')tab='inspect'
+  if(selectTools.includes(k)){tab='edit';focus=-1}
+ }
+ else if(k==='check'||k==='inspect'){tab='inspect';mode='orbit'}
+ else if(k==='edit'||k==='history'){
+  if(k==='edit'&&tab==='details'){render();return}
+  tab=k;mode='orbit';if(k==='edit'&&sel.size&&category!==1)selectionReady()
+ }
+ else if(k.startsWith('loop'))return selectLoop(+k.slice(4))
+ else if(k==='closeup')return selectLoop(focus,true)
+ else if(k==='lock'){let s=protectedSet();if(s.has(focus))s.delete(focus);else s.add(focus)}
+ else if(k==='before'||k==='after')before=k==='before'
+ else if(k==='cancel'){if(trial?.cameraState)({center,extent,zoom,pan}=trial.cameraState);trial=null;before=false}
+ else if(k==='apply'){
+  if(!trial||trial.unchanged)return
+  let refit=trNames.includes(trial.type)
+  const nextMask=trial.nextMask,op=trial.op
+  historyList.splice(cursor+1);historyList.push({model:trial.model,locks:trial.locks,label:trial.label})
+  if(historyList.length>11)historyList.splice(1,1)
+  restore(historyList.length-1)
+  if(nextMask?.size){sel=nextMask;surfaceOp=op;localScope=true;tab='edit';selectionReady();render()}
+  if(refit){fit();draw()}say('Правка применена · Ctrl+Z для отмены');return
+ }else if(['auto','fill','smooth','del'].includes(k)){
+  if(k==='auto'&&tab!=='manualFill'&&tab!=='inspect'){tab='inspect';mode='orbit';focus=-1;render();return}
+  if(k==='auto'&&focus>=0&&tab!=='manualFill'){focus=-1;render();return}
+  if(k==='auto'&&(!Number.isFinite(limit)||limit<=0))throw Error('Укажите положительный размер в мм')
+  if(k==='auto'&&!targets().length){say('Нет доступных контуров в заданном размере');return}
+  if(k==='smooth'&&(!Number.isInteger(iterations)||iterations<1||iterations>20))throw Error('Укажите от 1 до 20 итераций')
+  preview(k);return
+ }
+ render()
+}
+document.addEventListener('click',e=>{let b=e.target.closest('button[data-a]');$('context').hidden=true;if(b)try{command(b.dataset.a)}catch(err){say(err.message)}})
+document.addEventListener('input',e=>{
+ let v=e.target.valueAsNumber
+ if(e.target.hasAttribute('data-rim')&&trial?.choice){
+  const i=+e.target.dataset.rim,chosen=new Set(trial.choice.chosen),scroll=$('panel').scrollTop
+  if(e.target.checked)chosen.add(i);else chosen.delete(i)
+  try{preview('fill',limit,{hits:trial.choice.hits,chosen});$('panel').scrollTop=scroll}
+  catch(err){e.target.checked=trial.choice.chosen.has(i);say(err.message)}
+  return
+ }
+ if(e.target.hasAttribute('data-stage')){let keep=$('panel').scrollTop;enabled[+e.target.dataset.stage]=e.target.checked;render();$('panel').scrollTop=keep;return}
+ if(e.target.id==='repairLimit'){
+  repairLimit=Number.isFinite(v)&&v>=0?v:0
+  $('repairSummary').textContent=repairStatus().message
+  document.querySelector('[data-a="runRepair"]').disabled=!!repairStatus().blocked
+  return
+ }
+ if(e.target.classList.contains('xyz'))transformInputs[detail]=Array.from($('panel').querySelectorAll('input.xyz'),b=>b.valueAsNumber)
+ if(e.target.id==='radius'){radius=v/2;$('rad').textContent=v+' px';draw()}
+ if(e.target.id==='surfaceValue'){
+  if(surfaceOp==='smoothAll')iterations=v
+  if(surfaceOp==='simplify')reducePct=v
+  if(surfaceOp==='remesh')edgeMM=v
+ }
+ if(e.target.id==='iterations')iterations=v
+ if(e.target.id==='limit'){limit=v;$('count').textContent='Под лимит попадает контуров: '+targets().length}
+ if(e.target.id==='level'){level=v;draw()}
+})
+async function openFile(f){
+ if(!f||trial)return
+ if(!/\.stl$/i.test(f.name))return say('Поддерживаются только файлы STL')
+ if(f.size>64*1024*1024)return say('Лимит файла — 64 МБ')
+ if(saved!==m&&!confirm('Заменить модель без экспорта?'))return
+ try{let model=readSTL(await f.arrayBuffer());load(model,f.name)}
+ catch(e){say(e.message)}
+}
+$('file').onchange=e=>{openFile(e.target.files[0]);e.target.value=''}
+document.ondragover=e=>{e.preventDefault();view.classList.add('drop')}
+document.ondragleave=()=>view.classList.remove('drop')
+document.ondrop=e=>{e.preventDefault();view.classList.remove('drop');openFile(e.dataTransfer.files[0])}
+
+function pos(e){let b=cv.getBoundingClientRect();return [e.clientX-b.left,e.clientY-b.top]}
+function hit(x,y){
+ let best=19,index=-1
+ for(let [a,b,i] of markers){let r=Math.hypot(a-x,b-y);if(r<best){best=r;index=i}}
+ if(index<0&&!trial&&tab==='inspect')for(let [i,l] of d.loops.slice(0,200).entries())for(let v of l.ids){let [a,b]=project(m.p[v]),r=Math.hypot(a-x,b-y);if(r<best){best=r;index=i}}
+ return index
+}
+function stroke(x,y){
+ let ids=pickAt(x,y,mode==='brush'?radius:1.5)
+ if(ids.size&&drag.replace){sel.clear();drag.replace=false}
+ for(let i of ids){if(drag.minus)sel.delete(i);else sel.add(i);if(mode!=='brush')break}
+ dirty=true;draw()
+}
+cv.oncontextmenu=e=>e.preventDefault()
+cv.onpointerdown=e=>{
+ $('context').hidden=true
+ let [x,y]=pos(e),id=hit(x,y),act=e.button===1||e.shiftKey?'pan':'turn'
+ if(e.button===0&&!e.shiftKey&&!trial){
+  if(id>=0&&['orbit','ring'].includes(mode))return selectLoop(id)
+  if(mode==='ring')return say('Нажмите на номер или границу контура')
+  if(measurement(mode)){
+   let point=surfacePoint(x,y)
+   if(mode==='thickness'){samples=point||[];if(!point)say('Нет подтверждённого выхода. Выберите наружную поверхность.')}else if(point){if(measureValue())samples=[];samples.push(point)}else say('Выберите точку на поверхности')
+   render();return
+  }
+  if(mode==='part'||mode==='parts'){
+   let i=pickAt(x,y,1.5).values().next().value
+   if(i!==undefined)setFaces(flood(i,mode==='parts'),e.altKey,!e.ctrlKey)
+   else say('Выберите треугольник на модели')
+   render();return
+  }
+  if(['rect','lasso'].includes(mode)){act='shape';strokePath=[[x,y]]}
+  if(['face','brush'].includes(mode))act='paint'
+ }
+ drag={x,y,act,move:0,minus:e.altKey,replace:!e.ctrlKey&&!e.altKey}
+ cv.setPointerCapture(e.pointerId)
+ if(act==='paint'){drag.old=new Set(sel);stroke(x,y)}
+}
+cv.onpointermove=e=>{
+ let [x,y]=pointer=pos(e)
+ if(!drag){if(mode==='brush'&&!trial)draw();return}
+ let dx=x-drag.x,dy=y-drag.y;drag.move+=Math.hypot(dx,dy);drag.x=x;drag.y=y
+ if(drag.act==='turn'){az-=dx*.009;el=Math.max(-pi/2,Math.min(pi/2,el+dy*.009))}
+ else if(drag.act==='pan')pan=add(pan,[dx,dy])
+ else if(drag.act==='shape'){if(mode==='rect')strokePath[1]=[x,y];else strokePath.push([x,y])}
+ else return stroke(x,y)
+ draw()
+}
+cv.onpointerleave=()=>{pointer=null;draw()}
+cv.onpointercancel=()=>{if(drag?.old)sel=drag.old;drag=null;strokePath=[];render()}
+cv.onpointerup=e=>{
+ if(!drag)return
+ let last=drag;drag=null
+ if(last.act==='paint'){selectionReady();tab='edit';focus=-1;if(last.old){selectionPast.push(last.old);if(selectionPast.length>8)selectionPast.shift();selectionFuture=[]}render()}
+ if(last.act==='shape'){let ids=dragFaces();strokePath=[];setFaces(ids,last.minus,last.replace);render()}
+ if(e.button===2&&last.move<5&&!trial){
+  let [x,y]=pos(e),id=hit(x,y)
+  if(id>=0&&!sel.size)selectLoop(id)
+  let box=$('context')
+  box.innerHTML=category===1&&!localScope?btn('holes','Зашить отверстия')+btn('smoothAll','Сгладить модель')+btn('fit','Вписать модель'):focus>=0?btn('fill','Зашить контур')+btn('lock',protectedSet().has(focus)?'Разблокировать':'Защитить')+btn('closeup','Приблизить'):sel.size?btn('fill','Зашить по выделению')+btn('smooth','Сгладить')+btn('localSurface','Настроить сглаживание')+btn('del','Удалить грани')+btn('clear','Снять выделение'):btn('brush','Кисть')+btn('ring','Выбрать контур')+btn('fit','Вписать модель')
+  box.style.left=Math.max(0,Math.min(W-210,x))+'px';box.style.top=Math.max(0,Math.min(H-210,y))+'px';box.hidden=false
+ }
+}
+cv.onwheel=e=>{
+ e.preventDefault();let [x,y]=pos(e),z=Math.min(100,Math.max(.15,zoom*Math.exp(-e.deltaY*.0012))),s=z/zoom
+ pan=[x-W/2-(x-W/2-pan[0])*s,y-H/2-(y-H/2-pan[1])*s];zoom=z;draw()
+}
+document.onkeydown=e=>{
+ if(smartMenu.open||e.target.tagName==='INPUT'||e.repeat)return
+ let k=e.code
+ if(k==='Escape'&&drag){if(drag.act==='paint'&&drag.old)sel=drag.old;drag=null;strokePath=[];render();return}
+ if(k==='Escape'){if(!$('context').hidden)$('context').hidden=true;else command(trial?'cancel':'orbit');return}
+ if(trial&&k==='Enter'&&e.ctrlKey){e.preventDefault();command('apply');return}
+ if(trial&&k==='Space'){e.preventDefault();command('before');return}
+ if(trial||drag)return
+ if(mode==='brush'&&(k==='BracketLeft'||k==='BracketRight')){
+  e.preventDefault();radius=Math.min(90,Math.max(5,radius+(k==='BracketRight'?2:-2)))
+  if($('radius')){$('radius').value=radius*2;$('rad').textContent=radius*2+' px'}
+  draw();return
+ }
+ let a=e.ctrlKey?{KeyZ:e.shiftKey?'redo':'undo',KeyY:'redo',KeyO:'open',KeyS:'save'}[k]:{KeyS:'smart',KeyR:'rect',KeyP:'part',KeyL:'lasso',KeyB:'brush',KeyH:'ring',KeyT:'face',KeyF:'fit'}[k]
+ if(a){e.preventDefault();command(a)}
+}
+document.onkeyup=e=>{if(trial&&e.code==='Space')command('after')}
+window.onblur=()=>{drag=null;if(trial&&before)command('after')}
+resize();load(demo(),'Фланец · пример.stl',true);new ResizeObserver(resize).observe(view)
+</script></html>
