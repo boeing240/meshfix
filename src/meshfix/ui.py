@@ -480,9 +480,13 @@ class MainWindow(QMainWindow):
             " background: #333333; }"
         )
         central = QWidget()
-        root = QHBoxLayout(central)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        root = QHBoxLayout()
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+        outer.addLayout(root, 1)
 
         panel = QWidget()
         panel.setMinimumWidth(280)
@@ -1528,15 +1532,14 @@ class MainWindow(QMainWindow):
         ai_panel = QFrame()
         ai_panel.setObjectName("aipanel")
         ai_panel.setStyleSheet(
-            "#aipanel { background: #232323; border: 1px solid #3c3c3c;"
-            " border-radius: 6px; }"
+            "#aipanel { background: #232323; border-top: 1px solid #3c3c3c; }"
         )
         ai_panel_layout = QVBoxLayout(ai_panel)
-        ai_panel_layout.setContentsMargins(12, 8, 12, 10)
+        ai_panel_layout.setContentsMargins(12, 6, 12, 8)
         ai_panel_layout.setSpacing(6)
 
         self.ai_header, self.ai_content, ai_layout = self._collapsible(
-            "AI Assistant", expanded=True
+            "AI Assistant", expanded=False
         )
         self.ai_enabled_check = QCheckBox("Use AI assistant")
         self.ai_enabled_check.setToolTip(
@@ -1688,7 +1691,11 @@ class MainWindow(QMainWindow):
         ai_body_layout.addLayout(busy_row)
         ai_layout.addWidget(self.ai_body)
 
-        ai_panel_layout.addWidget(self.ai_header)
+        footer_header = QHBoxLayout()
+        footer_header.setContentsMargins(0, 0, 0, 0)
+        footer_header.addStretch(1)
+        footer_header.addWidget(self.ai_header)
+        ai_panel_layout.addLayout(footer_header)
         ai_panel_layout.addWidget(self.ai_content)
 
         self._load_ai_settings()
@@ -1883,12 +1890,10 @@ class MainWindow(QMainWindow):
 
         self.view_area = view_area
         self.ai_panel = ai_panel
-        self.ai_panel.setParent(view_area)
-        self.ai_panel.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+        self.footer = ai_panel
         self.report_panel.setParent(view_area)
         self.report_panel.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
         view_area.installEventFilter(self)
-        self.ai_panel.installEventFilter(self)
         self.report_panel.installEventFilter(self)
 
         self.busy_frame = QFrame()
@@ -1932,6 +1937,7 @@ class MainWindow(QMainWindow):
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([settings_store.INSPECTOR_DEFAULT_WIDTH, 1100])
         root.addWidget(self.splitter, 1)
+        outer.addWidget(ai_panel)
         self.setCentralWidget(central)
         self._build_status_bar()
 
@@ -2576,47 +2582,6 @@ class MainWindow(QMainWindow):
             api_key=self.ai_key_edit.text().strip(),
         )
 
-    def _relayout_ai(self):
-        self.ai_content.layout().activate()
-        self.ai_content.adjustSize()
-        parent = self.ai_content.parentWidget()
-        if parent is not None and parent.layout() is not None:
-            parent.layout().activate()
-        self._position_ai_overlay()
-
-    def _position_ai_overlay(self):
-        if getattr(self, "_positioning_ai", False):
-            return
-        panel = getattr(self, "ai_panel", None)
-        if panel is None or not hasattr(self, "plotter"):
-            return
-        geo = self.plotter.geometry()
-        if geo.width() <= 0 or geo.height() <= 0:
-            return
-        self._positioning_ai = True
-        try:
-            layout = panel.layout()
-            if layout is not None:
-                layout.activate()
-            width = min(380, max(240, geo.width() - 16))
-            height = panel.sizeHint().height()
-            if layout is not None and layout.hasHeightForWidth():
-                hfw = layout.heightForWidth(width)
-                if hfw > 0:
-                    height = hfw
-            panel.resize(width, max(height, panel.minimumSizeHint().height()))
-            x = geo.x() + geo.width() - width - 8
-            y = geo.y() + geo.height() - height - 8
-            x = max(geo.x() + 8, x)
-            y = max(0, y)
-            panel.move(x, y)
-            panel.raise_()
-            report = getattr(self, "report_panel", None)
-            if report is not None and report.isVisible():
-                report.raise_()
-        finally:
-            self._positioning_ai = False
-
     def _position_empty_hint(self):
         hint = getattr(self, "empty_hint", None)
         if hint is None or not hint.isVisible() or not hasattr(self, "plotter"):
@@ -2678,7 +2643,6 @@ class MainWindow(QMainWindow):
             and self.mesh is not None
         )
         show_conn = enabled and self.ai_conn_toggle.isChecked()
-        state = (enabled, busy, show_suggest, show_conn, preview)
         self.ai_body.setVisible(enabled)
         for btn in self.ai_quick_btns:
             btn.setEnabled(active)
@@ -2714,10 +2678,6 @@ class MainWindow(QMainWindow):
         title = arrow + ("AI Assistant · ON" if enabled else "AI Assistant · off")
         if self.ai_header.text() != title:
             self.ai_header.setText(title)
-        if state != getattr(self, "_ai_ui_state", None):
-            self._ai_ui_state = state
-            self._relayout_ai()
-        self._position_ai_overlay()
 
     @staticmethod
     def _diag_state(d: core.Diagnostics) -> dict:
@@ -5801,12 +5761,7 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, obj, event):
         et = event.type()
-        panel = getattr(self, "ai_panel", None)
         report = getattr(self, "report_panel", None)
-        if panel is not None and obj is panel:
-            if et in (QEvent.Resize, QEvent.LayoutRequest, QEvent.Show):
-                self._position_ai_overlay()
-            return False
         if report is not None and obj is report:
             if et in (QEvent.Resize, QEvent.LayoutRequest, QEvent.Show):
                 self._position_report_overlay()
@@ -5816,18 +5771,14 @@ class MainWindow(QMainWindow):
                 obj._focus_value = obj.value()
             return False
         if obj is getattr(self, "view_area", None) and et == QEvent.Resize:
-            self._position_ai_overlay()
             self._position_report_overlay()
             self._position_empty_hint()
             return False
         if obj is self.plotter:
             if et in (QEvent.Resize, QEvent.Move):
-                self._position_ai_overlay()
                 self._position_report_overlay()
                 self._position_empty_hint()
             if et == QEvent.MouseButtonPress:
-                if panel is not None:
-                    panel.raise_()
                 if report is not None and report.isVisible():
                     report.raise_()
             if self._selection_event(event):

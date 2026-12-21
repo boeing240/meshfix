@@ -34,6 +34,18 @@ class SettingsMigrationTest(unittest.TestCase):
             self.assertEqual(int(s.value("window/inspector_width")), 460)
             self.assertEqual(int(s.value(store.SCHEMA_KEY)), store.SETTINGS_VERSION)
 
+    def test_v1_collapses_ai_section_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = _ini(tmp)
+            s.setValue(store.SCHEMA_KEY, 1)
+            s.setValue("ui/sections/ai_assistant", True)
+            s.sync()
+            store.migrate(s)
+            self.assertIs(s.value("ui/sections/ai_assistant", type=bool), False)
+            s.setValue("ui/sections/ai_assistant", True)
+            store.migrate(s)
+            self.assertIs(s.value("ui/sections/ai_assistant", type=bool), True)
+
     def test_migrate_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
             s = _ini(tmp)

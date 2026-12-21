@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import numpy as np
 import trimesh
-from PySide6.QtCore import QEvent, QPointF, QSettings, QThread, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, QThread, Qt
 from PySide6.QtGui import QCloseEvent, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -471,6 +471,9 @@ class MainWindowWiringTests(unittest.TestCase):
         splitter = self.win.splitter
         self.assertIs(splitter.widget(0), self.win.inspector_scroll)
         self.assertIs(splitter.widget(1), self.win.view_area)
+        self.win.resize(1400, 800)
+        self.win.inspector_btn.setChecked(True)
+        self.pump(0.1)
         left = self.win.inspector_scroll.mapTo(
             self.win, self.win.inspector_scroll.rect().topLeft()
         ).x()
@@ -478,6 +481,7 @@ class MainWindowWiringTests(unittest.TestCase):
             self.win, self.win.view_area.rect().topLeft()
         ).x()
         self.assertLess(left, view)
+        self.assertGreaterEqual(self.win.inspector_scroll.width(), 280)
         self.win.inspector_btn.setChecked(False)
         self.pump(0.05)
         self.assertTrue(self.win.inspector_scroll.isHidden())
@@ -644,12 +648,32 @@ class MainWindowWiringTests(unittest.TestCase):
         for btn in (self.win.repair_btn, self.win.model_apply_btn):
             self.assertTrue(btn.isEnabled())
 
-    def test_ai_panel_is_overlay_with_collapsible_header(self):
-        self.assertTrue(self.win.ai_panel.isVisibleTo(self.win.view_area))
-        self.win.ai_header.setChecked(False)
-        self.assertFalse(self.win.ai_content.isVisibleTo(self.win.ai_panel))
-        self.win.ai_header.setChecked(True)
-        self.assertTrue(self.win.ai_content.isVisibleTo(self.win.ai_panel))
+    def test_ai_panel_lives_in_footer_collapsed_by_default(self):
+        win = self.win
+        self.assertIs(win.ai_panel.parentWidget(), win.centralWidget())
+        self.assertFalse(win.view_area.isAncestorOf(win.ai_panel))
+        self.assertFalse(win.ai_header.isChecked())
+        self.assertTrue(win.ai_content.isHidden())
+        self.assertFalse(win.ai_panel.isHidden())
+        self.assertFalse(hasattr(win, "_position_ai_overlay"))
+        win.inspector_btn.setChecked(False)
+        self.pump(0.1)
+        plot_before = win.plotter.geometry()
+        win.ai_header.setChecked(True)
+        self.pump(0.1)
+        self.assertFalse(win.ai_content.isHidden())
+        plot_after = win.plotter.geometry()
+        self.assertLess(plot_after.height(), plot_before.height())
+        self.assertLessEqual(
+            win.ai_panel.mapTo(win, QPoint(0, 0)).y(),
+            win.plotter.mapTo(win, QPoint(0, plot_after.height())).y(),
+        )
+        win.ai_header.setChecked(False)
+        self.pump(0.1)
+        self.assertTrue(win.ai_content.isHidden())
+        self.assertEqual(win.plotter.geometry(), plot_before)
+        win.inspector_btn.setChecked(True)
+        self.pump(0.1)
 
     def test_tool_buttons_mirror_active_tool(self):
         self.win.set_tool("brush")

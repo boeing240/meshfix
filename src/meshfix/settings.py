@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SETTINGS_VERSION = 1
+SETTINGS_VERSION = 2
 SCHEMA_KEY = "schema/version"
 
 INSPECTOR_MIN_WIDTH = 280
@@ -80,6 +80,10 @@ def _migrate_v0_to_v1(settings) -> None:
         )
 
 
+def _migrate_v1_to_v2(settings) -> None:
+    settings.setValue("ui/sections/ai_assistant", False)
+
+
 def migrate(settings) -> int:
     try:
         version = int(settings.value(SCHEMA_KEY, 0) or 0)
@@ -88,6 +92,9 @@ def migrate(settings) -> int:
     if version < 1:
         _migrate_v0_to_v1(settings)
         version = 1
+    if version < 2:
+        _migrate_v1_to_v2(settings)
+        version = 2
     if version != SETTINGS_VERSION:
         version = SETTINGS_VERSION
     settings.setValue(SCHEMA_KEY, version)
