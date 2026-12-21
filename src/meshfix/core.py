@@ -5812,3 +5812,74 @@ def remesh_isotropic(
     if len(out.faces) == 0:
         raise ValueError("Remesh returned an empty mesh")
     return out
+
+
+def _selected_ms(mesh: Mesh, face_mask: np.ndarray) -> ml.MeshSet:
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    mask = np.asarray(face_mask, dtype=bool)
+    if mask.shape != (len(f),):
+        raise ValueError("face_mask must match the number of faces")
+    ms = ml.MeshSet()
+    ms.add_mesh(
+        ml.Mesh(
+            vertex_matrix=v,
+            face_matrix=f.astype(np.int32),
+            f_scalar_array=mask.astype(np.float64).reshape(-1, 1),
+            f_color_matrix=np.ones((len(f), 4), dtype=np.float64),
+        )
+    )
+    ms.compute_selection_by_scalar_per_face(minq=0.5, maxq=1.5)
+    return ms
+
+
+def decimate_selected(
+    mesh: Mesh, face_mask: np.ndarray, target_faces: int
+) -> Mesh:
+    mask = np.asarray(face_mask, dtype=bool)
+    if mask.shape != (len(mesh.faces),):
+        raise ValueError("face_mask must match the number of faces")
+    target = int(target_faces)
+    if target < 0:
+        raise ValueError("target_faces must be non-negative")
+    selected = int(mask.sum())
+    if selected == 0 or target >= selected:
+        return mesh.copy()
+    ms = _selected_ms(mesh, mask)
+    ms.meshing_decimation_quadric_edge_collapse(
+        targetfacenum=max(1, target),
+        preserveboundary=True,
+        preservetopology=True,
+        qualitythr=0.1,
+        optimalplacement=False,
+        autoclean=True,
+        selected=True,
+    )
+    out = _from_ms(ms, mesh.source)
+    if len(out.faces) == 0:
+        raise ValueError("Local simplification returned an empty mesh")
+    return out
+
+
+def remesh_selected(
+    mesh: Mesh, face_mask: np.ndarray, target_edge: float | None = None, iterations: int = 3
+) -> Mesh:
+    mask = np.asarray(face_mask, dtype=bool)
+    if mask.shape != (len(mesh.faces),):
+        raise ValueError("face_mask must match the number of faces")
+    if not mask.any():
+        return mesh.copy()
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    if target_edge is None or float(target_edge) <= 0:
+        diag = float(np.linalg.norm(v.max(axis=0) - v.min(axis=0)))
+        target_edge = max(0.05, 0.01 * diag)
+    ms = _selected_ms(mesh, mask)
+    ms.meshing_isotropic_explicit_remeshing(
+        targetlen=ml.PureValue(float(target_edge)),
+        iterations=int(iterations),
+        selectedonly=True,
+    )
+    out = _from_ms(ms, mesh.source)
+    if len(out.faces) == 0:
+        raise ValueError("Local remesh returned an empty mesh")
+    return out

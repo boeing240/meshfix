@@ -205,6 +205,8 @@ SEL_ACTION_LABELS = {
     "close_end": "Close End",
     "wall": "Make Wall",
     "smooth": "Smooth Selected",
+    "simplify": "Simplify Selected",
+    "remesh": "Remesh Selected",
     "delete": "Delete Selected Faces",
 }
 SEL_ACTION_HINTS = {
@@ -212,6 +214,8 @@ SEL_ACTION_HINTS = {
     "close_end": "Extrude the selected opening by the end length and cap it",
     "wall": "Turn the selected faces into a closed wall of the chosen thickness",
     "smooth": "Smooth only the selected faces; keeps sharp edges, size and shape",
+    "simplify": "Simplify only the selected faces; the rest of the mesh stays untouched",
+    "remesh": "Rebuild only the selected faces with the target edge length",
     "delete": "Delete the selected faces (Undo restores them)",
 }
 MODEL_ACTION_LABELS = {
@@ -736,6 +740,8 @@ class MainWindow(QMainWindow):
             ("close_end", "Close End"),
             ("wall", "Make Wall"),
             ("smooth", "Smooth Selected"),
+            ("simplify", "Simplify Selected"),
+            ("remesh", "Remesh Selected"),
             ("delete", "Delete Selected Faces"),
         ):
             self.sel_action_combo.addItem(text, key)
@@ -2123,6 +2129,8 @@ class MainWindow(QMainWindow):
             "close_end": self.sel_close_end,
             "wall": self.sel_make_wall,
             "smooth": self.sel_smooth,
+            "simplify": self.sel_simplify,
+            "remesh": self.sel_remesh,
             "delete": self.sel_delete,
         }[action]()
 
@@ -4269,6 +4277,52 @@ class MainWindow(QMainWindow):
             "Smoothing selection",
         )
 
+    def sel_simplify(self):
+        if self.mesh is None or self.selected is None or not self.selected.any():
+            return
+        mask = self.selected.copy()
+        mesh = self.mesh
+        total = len(mesh.faces)
+        sel_count = int(mask.sum())
+        target_total = int(self.decimate_spin.value())
+        ratio = min(1.0, target_total / total) if total else 1.0
+        sel_target = max(1, int(round(sel_count * ratio)))
+        if sel_target >= sel_count:
+            self.log(
+                "Simplification is not needed: the target is not below the model size"
+            )
+            return
+        self.push_undo("Simplify Sel")
+        self._run_bg(
+            lambda: core.decimate_selected(mesh, mask, sel_target),
+            lambda res: self._apply_result(
+                res,
+                f"Selection simplified: {total:,} → {len(res.faces):,} triangles".replace(
+                    ",", " "
+                ),
+            ),
+            "Simplifying selection",
+        )
+
+    def sel_remesh(self):
+        if self.mesh is None or self.selected is None or not self.selected.any():
+            return
+        mask = self.selected.copy()
+        mesh = self.mesh
+        before = len(mesh.faces)
+        target = float(self.remesh_spin.value())
+        self.push_undo("Remesh Sel")
+        self._run_bg(
+            lambda: core.remesh_selected(mesh, mask, target_edge=target),
+            lambda res: self._apply_result(
+                res,
+                f"Selection remeshed: edge ≈ {target:g} mm, {before:,} → {len(res.faces):,} triangles".replace(
+                    ",", " "
+                ),
+            ),
+            "Remeshing selection",
+        )
+
     def sel_delete(self):
         if self.mesh is None or self.selected is None or not self.selected.any():
             return
@@ -4682,6 +4736,8 @@ class MainWindow(QMainWindow):
                 ("Close End", self.sel_close_end),
                 ("Make Wall", self.sel_make_wall),
                 ("Smooth Selected", self.sel_smooth),
+                ("Simplify Selected", self.sel_simplify),
+                ("Remesh Selected", self.sel_remesh),
                 ("Delete Selected Faces", self.sel_delete),
             ):
                 act = menu.addAction(label)

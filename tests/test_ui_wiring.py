@@ -476,6 +476,9 @@ class MainWindowWiringTests(unittest.TestCase):
             actions = {a.text(): a for a in menu.actions() if a.text()}
             self.assertIn("Selection: 10 faces", actions)
             self.assertFalse(actions["Selection: 10 faces"].isEnabled())
+            self.assertIn("Fill Hole", actions)
+            self.assertIn("Simplify Selected", actions)
+            self.assertIn("Remesh Selected", actions)
             self.assertTrue(actions["Fill Hole"].isEnabled())
             actions["Fill Hole"].trigger()
             fill.assert_called_once()
@@ -613,6 +616,34 @@ class MainWindowWiringTests(unittest.TestCase):
                 )
             )
             self.assertGreater(dist3, dist1)
+    def test_local_simplify_and_remesh_selected(self):
+        self.load(sphere(3))
+        mesh = self.win.mesh
+        mask = np.zeros(len(mesh.faces), dtype=bool)
+        mask[: len(mask) // 2] = True
+        self.win._apply_selection_mask(mask)
+        self.pump(0.05)
+        before = len(mesh.faces)
+        self.win.decimate_spin.setValue(1000)
+        self.win.sel_simplify()
+        self.assertTrue(self.wait_idle())
+        self.assertLess(len(self.win.mesh.faces), before)
+        self.win._accept_preview()
+        self.assertTrue(self.wait_idle())
+        mesh = self.win.mesh
+        mask = np.zeros(len(mesh.faces), dtype=bool)
+        mask[: len(mask) // 2] = True
+        self.win._apply_selection_mask(mask)
+        self.pump(0.05)
+        before = len(mesh.faces)
+        self.win.remesh_spin.setValue(0.05)
+        self.win.sel_remesh()
+        self.assertTrue(self.wait_idle())
+        self.assertNotEqual(len(self.win.mesh.faces), before)
+        self.win._accept_preview()
+        self.assertTrue(self.wait_idle())
+        self.assertFalse(self.win.selected.any())
+
     def test_escape_rolls_back_gesture_before_exiting_tool(self):
         self.win.set_tool("rect")
         mask = np.zeros(len(self.win.mesh.faces), dtype=bool)

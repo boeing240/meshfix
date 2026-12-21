@@ -904,6 +904,50 @@ class NewToolsTests(unittest.TestCase):
         self.assertGreater(len(remeshed.faces), len(cube.faces))
         self.assertTrue(d.watertight)
         self.assertAlmostEqual(d.volume, 8000.0, delta=40.0)
+    def test_decimate_selected_keeps_unselected_faces(self):
+        mesh = trimesh.creation.icosphere(subdivisions=4)
+        src = core.Mesh(
+            np.asarray(mesh.vertices, float), np.asarray(mesh.faces, np.int32)
+        )
+        centers = src.vertices[src.faces].mean(axis=1)
+        mask = centers[:, 2] > 0.5
+        selected = int(mask.sum())
+        out = core.decimate_selected(src, mask, selected // 2)
+        self.assertLess(len(out.faces), len(src.faces))
+        self.assertGreater(len(out.faces), len(src.faces) - selected // 2 - 5)
+        rest = {
+            tuple(sorted(tuple(np.round(src.vertices[i], 6)) for i in face))
+            for face in src.faces[~mask]
+        }
+        new = {
+            tuple(sorted(tuple(np.round(out.vertices[i], 6)) for i in face))
+            for face in out.faces
+        }
+        self.assertTrue(rest <= new)
+        with self.assertRaises(ValueError):
+            core.decimate_selected(src, mask[:-1], 10)
+
+    def test_remesh_selected_keeps_unselected_faces(self):
+        mesh = trimesh.creation.icosphere(subdivisions=4)
+        src = core.Mesh(
+            np.asarray(mesh.vertices, float), np.asarray(mesh.faces, np.int32)
+        )
+        centers = src.vertices[src.faces].mean(axis=1)
+        mask = centers[:, 2] > 0.5
+        out = core.remesh_selected(src, mask, target_edge=0.04)
+        self.assertNotEqual(len(out.faces), len(src.faces))
+        self.assertTrue(np.isfinite(out.vertices).all())
+        rest = {
+            tuple(sorted(tuple(np.round(src.vertices[i], 6)) for i in face))
+            for face in src.faces[~mask]
+        }
+        new = {
+            tuple(sorted(tuple(np.round(out.vertices[i], 6)) for i in face))
+            for face in out.faces
+        }
+        self.assertTrue(rest <= new)
+        empty = np.zeros_like(mask)
+        self.assertEqual(len(core.remesh_selected(src, empty, None).faces), len(src.faces))
 
 
 if __name__ == "__main__":
