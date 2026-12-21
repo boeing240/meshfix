@@ -987,6 +987,51 @@ class NewToolsTests(unittest.TestCase):
         empty = core.Mesh(np.zeros((0, 3)), np.zeros((0, 3), np.int32))
         self.assertIsNone(core.ray_exit_distance(empty, np.zeros(3), np.ones(3)))
 
+    def test_transform_mesh_move_rotate_scale(self):
+        verts = np.array(
+            [
+                [-1, -1, -1],
+                [1, -1, -1],
+                [1, 1, -1],
+                [-1, 1, -1],
+                [-1, -1, 1],
+                [1, -1, 1],
+                [1, 1, 1],
+                [-1, 1, 1],
+            ],
+            float,
+        )
+        faces = np.array(
+            [
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+            np.int32,
+        )
+        box = core.Mesh(verts, faces)
+        moved = core.transform_mesh(box, offset=(1.0, 2.0, 3.0))
+        np.testing.assert_allclose(moved.vertices.mean(axis=0), [1.0, 2.0, 3.0])
+        np.testing.assert_array_equal(moved.faces, faces)
+        rotated = core.transform_mesh(box, rotation=(0.0, 0.0, 90.0))
+        np.testing.assert_allclose(rotated.vertices[1], [1.0, 1.0, -1.0], atol=1e-9)
+        scaled = core.transform_mesh(box, scale=2.0)
+        np.testing.assert_allclose(scaled.vertices.max(axis=0), [2.0, 2.0, 2.0])
+        np.testing.assert_allclose(scaled.vertices.min(axis=0), [-2.0, -2.0, -2.0])
+        with self.assertRaises(ValueError):
+            core.transform_mesh(box, scale=0.0)
+        with self.assertRaises(ValueError):
+            core.transform_mesh(box, offset=(0.0, 0.0, float("nan")))
+
 
 if __name__ == "__main__":
     unittest.main()

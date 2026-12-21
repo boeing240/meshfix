@@ -38,6 +38,7 @@
 
 - Список проблем и защита (UX-04/08): `src/meshfix/problems.py` + блок Problems в Diagnostics (Can fix / Needs decision / Keep, Show / Back to view / Select, Protect / Allow fixing, Fill this contour, Re-check protection); защищённые контуры идут в `RepairPolicy.protected_loops` и не зашиваются Fill Holes All, stale-защита блокирует Auto Repair; «Expected: …» и «Remaining: …» в авторемонте.
 - Режимы осмотра и измерения (UX-11): View — Ortho, Ghost, Section (ось/положение/Flip side/Show full, метка «Section view» в статус-баре, только отображение через clipping plane), Reset view; Measure — Distance, Angle, Diameter, Thickness (луч внутрь, приблизительно, `core.ray_exit_distance`), Clear; подписи и маркеры в сцене, сброс при смене модели.
+- Каталог команд (UX-06): [ui-command-catalog.md](ui-command-catalog.md) — каждая строка раздела 5 плана → обработчик, область, параметры, предпросмотр, тесты. Добавлены Move / Rotate / Scale (`core.transform_mesh`), нулевой ввод игнорируется, предпросмотр и отмена работают как у остальных команд.
 
 ## P1 · Карта существующих команд
 

@@ -3175,6 +3175,39 @@ def place_on_bed(mesh: Mesh) -> Mesh:
     return Mesh(v, mesh.faces.copy(), mesh.source)
 
 
+def transform_mesh(
+    mesh: Mesh,
+    offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    rotation: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    scale: float = 1.0,
+) -> Mesh:
+    off = np.asarray(offset, dtype=np.float64)
+    ang = np.asarray(rotation, dtype=np.float64)
+    if off.shape != (3,) or ang.shape != (3,):
+        raise ValueError("Offset and rotation need three values")
+    if not (np.all(np.isfinite(off)) and np.all(np.isfinite(ang))):
+        raise ValueError("Offset and rotation must be finite")
+    if not np.isfinite(scale) or scale <= 0.0:
+        raise ValueError("Scale must be positive")
+    v = mesh.vertices.astype(np.float64, copy=True)
+    if v.size:
+        pivot = (v.max(axis=0) + v.min(axis=0)) / 2.0
+        p = v - pivot
+        for axis, deg in enumerate(ang):
+            if deg == 0.0:
+                continue
+            rad = deg * np.pi / 180.0
+            c, s = np.cos(rad), np.sin(rad)
+            j = (axis + 1) % 3
+            k = (axis + 2) % 3
+            a = p[:, j].copy()
+            b = p[:, k].copy()
+            p[:, j] = a * c - b * s
+            p[:, k] = a * s + b * c
+        v = p * scale + pivot + off
+    return Mesh(v, mesh.faces.copy(), mesh.source)
+
+
 def _ear_clip(points2d: np.ndarray, forbidden: set[int] | None = None) -> list[tuple[int, int, int]]:
     n = len(points2d)
     if n < 3:

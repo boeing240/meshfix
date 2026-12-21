@@ -974,6 +974,36 @@ class MainWindowWiringTests(unittest.TestCase):
         self.assertIn("approximate", win.measure_label.text())
         self.assertIn(f"{expected:.3f}", win.measure_label.text())
 
+    def test_transform_commands_preview_and_apply(self):
+        win = self.win
+        start = win.mesh.vertices.mean(axis=0).copy()
+        win.move_x_spin.setValue(2.0)
+        win.do_move()
+        self.assertTrue(self.wait_idle())
+        self.assertIsNotNone(win.doc.preview)
+        moved = win.doc.preview.mesh.vertices.mean(axis=0)
+        np.testing.assert_allclose(moved - start, [2.0, 0.0, 0.0], atol=1e-6)
+        win._cancel_preview()
+        self.assertIsNone(win.doc.preview)
+        np.testing.assert_allclose(win.mesh.vertices.mean(axis=0), start, atol=1e-6)
+        win.rot_z_spin.setValue(90.0)
+        win.do_rotate()
+        self.assertTrue(self.wait_idle())
+        self.assertIsNotNone(win.doc.preview)
+        win._accept_preview()
+        self.assertIsNone(win.doc.preview)
+        self.assertAlmostEqual(float(win.mesh.vertices[:, 0].max()), 1.0, places=5)
+        win.scale_spin.setValue(200.0)
+        win.do_scale()
+        self.assertTrue(self.wait_idle())
+        self.assertIsNotNone(win.doc.preview)
+        self.assertAlmostEqual(
+            float(win.doc.preview.mesh.vertices[:, 0].max()), 2.0, places=5
+        )
+        labels = [b.text() for b in win.ribbon_action_buttons]
+        for name in ("Move", "Rotate", "Scale", "Place on base"):
+            self.assertIn(name, labels)
+
     def test_escape_rolls_back_gesture_before_exiting_tool(self):
         self.win.set_tool("rect")
         mask = np.zeros(len(self.win.mesh.faces), dtype=bool)

@@ -245,6 +245,9 @@ MODEL_ACTION_LABELS = {
     "loose": "Remove Loose Parts",
     "smooth": "Smooth Model",
     "simplify": "Simplify",
+    "move": "Move",
+    "rotate": "Rotate",
+    "scale": "Scale",
     "place": "Place on Ground",
     "plane_cut": "Cut by Plane + Cap",
     "remesh": "Remesh (isotropic)",
@@ -260,6 +263,9 @@ MODEL_ACTION_HINTS = {
     "loose": "Removes all floating shells except the largest one. Undo restores them.",
     "smooth": "Smooth the whole model; keeps sharp edges, size and shape",
     "simplify": "Reduce the triangle count to the target; keeps shape and watertightness",
+    "move": "Shift the whole model by the offset in mm along X, Y and Z",
+    "rotate": "Rotate the whole model around its bounding-box center: X, then Y, then Z in degrees",
+    "scale": "Scale the whole model uniformly around its bounding-box center, in percent",
     "place": "Center the model in XY with its lowest point at Z = 0",
     "plane_cut": "Cut the model with a plane and cap the cut with faces",
     "remesh": "Rebuild the surface with uniform triangles about the target edge length",
@@ -997,6 +1003,9 @@ class MainWindow(QMainWindow):
             ("loose", "Remove Loose Parts"),
             ("smooth", "Smooth Model"),
             ("simplify", "Simplify"),
+            ("move", "Move"),
+            ("rotate", "Rotate"),
+            ("scale", "Scale"),
             ("place", "Place on Ground"),
             ("plane_cut", "Cut by Plane + Cap"),
             ("remesh", "Remesh (isotropic)"),
@@ -1187,6 +1196,54 @@ class MainWindow(QMainWindow):
             )
         )
         self._model_pages["place"] = place_page
+
+        self.move_x_spin, self.move_y_spin, self.move_z_spin = self._xyz_page(
+            "move",
+            "Offsets in mm along X, Y and Z; the whole model shifts together.",
+            ("X:", "Y:", "Z:"),
+            -10000.0,
+            10000.0,
+            0.0,
+            0.01,
+            1.0,
+            " mm",
+            "Move offset",
+        )
+        self.rot_x_spin, self.rot_y_spin, self.rot_z_spin = self._xyz_page(
+            "rotate",
+            "Angles in degrees around the bounding-box center, applied X, then Y, then Z.",
+            ("X:", "Y:", "Z:"),
+            -360.0,
+            360.0,
+            0.0,
+            0.01,
+            15.0,
+            "°",
+            "Rotation angle",
+        )
+        scale_page = QWidget()
+        scale_layout = QVBoxLayout(scale_page)
+        scale_layout.setContentsMargins(0, 0, 0, 0)
+        scale_layout.setSpacing(6)
+        scale_row = QHBoxLayout()
+        scale_row.addWidget(QLabel("Scale:"))
+        self.scale_spin = QDoubleSpinBox()
+        self.scale_spin.setRange(1.0, 10000.0)
+        self.scale_spin.setDecimals(1)
+        self.scale_spin.setSingleStep(10.0)
+        self.scale_spin.setValue(100.0)
+        self.scale_spin.setSuffix(" %")
+        self.scale_spin.setToolTip(
+            "Uniform scale in percent around the bounding-box center; 100 % keeps the size"
+        )
+        scale_row.addWidget(self.scale_spin, 1)
+        scale_layout.addLayout(scale_row)
+        scale_layout.addWidget(
+            self._hint_label(
+                "Scales the whole model uniformly around its bounding-box center."
+            )
+        )
+        self._model_pages["scale"] = scale_page
 
         plane_page = QWidget()
         plane_layout = QVBoxLayout(plane_page)
@@ -1821,7 +1878,18 @@ class MainWindow(QMainWindow):
         ribbon_layout = QHBoxLayout(self.tool_ribbon)
         ribbon_layout.setContentsMargins(8, 4, 8, 4)
         self.ribbon_stack = QStackedWidget()
-        ribbon_layout.addWidget(self.ribbon_stack)
+        self.ribbon_scroll = QScrollArea()
+        self.ribbon_scroll.setWidgetResizable(True)
+        self.ribbon_scroll.setFrameShape(QFrame.NoFrame)
+        self.ribbon_scroll.setVerticalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.ribbon_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+        )
+        self.ribbon_scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        self.ribbon_scroll.setWidget(self.ribbon_stack)
+        ribbon_layout.addWidget(self.ribbon_scroll)
         self.ribbon_pages: dict[str, QWidget] = {}
         self.ribbon_action_buttons: list[QPushButton] = []
         self.ribbon_view_buttons: list[QPushButton] = []
@@ -1886,12 +1954,34 @@ class MainWindow(QMainWindow):
         row.addStretch(1)
 
         row = self._ribbon_page("transform")
+        for label, tip, handler in (
+            (
+                "Move",
+                "Shift the whole model by the offset (mm) set in Parameters",
+                self.do_move,
+            ),
+            (
+                "Rotate",
+                "Rotate the whole model around its center by the angles (degrees) set in Parameters",
+                self.do_rotate,
+            ),
+            (
+                "Scale",
+                "Scale the whole model uniformly by the percent set in Parameters",
+                self.do_scale,
+            ),
+        ):
+            btn = QPushButton(label)
+            btn.setToolTip(tip)
+            btn.clicked.connect(handler)
+            row.addWidget(btn)
+            self.ribbon_action_buttons.append(btn)
         place_btn = QPushButton("Place on base")
-        place_btn.setToolTip("Move and rotate the model to sit flat on the base plane")
+        place_btn.setToolTip("Center the model in XY and set its lowest point to Z = 0")
         place_btn.clicked.connect(self.do_place)
         row.addWidget(place_btn)
         self.ribbon_action_buttons.append(place_btn)
-        transform_hint = QLabel("Whole model: position, orientation and size")
+        transform_hint = QLabel("Whole model: move, rotate, scale, place on base")
         transform_hint.setObjectName("ribbongroup")
         row.addWidget(transform_hint)
         row.addStretch(1)
@@ -1989,6 +2079,7 @@ class MainWindow(QMainWindow):
 
         outer.insertWidget(1, self.category_bar)
         outer.insertWidget(2, self.tool_ribbon)
+        self.ribbon_scroll.setFixedHeight(self.ribbon_stack.sizeHint().height() + 2)
         self._set_category("edit")
 
     def _ribbon_page(self, key: str):
@@ -2004,7 +2095,9 @@ class MainWindow(QMainWindow):
         if key not in self.ribbon_pages:
             return
         self._category = key
-        self.ribbon_stack.setCurrentWidget(self.ribbon_pages[key])
+        page = self.ribbon_pages[key]
+        self.ribbon_stack.setCurrentWidget(page)
+        self.ribbon_stack.setMinimumWidth(page.sizeHint().width())
         for k, btn in self.category_buttons.items():
             btn.setChecked(k == key)
 
@@ -2386,6 +2479,9 @@ class MainWindow(QMainWindow):
             "loose": self.do_remove_loose_parts,
             "smooth": self.do_smooth,
             "simplify": self.do_decimate,
+            "move": self.do_move,
+            "rotate": self.do_rotate,
+            "scale": self.do_scale,
             "place": self.do_place,
             "plane_cut": self.do_plane_cut,
             "remesh": self.do_remesh,
@@ -4933,6 +5029,88 @@ class MainWindow(QMainWindow):
             work,
             done,
             "Reconstructing surface (Poisson)",
+        )
+
+    def _xyz_page(
+        self,
+        key: str,
+        hint: str,
+        labels: tuple[str, str, str],
+        lo: float,
+        hi: float,
+        value: float,
+        step: float,
+        single: float,
+        suffix: str,
+        tip: str,
+    ) -> tuple[QDoubleSpinBox, QDoubleSpinBox, QDoubleSpinBox]:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        row = QHBoxLayout()
+        spins: list[QDoubleSpinBox] = []
+        for label in labels:
+            row.addWidget(QLabel(label))
+            spin = QDoubleSpinBox()
+            spin.setRange(lo, hi)
+            spin.setDecimals(2)
+            spin.setSingleStep(single)
+            spin.setValue(value)
+            spin.setSuffix(suffix)
+            spin.setToolTip(tip)
+            row.addWidget(spin, 1)
+            spins.append(spin)
+        layout.addLayout(row)
+        layout.addWidget(self._hint_label(hint))
+        self._model_pages[key] = page
+        return spins[0], spins[1], spins[2]
+
+    def do_move(self):
+        if self.mesh is None or self._busy:
+            return
+        offset = (
+            float(self.move_x_spin.value()),
+            float(self.move_y_spin.value()),
+            float(self.move_z_spin.value()),
+        )
+        if not any(offset):
+            self.log("Move: the offset is zero — nothing to change")
+            return
+        self.push_undo("Move")
+        self._apply_result(
+            core.transform_mesh(self.mesh, offset=offset),
+            f"Moved by ({offset[0]:g}, {offset[1]:g}, {offset[2]:g}) mm",
+        )
+
+    def do_rotate(self):
+        if self.mesh is None or self._busy:
+            return
+        rotation = (
+            float(self.rot_x_spin.value()),
+            float(self.rot_y_spin.value()),
+            float(self.rot_z_spin.value()),
+        )
+        if not any(rotation):
+            self.log("Rotate: the angles are zero — nothing to change")
+            return
+        self.push_undo("Rotate")
+        self._apply_result(
+            core.transform_mesh(self.mesh, rotation=rotation),
+            f"Rotated about the center: X {rotation[0]:g}°, Y {rotation[1]:g}°, Z {rotation[2]:g}°",
+        )
+
+    def do_scale(self):
+        if self.mesh is None or self._busy:
+            return
+        percent = float(self.scale_spin.value())
+        if abs(percent - 100.0) < 1e-9:
+            self.log("Scale: 100 % keeps the size — nothing to change")
+            return
+        self.push_undo("Scale")
+        self._apply_result(
+            core.transform_mesh(self.mesh, scale=percent / 100.0),
+            f"Scaled to {percent:g}% about the center",
         )
 
     def do_place(self):
