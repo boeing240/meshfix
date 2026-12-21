@@ -306,6 +306,8 @@ class MainWindow(QMainWindow):
         self._brush_touched = False
         self._orbiting = False
         self._orbit_pos = (0.0, 0.0)
+        self._panning = False
+        self._pan_pos = (0.0, 0.0)
         self._worker: Worker | None = None
         self._op_label = ""
         self._diag_workers: list[tuple[int, Worker]] = []
@@ -1744,6 +1746,17 @@ class MainWindow(QMainWindow):
             )
             row.addWidget(btn)
             self.ribbon_tool_buttons[key] = btn
+        brush_label = QLabel("Brush")
+        brush_label.setObjectName("ribbongroup")
+        row.addWidget(brush_label)
+        self.brush_spin = QSpinBox()
+        self.brush_spin.setRange(4, 120)
+        self.brush_spin.setSingleStep(4)
+        self.brush_spin.setValue(self.brush_px)
+        self.brush_spin.setSuffix(" px")
+        self.brush_spin.setToolTip("Brush diameter in pixels ([ and ])")
+        self.brush_spin.valueChanged.connect(self._on_brush_size_changed)
+        row.addWidget(self.brush_spin)
         clear_btn = QPushButton("Clear selection")
         clear_btn.setToolTip("Clear the selection")
         clear_btn.clicked.connect(self.sel_clear)
@@ -1774,8 +1787,8 @@ class MainWindow(QMainWindow):
 
         row = self._ribbon_page("view")
         fit_btn = QPushButton("Fit view")
-        fit_btn.setToolTip("Fit the model in the view")
-        fit_btn.clicked.connect(lambda: self.plotter.reset_camera())
+        fit_btn.setToolTip("Fit the model in the view (F)")
+        fit_btn.clicked.connect(lambda: self._fit_view(False))
         row.addWidget(fit_btn)
         self.ribbon_view_buttons.append(fit_btn)
         edges_btn = QPushButton("Edges")
@@ -2189,7 +2202,36 @@ class MainWindow(QMainWindow):
             shortcut("R", lambda: self.set_tool("rect")),
             shortcut("H", lambda: self.set_tool("hole")),
             shortcut("P", lambda: self.set_tool("part")),
+            shortcut("F", lambda: self._fit_view(False)),
+            shortcut("Shift+F", lambda: self._fit_view(True)),
+            shortcut("[", lambda: self._step_brush(-4)),
+            shortcut("]", lambda: self._step_brush(4)),
         ]
+
+    def _on_brush_size_changed(self, value: int):
+        self.brush_px = int(value)
+
+    def _step_brush(self, delta: int):
+        self.brush_spin.setValue(self.brush_spin.value() + delta)
+
+    def _fit_view(self, selection: bool = False):
+        if getattr(self, "mesh", None) is None:
+            return
+        ren = self.plotter.renderer
+        if selection and self.selected is not None and self.selected.any():
+            self._ensure_tree()
+            pts = self._centers[self.selected]
+            ren.ResetCamera(
+                float(pts[:, 0].min()),
+                float(pts[:, 0].max()),
+                float(pts[:, 1].min()),
+                float(pts[:, 1].max()),
+                float(pts[:, 2].min()),
+                float(pts[:, 2].max()),
+            )
+        else:
+            ren.ResetCamera()
+        self.plotter.render()
 
     def _repair_controls(self) -> dict[str, QWidget]:
         return {
@@ -4375,6 +4417,7 @@ class MainWindow(QMainWindow):
         self._rect_start = None
         self._hide_rect()
         self._orbiting = False
+        self._panning = False
         self.plotter.setCursor(Qt.CrossCursor if tool != "orbit" else Qt.ArrowCursor)
 
     def _escape(self):
@@ -4385,6 +4428,7 @@ class MainWindow(QMainWindow):
         self._rect_start = None
         self._hide_rect()
         self._orbiting = False
+        self._panning = False
         self._gesture_before = None
         if self.tool != "orbit":
             self.set_tool("orbit")
@@ -4510,13 +4554,25 @@ class MainWindow(QMainWindow):
                 return self._selection_press(
                     *self._vtk_pos(event.position()), event.modifiers()
                 )
-            if event.button() == Qt.RightButton and self.tool != "orbit":
-                self._orbiting = True
-                self._orbit_pos = event.position()
-                return True
+            if event.button() == Qt.RightButton:
+                self._right_press_pos = event.position()
+                if self.tool != "orbit":
+                    if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                        self._panning = True
+                        self._pan_pos = event.position()
+                    else:
+                        self._orbiting = True
+                        self._orbit_pos = event.position()
+                    return True
             return False
         if et == QEvent.MouseMove:
             pos = event.position()
+            if self._panning:
+                dx = pos.x() - self._pan_pos.x()
+                dy = pos.y() - self._pan_pos.y()
+                self._pan_pos = pos
+                self._pan(dx, dy)
+                return True
             if self._orbiting:
                 dx = pos.x() - self._orbit_pos.x()
                 dy = pos.y() - self._orbit_pos.y()
@@ -4535,10 +4591,77 @@ class MainWindow(QMainWindow):
         if et == QEvent.MouseButtonRelease:
             if event.button() == Qt.LeftButton:
                 return self._selection_release(*self._vtk_pos(event.position()))
-            if event.button() == Qt.RightButton and self._orbiting:
+            if event.button() == Qt.RightButton:
+                panning = self._panning
+                self._panning = False
+                orbiting = self._orbiting
                 self._orbiting = False
-                return True
+                press = getattr(self, "_right_press_pos", None)
+                self._right_press_pos = None
+                if press is not None and not panning:
+                    pos = event.position()
+                    still = abs(pos.x() - press.x()) <= 4 and abs(pos.y() - press.y()) <= 4
+                    if still and not self._busy and self.mesh is not None:
+                        self._show_context_menu(event.globalPosition().toPoint())
+                if orbiting or panning:
+                    return True
         return False
+
+    def _show_context_menu(self, global_pos):
+        self._context_menu().exec(global_pos)
+
+    def _context_menu(self) -> QMenu:
+        menu = QMenu(self)
+        editable = (
+            self.mesh is not None and not self._busy and self.doc.preview is None
+        )
+        selected = getattr(self, "selected", None)
+        count = int(selected.sum()) if selected is not None else 0
+        if count:
+            header = menu.addAction(
+                f"Selection: {count:,} faces".replace(",", " ")
+            )
+            header.setEnabled(False)
+            for label, handler in (
+                ("Fill Hole", self.sel_fill),
+                ("Close End", self.sel_close_end),
+                ("Make Wall", self.sel_make_wall),
+                ("Smooth Selected", self.sel_smooth),
+                ("Delete Selected Faces", self.sel_delete),
+            ):
+                act = menu.addAction(label)
+                act.setEnabled(editable)
+                act.triggered.connect(handler)
+            menu.addSeparator()
+        header = menu.addAction("Whole model")
+        header.setEnabled(False)
+        for label, handler in (
+            ("Auto Repair", self.do_repair),
+            ("Fill Holes", self.do_fill_holes_all),
+            ("Close Ends", self.do_close_ends_all),
+            ("Make Wall", self.do_make_wall_all),
+            ("MeshFix", self.do_meshfix),
+            ("Reconstruct Surface (Poisson)", self.do_poisson),
+            ("Smooth", self.do_smooth),
+            ("Simplify", self.do_decimate),
+            ("Remesh", self.do_remesh),
+            ("Cut and Cap", self.do_plane_cut),
+            ("Remove Loose Parts", self.do_remove_loose_parts),
+            ("Remove Spikes", self.do_remove_spikes),
+            ("Fix Normals", self.do_fix_normals),
+            ("Place on Base", self.do_place),
+        ):
+            act = menu.addAction(label)
+            act.setEnabled(editable)
+            act.triggered.connect(handler)
+        menu.addSeparator()
+        clear_act = menu.addAction("Clear Selection")
+        clear_act.setEnabled(count > 0 and not self._busy)
+        clear_act.triggered.connect(self.sel_clear)
+        invert_act = menu.addAction("Invert Selection")
+        invert_act.setEnabled(editable)
+        invert_act.triggered.connect(self.sel_invert)
+        return menu
 
     def _selection_press(self, x: int, y: int, modifiers=Qt.NoModifier) -> bool:
         if self.mesh is None or self._busy or self.tool == "orbit":
@@ -4580,6 +4703,37 @@ class MainWindow(QMainWindow):
         cam.Azimuth(-dx * 0.35)
         cam.Elevation(dy * 0.35)
         cam.OrthogonalizeViewUp()
+        ren.ResetCameraClippingRange()
+        self.plotter.render()
+
+    def _pan(self, dx: float, dy: float):
+        ren = self.plotter.renderer
+        cam = ren.GetActiveCamera()
+        width, height = ren.GetSize()
+        if height <= 0:
+            height = max(self.plotter.height(), 600)
+        focal = np.asarray(cam.GetFocalPoint(), dtype=float)
+        pos = np.asarray(cam.GetPosition(), dtype=float)
+        direction = focal - pos
+        dist = float(np.linalg.norm(direction))
+        if dist <= 0:
+            return
+        direction /= dist
+        up = np.asarray(cam.GetViewUp(), dtype=float)
+        right = np.cross(direction, up)
+        norm = float(np.linalg.norm(right))
+        if norm <= 0:
+            return
+        right /= norm
+        up = np.cross(right, direction)
+        if cam.GetParallelProjection():
+            world_per_px = 2.0 * cam.GetParallelScale() / height
+        else:
+            angle = np.radians(cam.GetViewAngle())
+            world_per_px = 2.0 * dist * np.tan(angle / 2.0) / height
+        shift = (-dx * right + dy * up) * world_per_px
+        cam.SetFocalPoint(*(focal + shift))
+        cam.SetPosition(*(pos + shift))
         ren.ResetCameraClippingRange()
         self.plotter.render()
 

@@ -11,8 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import numpy as np
 import trimesh
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
+from PySide6.QtGui import QCloseEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from meshfix import ai, core
@@ -460,6 +460,112 @@ class MainWindowWiringTests(unittest.TestCase):
         self.assertFalse(self.win.model_group.isHidden())
         self.assertIn("does not limit", self.win.scope_info.text())
         self.assertIn("(whole model)", self.win.model_apply_btn.text())
+    def test_context_menu_lists_scope_actions(self):
+        menu = self.win._context_menu()
+        texts = [a.text() for a in menu.actions() if a.text()]
+        self.assertIn("Auto Repair", texts)
+        self.assertIn("MeshFix", texts)
+        self.assertIn("Reconstruct Surface (Poisson)", texts)
+        self.assertNotIn("Fill Hole", texts)
+        mask = np.zeros(len(self.win.mesh.faces), dtype=bool)
+        mask[:10] = True
+        self.win._apply_selection_mask(mask)
+        self.pump(0.05)
+        with mock.patch.object(self.win, "sel_fill") as fill:
+            menu = self.win._context_menu()
+            actions = {a.text(): a for a in menu.actions() if a.text()}
+            self.assertIn("Selection: 10 faces", actions)
+            self.assertFalse(actions["Selection: 10 faces"].isEnabled())
+            self.assertTrue(actions["Fill Hole"].isEnabled())
+            actions["Fill Hole"].trigger()
+            fill.assert_called_once()
+
+    def test_right_click_opens_menu_only_without_drag(self):
+        def mouse(kind, x, y):
+            return QMouseEvent(
+                kind,
+                QPointF(x, y),
+                QPointF(x, y),
+                Qt.MouseButton.RightButton,
+                Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+
+        with mock.patch.object(self.win, "_show_context_menu") as menu:
+            self.win.set_tool("orbit")
+            self.win._selection_event(
+                mouse(QEvent.Type.MouseButtonPress, 40, 40)
+            )
+            self.win._selection_event(
+                mouse(QEvent.Type.MouseButtonRelease, 40, 40)
+            )
+            menu.assert_called_once()
+            menu.reset_mock()
+            self.win.set_tool("brush")
+            self.win._selection_event(
+                mouse(QEvent.Type.MouseButtonPress, 40, 40)
+            )
+            self.assertTrue(self.win._orbiting)
+            self.win._selection_event(
+                mouse(QEvent.Type.MouseButtonRelease, 90, 40)
+            )
+            self.assertFalse(self.win._orbiting)
+            menu.assert_not_called()
+    def test_brush_size_and_fit_shortcuts(self):
+        self.assertEqual(self.win.brush_spin.value(), self.win.brush_px)
+        self.win.brush_spin.setValue(40)
+        self.assertEqual(self.win.brush_px, 40)
+        self.win._step_brush(4)
+        self.assertEqual(self.win.brush_px, 44)
+        self.win._step_brush(-1000)
+        self.assertEqual(self.win.brush_px, 4)
+        cam = self.win.plotter.renderer.GetActiveCamera()
+        self.win._fit_view(False)
+        whole = tuple(cam.GetPosition())
+        mask = np.zeros(len(self.win.mesh.faces), dtype=bool)
+        mask[:8] = True
+        self.win._apply_selection_mask(mask)
+        self.pump(0.05)
+        self.win._fit_view(True)
+        self.assertNotEqual(tuple(cam.GetPosition()), whole)
+
+    def test_shift_right_drag_pans_without_opening_menu(self):
+        def mouse(kind, x, y, mods=Qt.KeyboardModifier.NoModifier):
+            return QMouseEvent(
+                kind,
+                QPointF(x, y),
+                QPointF(x, y),
+                Qt.MouseButton.RightButton,
+                Qt.MouseButton.RightButton,
+                mods,
+            )
+
+        self.win.set_tool("brush")
+        cam = self.win.plotter.renderer.GetActiveCamera()
+        before = tuple(cam.GetPosition())
+        with mock.patch.object(self.win, "_show_context_menu") as menu:
+            self.win._selection_event(
+                mouse(
+                    QEvent.Type.MouseButtonPress,
+                    60,
+                    60,
+                    Qt.KeyboardModifier.ShiftModifier,
+                )
+            )
+            self.assertTrue(self.win._panning)
+            self.assertFalse(self.win._orbiting)
+            self.win._selection_event(mouse(QEvent.Type.MouseMove, 100, 80))
+            self.assertNotEqual(tuple(cam.GetPosition()), before)
+            self.win._selection_event(
+                mouse(
+                    QEvent.Type.MouseButtonRelease,
+                    100,
+                    80,
+                    Qt.KeyboardModifier.ShiftModifier,
+                )
+            )
+            self.assertFalse(self.win._panning)
+            menu.assert_not_called()
 
 
 if __name__ == "__main__":
