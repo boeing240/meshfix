@@ -9,7 +9,7 @@ Python, PySide6 и VTK. Цель — ремонт сканов с сохране
 Пути к модулям ниже относительно src/meshfix/. Требования — docs/requirements.md (FR и NFR). Планы описывают цели, актуальное поведение сверяй с рабочим деревом и тестами.
 
 - Геометрия — core.py, контроль шагов и откат — steps.py. В docs/repair-plan.md ищи MF-XX и соответствующие Txx. Тесты в tests/test_core.py, test_repair_plan.py, test_mfXX.py, генераторы в tests/fixtures.py.
-- UI — ui.py и модули состояния. В docs/ui-ux-plan.md найди строку UX-XX, указанные Uxx и раздел нужного сценария. Для изменения команды проверь и actions.py.
+- UI — ui.py и модули состояния. Планы UI удалены 21.12 и составляются заново. Для изменения команды проверь и actions.py.
 - AI — FR-10, ai.py, actions.py, ai_eval.py, tests/test_ai*.py и test_mf05.py. Сверяй защиту геометрии и верификацию результата.
 - Производительность — NFR-4, MF-12, benchmarks/ и нужные поля artifacts/*.json. Сборка — README.md, meshfix.spec, packaging/, .github/workflows/.
 - История решений и подводные камни — ищи адресно в docs/history.md по функции, фильтру или ID. Не загружай весь архив при обычном старте.
