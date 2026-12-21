@@ -16,8 +16,8 @@ from PySide6.QtGui import QCloseEvent, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from meshfix import ai, core
-from meshfix.ui import MainWindow
+from meshfix import ai, core, settings as settings_store
+from meshfix.ui import MainWindow, _settings
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixtures import (
@@ -455,7 +455,9 @@ class MainWindowWiringTests(unittest.TestCase):
             self.win.inspector_tabs.tabText(i)
             for i in range(self.win.inspector_tabs.count())
         ]
-        self.assertEqual(titles, ["Repair", "Select", "Model", "History", "Log"])
+        self.assertEqual(
+            titles, ["File", "Repair", "Select", "Model", "History", "Log"]
+        )
         self.assertEqual(self.win.repair_btn.text(), "AUTO REPAIR")
         self.assertEqual(self.win.repair_btn.minimumHeight(), 48)
         self.assertTrue(self.win.repair_settings_header is not None)
@@ -463,7 +465,7 @@ class MainWindowWiringTests(unittest.TestCase):
         self.assertFalse(hasattr(self.win, "category_bar"))
         self.assertFalse(hasattr(self.win, "ai_btn"))
         self.assertFalse(hasattr(self.win, "scope_sel_btn"))
-        self.assertEqual(self.win.inspector_tabs.currentIndex(), 0)
+        self.assertEqual(self.win.inspector_tabs.currentIndex(), 1)
 
     def test_inspector_panel_sits_left_of_view(self):
         splitter = self.win.splitter
@@ -502,6 +504,85 @@ class MainWindowWiringTests(unittest.TestCase):
         self.assertEqual(self.win.file_label.fullText(), "")
         self.assertEqual(self.win.file_label.toolTip(), "")
         self.assertFalse(self.win.empty_hint.isHidden())
+
+    def test_file_tab_lists_actions_and_recent_files(self):
+        win = self.win
+        file_page = win.inspector_tabs.widget(win._tab_keys.index("file"))
+        self.assertIs(win.open_btn.parentWidget(), file_page)
+        self.assertIs(win.save_btn.parentWidget(), file_page)
+        self.assertEqual(win.close_model_btn.text(), "Close model")
+        self.assertEqual(win.exit_btn.text(), "Exit")
+        win._clear_recent()
+        self.assertEqual(win.recent_list.count(), 1)
+        self.assertFalse(win.clear_recent_btn.isEnabled())
+        path = "D:/scans/pipe_a.stl"
+        with mock.patch.object(core, "load_mesh", return_value=sphere(2)):
+            win.open_path(path)
+            self.assertTrue(self.wait_idle())
+        self.assertEqual(
+            [
+                win.recent_list.item(i).toolTip()
+                for i in range(win.recent_list.count())
+            ],
+            [path],
+        )
+        self.assertTrue(win.clear_recent_btn.isEnabled())
+        extras = [f"D:/scans/part_{i}.stl" for i in range(5)]
+        for extra in extras:
+            with mock.patch.object(core, "load_mesh", return_value=sphere(2)):
+                win.open_path(extra)
+                self.assertTrue(self.wait_idle())
+        tips = [
+            win.recent_list.item(i).toolTip()
+            for i in range(win.recent_list.count())
+        ]
+        self.assertEqual(tips, list(reversed(extras)))
+        self.assertNotIn(path, tips)
+        with mock.patch.object(core, "load_mesh", return_value=sphere(2)):
+            win.recent_list.itemClicked.emit(win.recent_list.item(0))
+            self.assertTrue(self.wait_idle())
+        self.assertEqual(win.doc.file_name, "part_4.stl")
+        win._clear_recent()
+        self.assertEqual(win.recent_list.count(), 1)
+        self.assertEqual(win.recent_list.item(0).flags(), Qt.ItemFlag.NoItemFlags)
+        self.assertFalse(win.clear_recent_btn.isEnabled())
+        self.assertEqual(settings_store.recent_files(_settings()), [])
+
+    def test_close_model_returns_to_file_tab_and_clears_scene(self):
+        win = self.win
+        repair_index = win._tab_keys.index("repair")
+        self.assertEqual(win.inspector_tabs.currentIndex(), repair_index)
+        win.close_model()
+        self.assertIsNone(win.mesh)
+        self.assertNotIn("mesh", win.plotter.actors)
+        self.assertEqual(
+            win.inspector_tabs.currentIndex(), win._tab_keys.index("file")
+        )
+        self.assertFalse(win.empty_hint.isHidden())
+        self.assertEqual(win.file_label.fullText(), "")
+        self.assertFalse(win.close_model_btn.isEnabled())
+        self.assertFalse(win.save_btn.isEnabled())
+
+    def test_report_overlay_floats_over_scene_without_resizing_it(self):
+        win = self.win
+        win.inspector_btn.setChecked(False)
+        self.pump(0.1)
+        plot_before = win.plotter.geometry()
+        self.assertTrue(win.report_panel.isHidden())
+        win.report_btn.setChecked(True)
+        self.pump(0.1)
+        self.assertFalse(win.report_panel.isHidden())
+        self.assertEqual(win.plotter.geometry(), plot_before)
+        self.assertIs(win.report_panel.parentWidget(), win.view_area)
+        plot = win.plotter.geometry()
+        panel = win.report_panel.geometry()
+        self.assertGreaterEqual(panel.left(), plot.left())
+        self.assertLessEqual(panel.right(), plot.right())
+        self.assertGreaterEqual(panel.top(), plot.top())
+        self.assertLessEqual(panel.top(), plot.top() + 16)
+        win.report_btn.setChecked(False)
+        self.pump(0.05)
+        self.assertTrue(win.report_panel.isHidden())
 
     def test_old_tabs_expose_all_actions(self):
         model_labels = [

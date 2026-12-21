@@ -14,6 +14,36 @@ REPAIR_LIMITS = {
     "decimate_threshold": (1000, 10_000_000, True),
     "decimate_target": (1000, 10_000_000, True),
 }
+RECENT_LIMIT = 5
+RECENT_KEY = "files/recent"
+
+
+def recent_files(settings) -> list[str]:
+    raw = settings.value(RECENT_KEY, [])
+    if isinstance(raw, str):
+        raw = [raw] if raw else []
+    result: list[str] = []
+    for item in raw or []:
+        text = str(item)
+        if text and text not in result:
+            result.append(text)
+    return result[:RECENT_LIMIT]
+
+
+def add_recent_file(settings, path: str) -> list[str]:
+    text = str(path)
+    if not text:
+        return recent_files(settings)
+    items = [text] + [p for p in recent_files(settings) if p != text]
+    items = items[:RECENT_LIMIT]
+    settings.setValue(RECENT_KEY, items)
+    settings.sync()
+    return items
+
+
+def clear_recent_files(settings) -> None:
+    settings.remove(RECENT_KEY)
+    settings.sync()
 
 
 def _clamp_repair(settings, key: str) -> None:

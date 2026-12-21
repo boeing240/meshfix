@@ -80,6 +80,26 @@ class SettingsMigrationTest(unittest.TestCase):
             s.setValue("window/inspector_width", "bad")
             self.assertEqual(store.inspector_width(s), 360)
 
+    def test_recent_files_round_trip_and_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = _ini(tmp)
+            self.assertEqual(store.recent_files(s), [])
+            for i in range(7):
+                store.add_recent_file(s, f"D:/scans/part_{i}.stl")
+            expected = [f"D:/scans/part_{i}.stl" for i in (6, 5, 4, 3, 2)]
+            self.assertEqual(store.recent_files(s), expected)
+            store.add_recent_file(s, "D:/scans/part_4.stl")
+            self.assertEqual(store.recent_files(s)[0], "D:/scans/part_4.stl")
+            self.assertEqual(len(store.recent_files(s)), store.RECENT_LIMIT)
+            store.clear_recent_files(s)
+            self.assertEqual(store.recent_files(s), [])
+
+    def test_recent_files_tolerates_single_string(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = _ini(tmp)
+            s.setValue(store.RECENT_KEY, "D:/scans/only.stl")
+            self.assertEqual(store.recent_files(s), ["D:/scans/only.stl"])
+
 
 if __name__ == "__main__":
     unittest.main()

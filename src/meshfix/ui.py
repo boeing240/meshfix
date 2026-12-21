@@ -504,6 +504,7 @@ class MainWindow(QMainWindow):
         self.open_btn.setToolTip("Open a model (Ctrl+O)")
         self.open_btn.clicked.connect(self.open_dialog)
 
+        self._tab_keys = []
         self.inspector_tabs = QTabWidget()
         self.inspector_tabs.setDocumentMode(True)
         self.inspector_tabs.setStyleSheet(
@@ -514,6 +515,48 @@ class MainWindow(QMainWindow):
             "QTabBar::tab:hover { color: #ddd; }"
         )
         layout.addWidget(self.inspector_tabs, 1)
+
+        file_page_layout = self._add_inspector_tab("file", "File")
+        file_page_layout.addWidget(self.open_btn)
+        self.save_btn = QPushButton("Save STL…")
+        self.save_btn.setToolTip("Export the current model as STL (Ctrl+S)")
+        self.save_btn.setStyleSheet(
+            "QPushButton { background: #1565c0; color: white; font-weight: 700;"
+            " padding: 4px 10px; border-radius: 4px; }"
+            "QPushButton:hover { background: #1976d2; }"
+            "QPushButton:pressed { background: #0d47a1; }"
+            "QPushButton:disabled { background: #616161; color: #aaaaaa; }"
+        )
+        self.save_btn.clicked.connect(self.do_save)
+        file_page_layout.addWidget(self.save_btn)
+        recent_label = QLabel("Recent files")
+        recent_label.setStyleSheet("color: #9aa4ad; font-size: 11px;")
+        file_page_layout.addWidget(recent_label)
+        self.recent_list = QListWidget()
+        self.recent_list.setStyleSheet(
+            "QListWidget { background: #232323; border: 1px solid #3c3c3c;"
+            " border-radius: 4px; padding: 4px; }"
+            "QListWidget::item { padding: 4px 6px; }"
+            "QListWidget::item:selected { background: #2c4a6b; }"
+        )
+        self.recent_list.setMaximumHeight(132)
+        self.recent_list.itemClicked.connect(self._on_recent_clicked)
+        file_page_layout.addWidget(self.recent_list)
+        self.clear_recent_btn = QPushButton("Clear recent")
+        self.clear_recent_btn.clicked.connect(self._clear_recent)
+        file_page_layout.addWidget(self.clear_recent_btn)
+        file_page_layout.addSpacing(8)
+        self.close_model_btn = QPushButton("Close model")
+        self.close_model_btn.setToolTip(
+            "Close the current model without leaving meshfix"
+        )
+        self.close_model_btn.clicked.connect(self.close_model)
+        file_page_layout.addWidget(self.close_model_btn)
+        self.exit_btn = QPushButton("Exit")
+        self.exit_btn.setToolTip("Quit meshfix")
+        self.exit_btn.clicked.connect(self.close)
+        file_page_layout.addWidget(self.exit_btn)
+        file_page_layout.addStretch(1)
 
         repair_page_layout = self._add_inspector_tab("repair", "Repair")
 
@@ -1453,17 +1496,6 @@ class MainWindow(QMainWindow):
         model_page_layout.addWidget(view_group)
         model_page_layout.addStretch(1)
 
-        self.save_btn = QPushButton("Save STL…")
-        self.save_btn.setToolTip("Export the current model as STL (Ctrl+S)")
-        self.save_btn.setStyleSheet(
-            "QPushButton { background: #1565c0; color: white; font-weight: 700;"
-            " padding: 4px 10px; border-radius: 4px; }"
-            "QPushButton:hover { background: #1976d2; }"
-            "QPushButton:pressed { background: #0d47a1; }"
-            "QPushButton:disabled { background: #616161; color: #aaaaaa; }"
-        )
-        self.save_btn.clicked.connect(self.do_save)
-
         history_page_layout = self._add_inspector_tab("history", "History")
         self.history_list = QListWidget()
         self.history_list.setStyleSheet(
@@ -1728,8 +1760,6 @@ class MainWindow(QMainWindow):
         self.reset_btn.clicked.connect(self.reset)
         bar.addWidget(self.reset_btn)
         bar.addStretch(1)
-        bar.addWidget(self.open_btn)
-        bar.addWidget(self.save_btn)
         self.view_extra = QWidget()
         extra_row = QHBoxLayout(self.view_extra)
         extra_row.setContentsMargins(0, 0, 0, 0)
@@ -1915,6 +1945,7 @@ class MainWindow(QMainWindow):
         self._on_inspector_toggled(bool(visible))
         self._responsive_ready = True
         self._apply_responsive_layout()
+        self._update_recent_files()
         self._update_document_ui()
 
     def _restore_window_state(self, settings):
@@ -2064,6 +2095,7 @@ class MainWindow(QMainWindow):
         page_layout.setContentsMargins(0, 8, 0, 0)
         page_layout.setSpacing(8)
         self.inspector_tabs.addTab(page, title)
+        self._tab_keys.append(key)
         return page_layout
 
     def _on_inspector_toggled(self, checked: bool):
@@ -3657,6 +3689,9 @@ class MainWindow(QMainWindow):
         ):
             btn.setEnabled(editable)
         self.report_btn.setEnabled(has_mesh)
+        close_btn = getattr(self, "close_model_btn", None)
+        if close_btn is not None:
+            close_btn.setEnabled(has_mesh and not self._busy)
         for btn in self.tool_buttons.values():
             btn.setEnabled(editable)
         for btn in self.view_buttons:
@@ -3786,6 +3821,12 @@ class MainWindow(QMainWindow):
             hint.setVisible(not name)
             self._position_empty_hint()
         self._update_history_list()
+        had_model = getattr(self, "_had_model", None)
+        if had_model is not None and had_model != bool(name):
+            key = "repair" if name else "file"
+            if key in self._tab_keys:
+                self.inspector_tabs.setCurrentIndex(self._tab_keys.index(key))
+        self._had_model = bool(name)
         self._update_status_bar()
 
     def _update_history_list(self):
@@ -4600,6 +4641,71 @@ class MainWindow(QMainWindow):
         if path:
             self.open_path(path)
 
+    def _update_recent_files(self):
+        widget = getattr(self, "recent_list", None)
+        if widget is None:
+            return
+        items = settings_store.recent_files(_settings())
+        widget.clear()
+        for path in items:
+            entry = QListWidgetItem(Path(path).name or path)
+            entry.setToolTip(path)
+            widget.addItem(entry)
+        if not items:
+            empty = QListWidgetItem("No recent files")
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            widget.addItem(empty)
+        btn = getattr(self, "clear_recent_btn", None)
+        if btn is not None:
+            btn.setEnabled(bool(items))
+
+    def _on_recent_clicked(self, item):
+        path = item.toolTip()
+        if path:
+            self.open_path(path)
+
+    def _clear_recent(self):
+        settings_store.clear_recent_files(_settings())
+        self._update_recent_files()
+
+    def close_model(self):
+        if self._busy or self.mesh is None:
+            return
+        if not self._confirm_discard(
+            "Close model",
+            "The current model has unsaved changes. Discard them and close it?",
+        ):
+            return
+        if self.doc.preview is not None:
+            self.doc.cancel_preview()
+        self.doc.clear()
+        self._diag_cache.clear()
+        self._pending_label = None
+        self._preview_show_before = False
+        self._last_repair_summary = ""
+        self._protected = []
+        self._problem_camera = None
+        self._problem_sel = None
+        self._reset_deviation()
+        self._reset_measurements()
+        self._reset_ai_chat()
+        for name in ("mesh", "selection", "problem"):
+            if name in self.plotter.actors:
+                self.plotter.remove_actor(name, render=False)
+        try:
+            self.plotter.remove_scalar_bar(render=False)
+        except Exception:
+            pass
+        self.plotter.render()
+        self._update_section_range()
+        self._update_section_plane()
+        self.update_status()
+        self._update_decimate_preview()
+        self._update_buttons()
+        self._refresh_problems()
+        self._update_busy_ui()
+        self.log("Model closed")
+
     def open_path(self, path: str):
         if self._busy:
             return
@@ -4615,6 +4721,8 @@ class MainWindow(QMainWindow):
         def done(mesh: core.Mesh):
             name = Path(path).name
             self.doc.load(mesh, name, str(path))
+            settings_store.add_recent_file(_settings(), str(path))
+            self._update_recent_files()
             self._diag_cache.clear()
             self._pending_label = None
             self._preview_show_before = False
