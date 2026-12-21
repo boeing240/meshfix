@@ -644,6 +644,51 @@ class MainWindowWiringTests(unittest.TestCase):
         self.assertTrue(self.wait_idle())
         self.assertFalse(self.win.selected.any())
 
+    def test_preview_deviation_map_colors_after_view(self):
+        self.load(sphere(3))
+        mesh = self.win.mesh
+        grown = core.Mesh(mesh.vertices * 1.05, mesh.faces.copy())
+        self.win._stage_result(grown, "Test edit")
+        self.assertTrue(self.wait_idle())
+        self.assertTrue(self.win.deviation_btn.isEnabled())
+        self.assertFalse(self.win.deviation_btn.isChecked())
+        self.win.deviation_btn.setChecked(True)
+        self.pump(0.05)
+        scalars = self.win._deviation_scalars
+        self.assertIsNotNone(scalars)
+        self.assertEqual(len(scalars), len(mesh.vertices))
+        self.assertGreater(float(np.mean(scalars)), 0.03)
+        self.assertIn("deviation to before", self.win.preview_label.text())
+        self.assertIn("mm", self.win.preview_label.text())
+        self.assertIn("Deviation, mm", self.win.plotter.scalar_bars)
+        self.win.preview_before_btn.setChecked(True)
+        self.pump(0.05)
+        self.assertNotIn("deviation to before", self.win.preview_label.text())
+        self.win.preview_after_btn.setChecked(True)
+        self.pump(0.05)
+        self.assertIn("deviation to before", self.win.preview_label.text())
+        self.win._cancel_preview()
+        self.assertTrue(self.wait_idle())
+        self.assertFalse(self.win.deviation_btn.isChecked())
+        self.assertIsNone(self.win._deviation_scalars)
+        self.assertFalse(self.win.deviation_btn.isEnabled())
+        self.assertEqual(len(self.win.plotter.scalar_bars), 0)
+
+    def test_preview_deviation_reports_unmeasured(self):
+        self.load(sphere(2))
+        mesh = self.win.mesh
+        grown = core.Mesh(mesh.vertices * 1.05, mesh.faces.copy())
+        self.win._stage_result(grown, "Test edit")
+        self.assertTrue(self.wait_idle())
+        with mock.patch.object(
+            core, "surface_deviation", side_effect=RuntimeError("boom")
+        ):
+            self.win.deviation_btn.setChecked(True)
+            self.pump(0.05)
+        self.assertIsNone(self.win._deviation_scalars)
+        self.assertIn("Deviation not measured", self.win.preview_label.text())
+        self.assertEqual(len(self.win.plotter.scalar_bars), 0)
+
     def test_escape_rolls_back_gesture_before_exiting_tool(self):
         self.win.set_tool("rect")
         mask = np.zeros(len(self.win.mesh.faces), dtype=bool)

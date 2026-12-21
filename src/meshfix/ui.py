@@ -294,6 +294,9 @@ class MainWindow(QMainWindow):
         self.doc = DocumentState()
         self._pending_label: str | None = None
         self._preview_show_before = False
+        self._deviation_scalars: np.ndarray | None = None
+        self._deviation_error: str | None = None
+        self._deviation_key: tuple | None = None
         self._history_sig: tuple | None = None
         self.tool = "orbit"
         self.brush_px = 28
@@ -1558,6 +1561,13 @@ class MainWindow(QMainWindow):
         self.preview_before_btn.toggled.connect(self._on_preview_view_changed)
         compare_layout.addWidget(self.preview_before_btn)
         compare_layout.addWidget(self.preview_after_btn)
+        self.deviation_btn = QPushButton("Show changes")
+        self.deviation_btn.setCheckable(True)
+        self.deviation_btn.setToolTip(
+            "Color the After view by distance to Before, in mm"
+        )
+        self.deviation_btn.toggled.connect(self._on_preview_view_changed)
+        compare_layout.addWidget(self.deviation_btn)
         self.apply_preview_btn = QPushButton("Apply")
         self.apply_preview_btn.setToolTip("Keep this result (Ctrl+Enter)")
         self.apply_preview_btn.clicked.connect(self._accept_preview)
@@ -3407,6 +3417,7 @@ class MainWindow(QMainWindow):
         for name in (
             "preview_before_btn",
             "preview_after_btn",
+            "deviation_btn",
             "apply_preview_btn",
             "cancel_preview_btn",
         ):
@@ -3438,6 +3449,19 @@ class MainWindow(QMainWindow):
             text += " · showing <b>After</b>"
         if preview.summary:
             text += " · " + escape(preview.summary)
+        if (
+            self.deviation_btn.isChecked()
+            and not self._preview_show_before
+        ):
+            if self._deviation_scalars is not None:
+                mean = float(np.mean(self._deviation_scalars))
+                worst = float(np.max(self._deviation_scalars))
+                text += (
+                    f" · deviation to before: mean {mean:.3f} mm,"
+                    f" max {worst:.3f} mm"
+                )
+            else:
+                text += " · Deviation not measured"
         self.preview_label.setText(text)
 
     def _update_document_ui(self):
@@ -3621,6 +3645,7 @@ class MainWindow(QMainWindow):
         self._pending_label = None
         self.doc.apply_change(mesh, label)
         self._preview_show_before = False
+        self._reset_deviation()
         self._refresh_after_change(reset_camera)
 
     def _stage_result(self, mesh: core.Mesh, summary: str = ""):
@@ -3633,6 +3658,7 @@ class MainWindow(QMainWindow):
         if preview is None:
             return
         self._preview_show_before = False
+        self._reset_deviation()
         before_btn = getattr(self, "preview_before_btn", None)
         after_btn = getattr(self, "preview_after_btn", None)
         if before_btn is not None and after_btn is not None:
@@ -3651,6 +3677,7 @@ class MainWindow(QMainWindow):
         if preview is None:
             return
         self._preview_show_before = False
+        self._reset_deviation()
         self.log(f"Applied: {preview.label}")
         self._refresh_after_change()
         self._update_buttons()
@@ -3662,14 +3689,55 @@ class MainWindow(QMainWindow):
         if preview is None:
             return
         self._preview_show_before = False
+        self._reset_deviation()
         self.log(f"Preview cancelled: {preview.label}")
         self._refresh_after_change(clear_selection=False)
         self._update_buttons()
+
+    def _reset_deviation(self):
+        self._deviation_scalars = None
+        self._deviation_error = None
+        self._deviation_key = None
+        btn = getattr(self, "deviation_btn", None)
+        if btn is not None and btn.isChecked():
+            btn.blockSignals(True)
+            btn.setChecked(False)
+            btn.blockSignals(False)
+
+    def _ensure_deviation(self):
+        preview = self.doc.preview
+        if preview is None:
+            self._deviation_scalars = None
+            self._deviation_error = None
+            self._deviation_key = None
+            return
+        key = (id(preview), len(preview.mesh.vertices), len(preview.mesh.faces))
+        if self._deviation_key == key and (
+            self._deviation_scalars is not None or self._deviation_error
+        ):
+            return
+        self._deviation_key = key
+        try:
+            scalars = core.surface_deviation(preview.mesh, preview.base)
+        except Exception as exc:
+            self._deviation_scalars = None
+            self._deviation_error = f"{type(exc).__name__}: {exc}"
+            return
+        if len(scalars) != len(preview.mesh.vertices) or not np.all(
+            np.isfinite(scalars)
+        ):
+            self._deviation_scalars = None
+            self._deviation_error = "no reliable distances"
+            return
+        self._deviation_scalars = scalars
+        self._deviation_error = None
 
     def _on_preview_view_changed(self, *_):
         if self.doc.preview is None:
             return
         self._preview_show_before = self.preview_before_btn.isChecked()
+        if self.deviation_btn.isChecked() and not self._preview_show_before:
+            self._ensure_deviation()
         self.render_mesh(clear_selection=False)
         self._update_compare_ui()
 
@@ -3694,15 +3762,49 @@ class MainWindow(QMainWindow):
         for name in ("mesh", "selection"):
             if name in self.plotter.actors:
                 self.plotter.remove_actor(name, render=False)
-        self._mesh_actor = self.plotter.add_mesh(
-            poly,
-            color=MESH_COLOR,
-            smooth_shading=True,
-            show_edges=self.edges_check.isChecked(),
-            edge_color="#7a8791",
-            reset_camera=False,
-            name="mesh",
-        )
+        scalars = None
+        deviation_btn = getattr(self, "deviation_btn", None)
+        if (
+            self.doc.preview is not None
+            and not self._preview_show_before
+            and deviation_btn is not None
+            and deviation_btn.isChecked()
+            and self._deviation_scalars is not None
+            and len(self._deviation_scalars) == len(m.vertices)
+        ):
+            scalars = self._deviation_scalars
+        if scalars is None:
+            try:
+                self.plotter.remove_scalar_bar(render=False)
+            except Exception:
+                pass
+            self._mesh_actor = self.plotter.add_mesh(
+                poly,
+                color=MESH_COLOR,
+                smooth_shading=True,
+                show_edges=self.edges_check.isChecked(),
+                edge_color="#7a8791",
+                reset_camera=False,
+                name="mesh",
+            )
+        else:
+            hi = max(float(np.percentile(scalars, 99.0)), 0.01)
+            self._mesh_actor = self.plotter.add_mesh(
+                poly,
+                scalars=scalars,
+                cmap="turbo",
+                clim=[0.0, hi],
+                smooth_shading=True,
+                show_edges=self.edges_check.isChecked(),
+                edge_color="#7a8791",
+                reset_camera=False,
+                name="mesh",
+                scalar_bar_args={
+                    "title": "Deviation, mm",
+                    "n_labels": 4,
+                    "fmt": "%.3g",
+                },
+            )
         if reset_camera:
             self.plotter.reset_camera()
         self._tree = None

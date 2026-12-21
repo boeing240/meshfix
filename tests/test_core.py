@@ -949,6 +949,29 @@ class NewToolsTests(unittest.TestCase):
         empty = np.zeros_like(mask)
         self.assertEqual(len(core.remesh_selected(src, empty, None).faces), len(src.faces))
 
+    def test_surface_deviation_measures_distance_to_reference(self):
+        base = trimesh.creation.icosphere(subdivisions=3, radius=1.0)
+        ref = core.Mesh(
+            np.asarray(base.vertices, float), np.asarray(base.faces, np.int32)
+        )
+        same = core.surface_deviation(ref, ref)
+        self.assertEqual(len(same), len(ref.vertices))
+        self.assertLess(float(same.max()), 1e-6)
+        grown = trimesh.creation.icosphere(subdivisions=3, radius=1.1)
+        out = core.surface_deviation(
+            core.Mesh(
+                np.asarray(grown.vertices, float),
+                np.asarray(grown.faces, np.int32),
+            ),
+            ref,
+        )
+        self.assertAlmostEqual(float(out.mean()), 0.1, delta=0.01)
+        self.assertLess(float(out.max()), 0.2)
+        with self.assertRaises(ValueError):
+            core.surface_deviation(
+                ref, core.Mesh(np.zeros((0, 3)), np.zeros((0, 3), np.int32))
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

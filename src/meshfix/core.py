@@ -2737,6 +2737,20 @@ def _channel_samples(
     return np.asarray(samples, dtype=np.float64)
 
 
+def surface_deviation(mesh: Mesh, reference: Mesh) -> np.ndarray:
+    """Distance from each vertex of mesh to the surface of reference, in model units."""
+    rv = np.asarray(reference.vertices, dtype=np.float64)
+    rf = np.asarray(reference.faces, dtype=np.int64)
+    if len(rv) == 0 or len(rf) == 0:
+        raise ValueError("Reference mesh has no triangles")
+    pts = np.asarray(mesh.vertices, dtype=np.float64)
+    if len(pts) == 0:
+        raise ValueError("Mesh has no vertices")
+    tm = trimesh.Trimesh(vertices=rv, faces=rf, process=False)
+    _, dist, _ = trimesh.proximity.closest_point(tm, pts)
+    return np.asarray(dist, dtype=np.float64)
+
+
 def assess_reconstruction(
     mesh: Mesh, reconstructed: Mesh
 ) -> ReconstructionAssessment:
