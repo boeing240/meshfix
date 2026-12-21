@@ -566,6 +566,67 @@ class MainWindowWiringTests(unittest.TestCase):
             )
             self.assertFalse(self.win._panning)
             menu.assert_not_called()
+    def test_through_mode_indicator_and_brush_cursor(self):
+        self.win.front_only_check.setChecked(True)
+        self.assertTrue(self.win.sb_through.isHidden())
+        self.win.front_only_check.setChecked(False)
+        self.assertFalse(self.win.sb_through.isHidden())
+        self.win.front_only_check.setChecked(True)
+        self.assertTrue(self.win.sb_through.isHidden())
+        self.win.set_tool("brush")
+        self.assertEqual(
+            self.win.plotter.cursor().shape(), Qt.CursorShape.BitmapCursor
+        )
+        self.win.brush_spin.setValue(64)
+        self.win.set_tool("orbit")
+        self.assertEqual(
+            self.win.plotter.cursor().shape(), Qt.CursorShape.ArrowCursor
+        )
+
+    def test_wheel_zooms_toward_cursor(self):
+        ren = self.win.plotter.renderer
+        cam = ren.GetActiveCamera()
+        self.win._fit_view(False)
+        focal0 = np.array(cam.GetFocalPoint())
+        pos0 = np.array(cam.GetPosition())
+        dist0 = float(np.linalg.norm(pos0 - focal0))
+        with (
+            mock.patch.object(ren, "GetSize", return_value=(800, 600)),
+            mock.patch.object(self.win.plotter, "devicePixelRatioF", return_value=1.0),
+            mock.patch.object(self.win.plotter, "render"),
+        ):
+            self.assertTrue(self.win._zoom_to_cursor(QPointF(400, 300), 120))
+            dist1 = float(
+                np.linalg.norm(
+                    np.array(cam.GetPosition()) - np.array(cam.GetFocalPoint())
+                )
+            )
+            self.assertAlmostEqual(dist1, dist0 / 1.12, places=4)
+            self.assertTrue(np.allclose(cam.GetFocalPoint(), focal0, atol=1e-6))
+            self.assertTrue(self.win._zoom_to_cursor(QPointF(650, 300), 120))
+            focal2 = np.array(cam.GetFocalPoint())
+            self.assertFalse(np.allclose(focal2, focal0, atol=1e-6))
+            self.assertTrue(self.win._zoom_to_cursor(QPointF(650, 300), -240))
+            dist3 = float(
+                np.linalg.norm(
+                    np.array(cam.GetPosition()) - np.array(cam.GetFocalPoint())
+                )
+            )
+            self.assertGreater(dist3, dist1)
+    def test_escape_rolls_back_gesture_before_exiting_tool(self):
+        self.win.set_tool("rect")
+        mask = np.zeros(len(self.win.mesh.faces), dtype=bool)
+        mask[:5] = True
+        self.win._apply_selection_mask(mask)
+        before = self.win.selected.copy()
+        self.assertTrue(
+            self.win._selection_press(10, 10, Qt.KeyboardModifier.NoModifier)
+        )
+        self.win._escape()
+        self.assertEqual(self.win.tool, "rect")
+        self.assertTrue(np.array_equal(self.win.selected, before))
+        self.win._escape()
+        self.assertEqual(self.win.tool, "orbit")
 
 
 if __name__ == "__main__":

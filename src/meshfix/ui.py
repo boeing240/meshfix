@@ -21,6 +21,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QAction,
     QColor,
+    QCursor,
     QIcon,
     QImage,
     QKeySequence,
@@ -145,11 +146,11 @@ def repair_stage_summary(report) -> str:
 
 
 TOOL_HINTS = {
-    "orbit": "No selection mode: drag to rotate, wheel to zoom. Pick a mode above; Esc clears it.",
-    "brush": "Brush: drag over the model · Ctrl adds · Alt removes · right-drag rotates",
-    "rect": "Box: drag a rectangle · Ctrl adds · Alt removes · right-drag rotates",
-    "hole": "Hole: click a hole · Ctrl adds · Alt removes · right-drag rotates",
-    "part": "Part: click a face to select its smooth piece · Ctrl adds · Alt removes",
+    "orbit": "No selection mode: drag to rotate, Shift+right-drag or middle-drag to pan, wheel zooms to the cursor. Pick a mode above; Esc clears it.",
+    "brush": "Brush: drag over the model · [ ] size · Ctrl adds · Alt removes · right-drag rotates · Shift+right-drag pans",
+    "rect": "Box: drag a rectangle · Ctrl adds · Alt removes · right-drag rotates · Shift+right-drag pans",
+    "hole": "Hole: click a hole · Ctrl adds · Alt removes · right-drag rotates · Shift+right-drag pans",
+    "part": "Part: click a face to select its smooth piece · Ctrl adds · Alt removes · right-drag rotates",
 }
 TOOL_TIPS = {
     "brush": "Brush (B): paint faces under the cursor",
@@ -693,11 +694,13 @@ class MainWindow(QMainWindow):
         self.shrink_sel_btn.clicked.connect(self.sel_shrink)
         grow_row.addWidget(self.shrink_sel_btn)
         sel_layout.addLayout(grow_row)
-        self.front_only_check = QCheckBox("Front side only")
+        self.front_only_check = QCheckBox("To camera")
         self.front_only_check.setChecked(True)
         self.front_only_check.setToolTip(
-            "Select only the side facing the camera; the far side of the model is ignored"
+            "Select only faces facing the camera; uncheck for through selection "
+            "(hidden faces are included)"
         )
+        self.front_only_check.toggled.connect(self._on_visibility_mode_changed)
         sel_layout.addWidget(self.front_only_check)
         sel_hint = QLabel(
             "Ctrl adds an area, Alt removes one. Undo Sel reverts only the "
@@ -1850,15 +1853,29 @@ class MainWindow(QMainWindow):
         self.sb_cancel_btn.setToolTip("Stop the running operation")
         self.sb_cancel_btn.clicked.connect(self._cancel_task)
         self.sb_cancel_btn.setVisible(False)
+        self.sb_through = QLabel("Through selection")
+        self.sb_through.setToolTip(
+            "Visibility mode: hidden faces are selected too (To camera is off)"
+        )
+        self.sb_through.setStyleSheet(
+            "color: #b45309; font-weight: 600; padding: 0 6px;"
+        )
+        self.sb_through.setVisible(False)
         self.status_bar.addWidget(self.sb_mode, 1)
+        self.status_bar.addPermanentWidget(self.sb_through)
         self.status_bar.addPermanentWidget(self.sb_cancel_btn)
         self.status_bar.addPermanentWidget(self.sb_info)
         self.status_bar.addPermanentWidget(self.sb_state)
         self.setStatusBar(self.status_bar)
 
+    def _on_visibility_mode_changed(self, *_):
+        if hasattr(self, "sb_through"):
+            self.sb_through.setVisible(not self.front_only_check.isChecked())
+
     def _update_status_bar(self):
         if not hasattr(self, "status_bar"):
             return
+        self._on_visibility_mode_changed()
         busy = self._busy
         analyzing = self._analyzing
         if busy:
@@ -2210,6 +2227,22 @@ class MainWindow(QMainWindow):
 
     def _on_brush_size_changed(self, value: int):
         self.brush_px = int(value)
+        if getattr(self, "tool", "orbit") == "brush" and hasattr(self, "plotter"):
+            self.plotter.setCursor(self._brush_cursor())
+
+    def _brush_cursor(self) -> QCursor:
+        size = max(6, int(self.brush_px))
+        pm = QPixmap(size, size)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(0, 0, 0, 200), 3))
+        painter.drawEllipse(1, 1, size - 3, size - 3)
+        painter.setPen(QPen(QColor(255, 255, 255, 230), 1))
+        painter.drawEllipse(2, 2, size - 5, size - 5)
+        painter.end()
+        return QCursor(pm, size // 2, size // 2)
 
     def _step_brush(self, delta: int):
         self.brush_spin.setValue(self.brush_spin.value() + delta)
@@ -4418,11 +4451,26 @@ class MainWindow(QMainWindow):
         self._hide_rect()
         self._orbiting = False
         self._panning = False
-        self.plotter.setCursor(Qt.CrossCursor if tool != "orbit" else Qt.ArrowCursor)
+        self.plotter.setCursor(
+            self._brush_cursor()
+            if tool == "brush"
+            else (Qt.CursorShape.CrossCursor if tool != "orbit" else Qt.CursorShape.ArrowCursor)
+        )
 
     def _escape(self):
         if self.doc.preview is not None and not self._busy:
             self._cancel_preview()
+            return
+        if self._gesture_before is not None:
+            before = self._gesture_before
+            self._gesture_before = None
+            self._picking = False
+            self._rect_start = None
+            self._hide_rect()
+            self._orbiting = False
+            self._panning = False
+            self.selected = before.copy()
+            self._update_selection()
             return
         self._picking = False
         self._rect_start = None
@@ -4549,6 +4597,13 @@ class MainWindow(QMainWindow):
 
     def _selection_event(self, event) -> bool:
         et = event.type()
+        if (
+            et == QEvent.Type.Wheel
+            and getattr(self, "mesh", None) is not None
+            and not self._busy
+        ):
+            if self._zoom_to_cursor(event.position(), event.angleDelta().y()):
+                return True
         if et in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
             if event.button() == Qt.LeftButton:
                 return self._selection_press(
@@ -4705,6 +4760,52 @@ class MainWindow(QMainWindow):
         cam.OrthogonalizeViewUp()
         ren.ResetCameraClippingRange()
         self.plotter.render()
+
+    def _zoom_to_cursor(self, pos, delta: int) -> bool:
+        if not delta:
+            return False
+        ren = self.plotter.renderer
+        cam = ren.GetActiveCamera()
+        width, height = ren.GetSize()
+        if width <= 0 or height <= 0:
+            width, height = self.plotter.width(), self.plotter.height()
+        if width <= 0 or height <= 0:
+            return False
+        dpr = self.plotter.devicePixelRatioF()
+        focal = np.asarray(cam.GetFocalPoint(), dtype=float)
+        cpos = np.asarray(cam.GetPosition(), dtype=float)
+        direction = focal - cpos
+        dist = float(np.linalg.norm(direction))
+        if dist <= 0:
+            return False
+        direction /= dist
+        up = np.asarray(cam.GetViewUp(), dtype=float)
+        right = np.cross(direction, up)
+        norm = float(np.linalg.norm(right))
+        if norm <= 0:
+            return False
+        right /= norm
+        up = np.cross(right, direction)
+        factor = 1.0 / (1.12 ** (delta / 120.0))
+        if cam.GetParallelProjection():
+            world_per_px = 2.0 * cam.GetParallelScale() / height
+        else:
+            angle = np.radians(cam.GetViewAngle())
+            world_per_px = 2.0 * dist * np.tan(angle / 2.0) / height
+        dx = pos.x() * dpr - width / 2.0
+        dy = height / 2.0 - pos.y() * dpr
+        target = focal + right * dx * world_per_px + up * dy * world_per_px
+        new_focal = target + (focal - target) * factor
+        if cam.GetParallelProjection():
+            cam.SetParallelScale(cam.GetParallelScale() * factor)
+            cam.SetFocalPoint(*new_focal)
+            cam.SetPosition(*(cpos + (new_focal - focal)))
+        else:
+            cam.SetFocalPoint(*new_focal)
+            cam.SetPosition(*(target + (cpos - target) * factor))
+        ren.ResetCameraClippingRange()
+        self.plotter.render()
+        return True
 
     def _pan(self, dx: float, dy: float):
         ren = self.plotter.renderer
