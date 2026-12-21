@@ -16,7 +16,8 @@ python -m meshfix model.stl  # open a file right away
 
 - Windows: drag and drop STL/OBJ/PLY onto `meshfix.bat`.
 - Linux: `./meshfix.sh [file]`.
-- In the window, a model can also be opened with the **Open Model…** button or by
+- In the window, a model is opened on the **File** tab on the left (**Open
+  Model…**, recent files, **Save STL…**, **Close model**, **Exit**) or by
   dropping a file into the window.
 
 ## Building the Windows exe
@@ -52,7 +53,7 @@ with `meshfix.exe` and `meshfix.exe.sha256` attached.
 
 The UI is in English.
 
-1. Open a model (STL / OBJ / PLY) — diagnostics appear in the floating
+1. Open a model (STL / OBJ / PLY) on the **File** tab — diagnostics appear in the floating
    **Model report** card in the top-right corner over the 3D view (opening it
    does not shrink the view): Watertight, Shells, Holes, Non-manifold
    edges/vertices, Self-intersections, Spikes, Rough faces (noise), Triangles,
@@ -74,8 +75,12 @@ The UI is in English.
    and report). If there are several large shells, the app asks whether to keep
    only the largest. If large holes remain (and hole filling was enabled), it
    offers to close them with Poisson reconstruction. While work is running, a
-   progress bar with a spinner and a caption appears at the bottom under the 3D
-   view — the window stays responsive and the camera can be rotated. The
+   progress banner sits under the top bar above the 3D view: the operation
+   name, the current stage (for example "Repairing self-intersections"), a
+   percentage or a running bar, the elapsed time and **Cancel**; when it ends
+   the banner keeps the result for 3–4 s ("Analysis done: Watertight" /
+   "needs attention", "Cancelled", "Error: …"). The window stays responsive
+   and the camera can be rotated. The
    **Auto Repair** block collapses when its header is clicked.
 3. In the **Selection** block, the top row has four icon buttons for selection
    modes: **Brush** (B) — hold LMB and paint over the model (RMB orbits without
@@ -137,10 +142,10 @@ The UI is in English.
    **Selection** block and does not touch model history.
 7. **Save STL…** — binary STL, the original file is never overwritten. If the
    model still has unresolved issues (NEEDS ATTENTION), it warns first.
-8. The **AI Assistant** block is a floating panel (380 px) over the 3D view in
-   the bottom-right corner: expanding it does not shrink the 3D view, it stays
-   on top of the model and repositions when the window is resized. It is off by
-   default: the header shows `AI Assistant · off`, the status says "AI is OFF —
+8. The **AI Assistant** block is embedded in the window footer (below the 3D
+   view and the left panel) and collapsed by default to one line
+   `▸ AI Assistant · off` on the right; expanding it shrinks the scene in height
+   and never covers it. It is off by default: the status says "AI is OFF —
    nothing leaves this computer". The **Use AI assistant** checkbox enables it;
    while unchecked, the app makes no network requests. Connection settings
    (**▸ Connection settings**) are hidden by default until filled; once filled
@@ -239,8 +244,11 @@ The UI is in English.
 ## Status
 
 Version 0.1.0 — [release v0.1.0](https://github.com/boeing240/meshfix/releases/tag/v0.1.0).
-Test suite: 254 tests (`python -m unittest discover -s tests`).
+Test suite: 343 tests (`python -m unittest discover -s tests`).
 Highlights:
+- left inspector with the File tab (Open Model…, recent files, Save STL…,
+  Close model, Exit), model name in the header, progress banner above the
+  scene, dark theme with round history arrows;
 - one-click Auto Repair pipeline with per-step settings;
 - brush/box/hole/part selection, multi-area selection with Ctrl/Alt, smart
   geometry-based selections (defects, sharp edges, planar/front/outer/inner,
@@ -248,8 +256,8 @@ Highlights:
 - hole filling with trim/fair/smooth-edge, Close End, Make Wall, Poisson,
   MeshFix, plane cut with cap, isotropic remesh, normals, spike removal,
   shape-preserving smoothing, simplification, Place on Ground;
-- floating Model report and AI Assistant overlays that do not shrink the 3D
-  view;
+- floating Model report overlay that does not shrink the 3D view, AI Assistant
+  embedded in the footer and collapsed by default;
 - optional AI assistant: any OpenAI-compatible server (local or cloud), normal
   and agent modes, selection-aware actions, real-opening protection;
 - one-file Windows build and GitHub Releases built by Actions on `v*` tags.
