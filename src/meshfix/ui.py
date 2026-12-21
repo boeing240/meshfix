@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import time
 from html import escape
 from pathlib import Path
 
@@ -306,10 +307,17 @@ SMART_SELECTS = [
 class Worker(QThread):
     done = Signal(object)
     failed = Signal(str)
+    progress = Signal(float, str)
 
     def __init__(self, fn, parent=None):
         super().__init__(parent)
         self._fn = fn
+
+    def report(self, fraction: float, stage: str = "") -> None:
+        try:
+            self.progress.emit(float(fraction), str(stage))
+        except RuntimeError:
+            pass
 
     def run(self):
         fn = self._fn
@@ -389,6 +397,14 @@ class MainWindow(QMainWindow):
         self._spin_timer = QTimer(self)
         self._spin_timer.setInterval(120)
         self._spin_timer.timeout.connect(self._spin_tick)
+        self._progress_fraction: float | None = None
+        self._progress_stage = ""
+        self._op_started = 0.0
+        self._banner_result_text = ""
+        self._banner_timer = QTimer(self)
+        self._banner_timer.setSingleShot(True)
+        self._banner_timer.setInterval(3500)
+        self._banner_timer.timeout.connect(self._hide_banner_summary)
         self._update_busy_ui()
         self._update_buttons()
 
@@ -1899,7 +1915,7 @@ class MainWindow(QMainWindow):
         self.busy_frame = QFrame()
         self.busy_frame.setObjectName("busybar")
         self.busy_frame.setStyleSheet(
-            "#busybar { background: #262626; border-top: 1px solid #3c3c3c; }"
+            "#busybar { background: #2b2b2b; border-bottom: 1px solid #3c3c3c; }"
         )
         busy_layout = QHBoxLayout(self.busy_frame)
         busy_layout.setContentsMargins(10, 6, 10, 6)
@@ -1907,21 +1923,25 @@ class MainWindow(QMainWindow):
         self.busy_spin = QLabel(SPINNER[0])
         self.busy_spin.setStyleSheet("font-size: 18px;")
         self.busy_label = QLabel("Working…")
+        self.busy_label.setMinimumWidth(140)
         self.busy_bar = QProgressBar()
         self.busy_bar.setRange(0, 0)
         self.busy_bar.setTextVisible(False)
-        self.busy_bar.setFixedHeight(6)
-        self.busy_bar.setFixedWidth(240)
+        self.busy_bar.setFixedHeight(8)
+        self.busy_bar.setMinimumWidth(160)
+        self.busy_elapsed = QLabel("0.0 s")
+        self.busy_elapsed.setStyleSheet("color: #9aa4ad;")
         self.cancel_task_btn = QPushButton("Cancel")
         self.cancel_task_btn.setToolTip("Stop the running operation when it finishes")
         self.cancel_task_btn.setVisible(False)
         self.cancel_task_btn.clicked.connect(self._cancel_task)
         busy_layout.addWidget(self.busy_spin)
         busy_layout.addWidget(self.busy_label, 1)
-        busy_layout.addWidget(self.busy_bar)
+        busy_layout.addWidget(self.busy_bar, 1)
+        busy_layout.addWidget(self.busy_elapsed)
         busy_layout.addWidget(self.cancel_task_btn)
         self.busy_frame.setVisible(False)
-        view_layout.addWidget(self.busy_frame)
+        view_layout.insertWidget(1, self.busy_frame)
 
         self.inspector_scroll = QScrollArea()
         self.inspector_scroll.setWidgetResizable(True)
@@ -2013,12 +2033,17 @@ class MainWindow(QMainWindow):
         analyzing = self._analyzing
         if busy:
             label = self._op_label or self.doc.op_label or "Working"
+            if self._progress_stage:
+                label = f"{label} — {self._progress_stage}"
             if self.doc.op_cancelled:
                 self.sb_mode.setText(f"Stopping: {label}…")
             else:
                 self.sb_mode.setText(f"Working: {label}…")
         elif analyzing:
-            self.sb_mode.setText("Analyzing model…")
+            stage = self._progress_stage
+            self.sb_mode.setText(
+                f"Analyzing model — {stage}…" if stage else "Analyzing model…"
+            )
         else:
             self.sb_mode.setText(TOOL_STATUS.get(self.tool, self.tool))
         if self.mesh is None:
@@ -3606,6 +3631,49 @@ class MainWindow(QMainWindow):
     def _spin_tick(self):
         self._spin_index = (self._spin_index + 1) % len(SPINNER)
         self.busy_spin.setText(SPINNER[self._spin_index])
+        if self._busy or self._analyzing:
+            elapsed = max(0.0, time.monotonic() - self._op_started)
+            self.busy_elapsed.setText(f"{elapsed:.1f} s")
+
+    def _begin_progress(self):
+        self._progress_fraction = None
+        self._progress_stage = ""
+        self._op_started = time.monotonic()
+        self._banner_result_text = ""
+        self._banner_timer.stop()
+
+    def _banner_finish(self, text: str):
+        self._spin_timer.stop()
+        self.busy_spin.setVisible(False)
+        self.busy_label.setText(text)
+        if not text.startswith(("Error", "Cancelled")):
+            self.busy_bar.setRange(0, 100)
+            self.busy_bar.setValue(100)
+        self.cancel_task_btn.setVisible(False)
+        self.busy_frame.setVisible(bool(text))
+        if text:
+            self._banner_timer.start()
+        else:
+            self._banner_timer.stop()
+
+    def _hide_banner_summary(self):
+        if self._busy or self._analyzing:
+            return
+        self.busy_frame.setVisible(False)
+
+    def _on_op_progress(self, fraction: float, stage: str = ""):
+        if not self._busy:
+            return
+        self._progress_fraction = float(fraction)
+        self._progress_stage = stage or ""
+        self._update_busy_ui()
+
+    def _on_diag_progress(self, fraction: float, stage: str = ""):
+        if not self._analyzing or self._busy:
+            return
+        self._progress_fraction = float(fraction)
+        self._progress_stage = stage or ""
+        self._update_busy_ui()
 
     def _update_busy_ui(self):
         active = self._busy or self._analyzing
@@ -3616,11 +3684,22 @@ class MainWindow(QMainWindow):
                     text = "Stopping"
             else:
                 text = "Analyzing model"
+            if self._progress_stage:
+                text = f"{text} — {self._progress_stage}"
             self.busy_label.setText(text + "…")
+            self.busy_spin.setVisible(True)
+            fraction = self._progress_fraction
+            if fraction is None:
+                self.busy_bar.setRange(0, 0)
+            else:
+                self.busy_bar.setRange(0, 100)
+                self.busy_bar.setValue(int(max(0.0, min(1.0, fraction)) * 100))
+            elapsed = max(0.0, time.monotonic() - self._op_started)
+            self.busy_elapsed.setText(f"{elapsed:.1f} s")
             if not self._spin_timer.isActive():
                 self._spin_timer.start()
             self.busy_frame.setVisible(True)
-        else:
+        elif not self._banner_timer.isActive():
             self._spin_timer.stop()
             self.busy_frame.setVisible(False)
         cancel_btn = getattr(self, "cancel_task_btn", None)
@@ -3850,20 +3929,25 @@ class MainWindow(QMainWindow):
         self._refresh_after_change()
         self.log(f"Restored state: {label}")
 
-    def _run_bg(self, fn, on_done, label: str, allow_preview: bool = False):
+    def _run_bg(
+        self, fn, on_done, label: str, allow_preview: bool = False, progress: bool = False
+    ):
         token = self.doc.begin_op(label, allow_preview=allow_preview)
         if token is None:
             self._pending_label = None
             return None
         self._op_label = label
+        self._begin_progress()
         self.log(label + "…")
-        worker = Worker(fn, self)
+        worker = Worker(None, self)
+        worker._fn = (lambda: fn(worker.report)) if progress else fn
         worker.done.connect(
             lambda result: self._finish_bg(token, worker, result, on_done, None)
         )
         worker.failed.connect(
             lambda msg: self._finish_bg(token, worker, None, None, msg)
         )
+        worker.progress.connect(self._on_op_progress)
         self._worker = worker
         self._update_busy_ui()
         self._update_buttons()
@@ -3878,6 +3962,7 @@ class MainWindow(QMainWindow):
     def _finish_bg(self, token, worker, result, on_done, error):
         if self._worker is worker:
             self._worker = None
+        label = self._op_label
         self._op_label = ""
         status = self.doc.finish_op(token)
         worker.wait(2000)
@@ -3886,15 +3971,21 @@ class MainWindow(QMainWindow):
             self._pending_label = None
             if status == "cancelled":
                 self.log("Cancelled — late result discarded")
+                self._banner_finish("Cancelled")
             self._update_busy_ui()
             self._update_buttons()
             return
         if error is not None:
             self._pending_label = None
             self.log(f"Error: {error}")
+            first = error.splitlines()[0] if error else "unknown"
+            self._banner_finish(f"Error: {first}")
             QMessageBox.warning(self, "meshfix", f"Operation failed:\n{error}")
         elif on_done is not None:
             on_done(result)
+            self._banner_finish(self._banner_result_text or f"{label} — finished")
+        else:
+            self._banner_finish(f"{label} — finished")
         self._update_busy_ui()
         self._update_buttons()
 
@@ -4247,15 +4338,18 @@ class MainWindow(QMainWindow):
             self._update_buttons()
             return
         token = self.doc.begin_diag()
+        self._begin_progress()
         self._refresh_problems()
         self.update_status()
-        worker = Worker(lambda: core.diagnose(mesh), self)
+        worker = Worker(None, self)
+        worker._fn = lambda: core.diagnose(mesh, progress=worker.report)
         worker.done.connect(
             lambda result: self._finish_diagnose(token, worker, result, None, revision)
         )
         worker.failed.connect(
             lambda msg: self._finish_diagnose(token, worker, None, msg, revision)
         )
+        worker.progress.connect(self._on_diag_progress)
         self._diag_workers.append((token, worker))
         self._update_busy_ui()
         self._update_buttons()
@@ -4276,9 +4370,14 @@ class MainWindow(QMainWindow):
                     while len(self._diag_cache) > 4:
                         self._diag_cache.pop(next(iter(self._diag_cache)))
                 self._update_plane_default()
+                verdict = "Watertight" if result.watertight else "needs attention"
+                self._banner_result_text = f"Analysis done: {verdict}"
             elif error is not None:
                 self.log(f"Analysis failed: {error}")
+                self._banner_result_text = "Analysis failed"
             self._refresh_problems()
+            if self._banner_result_text:
+                self._banner_finish(self._banner_result_text)
         self.update_status()
         self._update_busy_ui()
         self._update_buttons()
@@ -4759,8 +4858,8 @@ class MainWindow(QMainWindow):
             policy=core.RepairPolicy(protected_loops=valid_protected),
         )
 
-        def work():
-            return core.repair(mesh, params)
+        def work(report):
+            return core.repair(mesh, params, progress=report)
 
         def done(result):
             fixed, report = result
@@ -4797,7 +4896,7 @@ class MainWindow(QMainWindow):
             self._last_repair_summary = summary
             self._stage_result(fixed, self._last_repair_summary)
 
-        self._run_bg(work, done, "Repairing model")
+        self._run_bg(work, done, "Repairing model", progress=True)
 
     def do_fill_holes_all(self):
         if self.mesh is None or self._busy:

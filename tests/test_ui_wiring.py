@@ -392,9 +392,9 @@ class MainWindowWiringTests(unittest.TestCase):
         captured = {}
         real = core.repair
 
-        def wrapped(mesh, params=None):
+        def wrapped(mesh, params=None, progress=None):
             captured["params"] = params
-            return real(mesh, params)
+            return real(mesh, params, progress=progress)
 
         saved_q = QMessageBox.question
         asked = []
@@ -587,6 +587,121 @@ class MainWindowWiringTests(unittest.TestCase):
         win.report_btn.setChecked(False)
         self.pump(0.05)
         self.assertTrue(win.report_panel.isHidden())
+
+    def test_progress_banner_tracks_stage_percent_and_summary(self):
+        win = self.win
+        win.resize(1400, 800)
+        self.pump(0.1)
+        win.splitter.setSizes([320, 1100])
+        self.pump(0.1)
+        self.assertEqual(win.busy_label.text(), "Analysis done: Watertight")
+        self.assertFalse(win.busy_frame.isHidden())
+        self.assertTrue(win._banner_timer.isActive())
+        self.pump(0.05)
+        self.assertGreater(win.busy_frame.mapTo(win, QPoint(0, 0)).y(), 0)
+        self.assertLess(
+            win.busy_frame.mapTo(win, QPoint(0, 0)).y(),
+            win.plotter.mapTo(win, QPoint(0, 0)).y(),
+        )
+        win._banner_timer.stop()
+        win._hide_banner_summary()
+        self.assertTrue(win.busy_frame.isHidden())
+
+        def work(report):
+            report(0.4, "Smoothing")
+            time.sleep(0.4)
+            return "ok"
+
+        seen = {}
+        win._run_bg(
+            work,
+            lambda r: seen.setdefault("r", r),
+            "Repairing model",
+            progress=True,
+        )
+        end = time.time() + 5
+        while time.time() < end and win.busy_bar.value() != 40:
+            self.pump(0.02)
+        self.assertEqual(win.busy_bar.maximum(), 100)
+        self.assertEqual(win.busy_bar.value(), 40)
+        self.assertIn("Repairing model", win.busy_label.text())
+        self.assertIn("Smoothing", win.busy_label.text())
+        self.assertIn("Smoothing", win.sb_mode.text())
+        self.assertFalse(win.busy_frame.isHidden())
+        self.assertFalse(win.cancel_task_btn.isHidden())
+        self.assertTrue(win.busy_elapsed.text().endswith(" s"))
+        self.assertTrue(self.wait_idle())
+        self.assertEqual(seen["r"], "ok")
+        self.assertEqual(win.busy_label.text(), "Repairing model — finished")
+        self.assertEqual(win.busy_bar.value(), 100)
+        self.assertTrue(win.cancel_task_btn.isHidden())
+        self.assertTrue(win.busy_spin.isHidden())
+        self.assertFalse(win.busy_frame.isHidden())
+        self.assertTrue(win._banner_timer.isActive())
+        win._banner_timer.stop()
+        win._hide_banner_summary()
+        self.assertTrue(win.busy_frame.isHidden())
+
+    def test_progress_banner_reports_analysis_stages_and_indeterminate_ops(self):
+        win = self.win
+        token = win.doc.begin_diag()
+        win._begin_progress()
+        win._on_diag_progress(0.5, "Holes")
+        self.assertIn("Analyzing model", win.busy_label.text())
+        self.assertIn("Holes", win.busy_label.text())
+        self.assertEqual(win.sb_mode.text(), "Analyzing model — Holes…")
+        self.assertEqual(win.busy_bar.value(), 50)
+        win.doc.finish_diag(token)
+
+        def work():
+            time.sleep(0.4)
+            return 1
+
+        win._banner_timer.stop()
+        win._hide_banner_summary()
+        win._run_bg(work, None, "Removing loose parts")
+        self.pump(0.05)
+        self.assertEqual(win.busy_bar.minimum(), 0)
+        self.assertEqual(win.busy_bar.maximum(), 0)
+        self.assertIn("Removing loose parts", win.busy_label.text())
+        self.assertTrue(self.wait_idle())
+        self.assertEqual(win.busy_label.text(), "Removing loose parts — finished")
+        self.assertIn("Removing loose parts…", win.report.toPlainText())
+
+    def test_progress_banner_shows_cancel_and_error_results(self):
+        win = self.win
+        win._banner_timer.stop()
+        win._hide_banner_summary()
+
+        def slow():
+            time.sleep(1.0)
+            return 1
+
+        win._run_bg(slow, None, "Smoothing model")
+        self.pump(0.05)
+        win._cancel_task()
+        self.assertIn("Stopping", win.busy_label.text())
+        self.assertFalse(win.cancel_task_btn.isEnabled())
+        self.assertTrue(self.wait_idle())
+        self.assertEqual(win.busy_label.text(), "Cancelled")
+        self.assertFalse(win.busy_frame.isHidden())
+        self.assertIn("Cancelled — late result discarded", win.report.toPlainText())
+
+        def boom():
+            raise RuntimeError("kaboom")
+
+        saved = QMessageBox.warning
+        warned = []
+        QMessageBox.warning = staticmethod(lambda *a, **k: warned.append(a))
+        try:
+            win._run_bg(boom, None, "Removing spikes")
+            self.assertTrue(self.wait_idle())
+        finally:
+            QMessageBox.warning = saved
+        self.assertEqual(len(warned), 1)
+        self.assertEqual(win.busy_label.text(), "Error: kaboom")
+        self.assertFalse(win.busy_frame.isHidden())
+        self.assertIn("Error: kaboom", win.report.toPlainText())
 
     def test_old_tabs_expose_all_actions(self):
         model_labels = [
@@ -1028,9 +1143,9 @@ class MainWindowWiringTests(unittest.TestCase):
         calls = []
         real = core.diagnose
 
-        def counted(mesh):
+        def counted(mesh, progress=None):
             calls.append(len(mesh.faces))
-            return real(mesh)
+            return real(mesh, progress=progress)
 
         with mock.patch.object(core, "diagnose", side_effect=counted):
             self.load(sphere(3))

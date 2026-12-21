@@ -1536,7 +1536,11 @@ def _shell_layout(
     return depths, closed, known
 
 
-def diagnose(mesh: Mesh) -> Diagnostics:
+def diagnose(mesh: Mesh, progress=None) -> Diagnostics:
+    def emit(fraction: float, stage: str) -> None:
+        if progress is not None:
+            progress(fraction, stage)
+
     v = np.asarray(mesh.vertices, dtype=np.float64)
     f = np.asarray(mesh.faces, dtype=np.int64)
     n = len(v)
@@ -1561,19 +1565,23 @@ def diagnose(mesh: Mesh) -> Diagnostics:
     reasons: list[str] = []
     if not np.isfinite(v).all():
         reasons.append("non-finite coordinates")
+    emit(0.05, "Topology")
     u, vv, und_inv, und_counts, dir_inv, dir_counts = _unique_edges(f, n)
     boundary_edges = int((und_counts == 1).sum())
     non_manifold_edges = int((und_counts > 2).sum())
     inconsistent_edges = int((dir_counts > 1).sum())
     comp, sizes = components(f, n)
     count = int(len(sizes))
+    emit(0.35, "Holes")
     loops = real_loops(f, n)
     diameters = [loop_diameter(v, loop) for loop in loops]
     hole_info = classify_holes(v, f, loops)
     volume = _signed_volume(v, f)
+    emit(0.5, "Mesh health")
     health = _pymeshlab_health(mesh)
     self_int = health.self_intersections
     nm_vertices = health.non_manifold_vertices
+    emit(0.7, "Surface checks")
     spikes = int(spike_vertex_mask(mesh).sum())
     rough = int(rough_face_mask(mesh).sum())
     und_keys = np.minimum(u, vv) * n + np.maximum(u, vv)
@@ -1582,6 +1590,7 @@ def diagnose(mesh: Mesh) -> Diagnostics:
     median_edge = float(np.median(edge_len)) if len(edge_len) else 0.0
     degenerate = _degenerate_face_count(v, f)
     duplicates = _duplicate_face_count(f)
+    emit(0.9, "Shells")
     depths, closed, nesting_known = _shell_layout(v, f, comp, count)
     inward_shells = 0
     outward_cavities = 0
@@ -1633,6 +1642,7 @@ def diagnose(mesh: Mesh) -> Diagnostics:
             reasons.append(f"material volume is not positive: {volume:.6g}")
         else:
             reasons.append(f"volume is not positive: {volume:.6g}")
+    emit(1.0, "Done")
     return Diagnostics(
         vertices=n,
         faces=len(f),
@@ -1998,7 +2008,13 @@ def _component_decisions(
     return rows
 
 
-def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, RepairReport]:
+def repair(
+    mesh: Mesh, params: RepairParams | None = None, progress=None
+) -> tuple[Mesh, RepairReport]:
+    def emit(fraction: float, stage: str) -> None:
+        if progress is not None:
+            progress(fraction, stage)
+
     params = params or RepairParams()
     limit = _check_limit(params.max_hole_diameter, "max_hole_diameter")
     weld_percent = _check_limit(params.weld_percent, "weld_percent")
@@ -2017,6 +2033,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
     policy = validate_policy(
         params.policy or RepairPolicy(), len(mesh.vertices)
     )
+    emit(0.03, "Diagnosing")
     report = RepairReport(before=diagnose(mesh))
     report.self_intersections_before = int(report.before.self_intersections)
     steps = report.steps
@@ -2128,6 +2145,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
             if filled_box["filled"] == 0:
                 return
 
+    emit(0.15, "Clean up")
     if params.weld:
         weld_limit = weld_distance(mesh.vertices, weld_percent)
 
@@ -2224,6 +2242,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
                     f"Kept largest component: removed {shells_box['shells']} shells"
                 )
 
+    emit(0.3, "Repairing topology")
     if params.repair_non_manifold:
         run_step("Orient outward", orient_outward)
     else:
@@ -2267,6 +2286,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         if closed:
             steps.append(f"Filled holes: {closed} (up to {limit:g} mm)")
 
+    emit(0.45, "Repairing self-intersections")
     if params.repair_intersections and report.self_intersections_before > 0:
         si_box: dict = {}
 
@@ -2315,6 +2335,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         executor.skip("Repair self-intersections", "disabled")
         skipped.append("Repair self-intersections")
 
+    emit(0.62, "Smoothing")
     if params.smooth and params.smooth_iterations > 0:
         smooth_box = {"iterations": 0, "spikes": 0}
         allowed = policy.allowed_vertex_mask
@@ -2364,6 +2385,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
         executor.skip("Smooth", "disabled")
         skipped.append("Smooth")
 
+    emit(0.78, "Simplifying")
     if params.simplify and len(executor.current.faces) > params.decimate_threshold:
         before_faces = len(executor.current.faces)
         target = int(params.decimate_target)
@@ -2437,6 +2459,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
             return "protected boundary changed"
         return None
 
+    emit(0.88, "Checking result")
     work = executor.finish(_final_check)
     final_rejected = bool(executor.final_reason)
     if final_rejected:
@@ -2477,6 +2500,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
     report.protected_loops_preserved = sum(
         1 for m in _match_loops(work.vertices, loops_left, snaps) if m is not None
     )
+    emit(0.95, "Diagnosing result")
     report.after = diagnose(work)
     report.self_intersections_after = int(report.after.self_intersections)
     protected_ok = report.protected_loops_preserved == len(snaps)
@@ -2508,6 +2532,7 @@ def repair(mesh: Mesh, params: RepairParams | None = None) -> tuple[Mesh, Repair
     report.operations = list(executor.records)
     if report.status == "failed" and not report.reason and failed_steps:
         report.reason = failed_steps[0]["reason"]
+    emit(1.0, "Done")
     return work, report
 
 def decimate(

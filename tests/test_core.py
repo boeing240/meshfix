@@ -1031,6 +1031,28 @@ class NewToolsTests(unittest.TestCase):
             core.transform_mesh(box, scale=0.0)
         with self.assertRaises(ValueError):
             core.transform_mesh(box, offset=(0.0, 0.0, float("nan")))
+    def test_diagnose_and_repair_report_progress(self):
+        mesh = defective_sphere()
+        seen = []
+        diag = core.diagnose(mesh, progress=lambda f, s: seen.append((f, s)))
+        self.assertFalse(diag.watertight)
+        self.assertEqual(seen[-1], (1.0, "Done"))
+        fractions = [f for f, _ in seen]
+        self.assertEqual(fractions, sorted(fractions))
+        self.assertTrue(all(stage for _, stage in seen))
+        self.assertGreaterEqual(len(seen), 5)
+        self.assertEqual(core.diagnose(mesh).watertight, diag.watertight)
+
+        steps = []
+        fixed, report = core.repair(mesh, progress=lambda f, s: steps.append((f, s)))
+        self.assertTrue(report.after.watertight)
+        self.assertTrue(fixed.faces.size > 0)
+        self.assertEqual(steps[-1], (1.0, "Done"))
+        self.assertEqual([f for f, _ in steps], sorted(f for f, _ in steps))
+        stages = [stage for _, stage in steps]
+        self.assertIn("Diagnosing", stages)
+        self.assertIn("Repairing topology", stages)
+        self.assertIn("Checking result", stages)
 
 
 if __name__ == "__main__":
