@@ -465,6 +465,44 @@ class MainWindowWiringTests(unittest.TestCase):
         self.assertFalse(hasattr(self.win, "scope_sel_btn"))
         self.assertEqual(self.win.inspector_tabs.currentIndex(), 0)
 
+    def test_inspector_panel_sits_left_of_view(self):
+        splitter = self.win.splitter
+        self.assertIs(splitter.widget(0), self.win.inspector_scroll)
+        self.assertIs(splitter.widget(1), self.win.view_area)
+        left = self.win.inspector_scroll.mapTo(
+            self.win, self.win.inspector_scroll.rect().topLeft()
+        ).x()
+        view = self.win.view_area.mapTo(
+            self.win, self.win.view_area.rect().topLeft()
+        ).x()
+        self.assertLess(left, view)
+        self.win.inspector_btn.setChecked(False)
+        self.pump(0.05)
+        self.assertTrue(self.win.inspector_scroll.isHidden())
+        self.assertFalse(self.win.view_area.isHidden())
+        self.win.inspector_btn.setChecked(True)
+        self.pump(0.05)
+        self.assertFalse(self.win.inspector_scroll.isHidden())
+        self.assertGreaterEqual(self.win.inspector_scroll.width(), 280)
+
+    def test_header_shows_elided_model_name_and_tooltip(self):
+        name = "very_long_scanned_part_name_from_the_workshop_2026_12_21_final_v2.stl"
+        path = "D:/scans/" + name
+        self.win.doc.load(sphere(2), name, path)
+        self.win._refresh_after_change()
+        self.assertTrue(self.wait_idle())
+        self.pump(0.05)
+        self.assertEqual(self.win.file_label.fullText(), name)
+        self.assertEqual(self.win.file_label.toolTip(), path)
+        self.assertIn("…", self.win.file_label.text())
+        self.assertLess(len(self.win.file_label.text()), len(name))
+        self.assertTrue(self.win.empty_hint.isHidden())
+        self.win.doc.clear()
+        self.win._update_document_ui()
+        self.assertEqual(self.win.file_label.fullText(), "")
+        self.assertEqual(self.win.file_label.toolTip(), "")
+        self.assertFalse(self.win.empty_hint.isHidden())
+
     def test_old_tabs_expose_all_actions(self):
         model_labels = [
             self.win.model_action_combo.itemText(i)

@@ -22,6 +22,7 @@ from PySide6.QtGui import (
     QAction,
     QColor,
     QCursor,
+    QFontMetrics,
     QIcon,
     QImage,
     QKeySequence,
@@ -101,6 +102,33 @@ class DecimalSpinBox(QDoubleSpinBox):
 
     def fixup(self, text):
         return super().fixup(self._fix(text))
+
+
+class ElidedLabel(QLabel):
+    def __init__(self, text: str = "", parent=None):
+        super().__init__(parent)
+        self._full_text = text
+        self.setMinimumWidth(0)
+        self._apply_elide()
+
+    def fullText(self) -> str:
+        return self._full_text
+
+    def setFullText(self, text: str) -> None:
+        self._full_text = text
+        self._apply_elide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply_elide()
+
+    def _apply_elide(self):
+        metrics = QFontMetrics(self.font())
+        elided = metrics.elidedText(
+            self._full_text, Qt.TextElideMode.ElideMiddle, max(0, self.width())
+        )
+        if super().text() != elided:
+            super().setText(elided)
 
 
 SETTINGS_ORG = "meshfix"
@@ -465,22 +493,16 @@ class MainWindow(QMainWindow):
         header_row = QHBoxLayout()
         header_row.setSpacing(8)
         title = QLabel("meshfix")
-        title.setStyleSheet("font-size: 22px; font-weight: 700;")
-        subtitle = QLabel("Mesh repair")
-        subtitle.setStyleSheet("color: #999;")
+        title.setStyleSheet("font-size: 20px; font-weight: 700;")
         header_row.addWidget(title)
-        header_row.addWidget(subtitle, 0, Qt.AlignmentFlag.AlignBottom)
-        header_row.addStretch(1)
+        self.file_label = ElidedLabel("")
+        self.file_label.setStyleSheet("color: #b8c2cc;")
+        header_row.addWidget(self.file_label, 1)
         layout.addLayout(header_row)
 
         self.open_btn = QPushButton("Open Model…")
         self.open_btn.setToolTip("Open a model (Ctrl+O)")
         self.open_btn.clicked.connect(self.open_dialog)
-
-        self.file_label = QLabel("No model loaded — drop an STL / OBJ / PLY file here")
-        self.file_label.setWordWrap(True)
-        self.file_label.setStyleSheet("color: #999;")
-        layout.addWidget(self.file_label)
 
         self.inspector_tabs = QTabWidget()
         self.inspector_tabs.setDocumentMode(True)
@@ -1815,6 +1837,20 @@ class MainWindow(QMainWindow):
         self.plotter = QtInteractor(view_area)
         view_layout.addWidget(self.plotter, 1)
 
+        self.empty_hint = QLabel(
+            "No model loaded\nOpen a file or drop an STL / OBJ / PLY file here",
+            view_area,
+        )
+        self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_hint.setStyleSheet(
+            "color: #6b7785; font-size: 15px; background: #eef2f5;"
+        )
+        self.empty_hint.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
+        )
+        self.empty_hint.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
+        self.empty_hint.setVisible(False)
+
         self.view_area = view_area
         self.ai_panel = ai_panel
         self.ai_panel.setParent(view_area)
@@ -1860,11 +1896,11 @@ class MainWindow(QMainWindow):
         self.inspector_scroll.setMaximumWidth(settings_store.INSPECTOR_MAX_WIDTH)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
-        self.splitter.addWidget(view_area)
         self.splitter.addWidget(self.inspector_scroll)
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 0)
-        self.splitter.setSizes([1100, 360])
+        self.splitter.addWidget(view_area)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([settings_store.INSPECTOR_DEFAULT_WIDTH, 1100])
         root.addWidget(self.splitter, 1)
         self.setCentralWidget(central)
         self._build_status_bar()
@@ -1874,7 +1910,7 @@ class MainWindow(QMainWindow):
         self._restore_window_state(settings)
         visible = settings.value("window/inspector_visible", True, type=bool)
         width = settings_store.inspector_width(settings)
-        self.splitter.setSizes([max(600, 1440 - width), width])
+        self.splitter.setSizes([width, max(600, 1440 - width)])
         self.inspector_btn.setChecked(bool(visible))
         self._on_inspector_toggled(bool(visible))
         self._responsive_ready = True
@@ -2041,13 +2077,16 @@ class MainWindow(QMainWindow):
             total = self.splitter.width()
             width = self.inspector_scroll.width()
             if total > 700 and width >= 280:
-                self.splitter.setSizes([max(400, total - width), width])
+                self.splitter.setSizes([width, max(400, total - width)])
 
     def _save_window_state(self):
         settings = _settings()
         settings.setValue("window/geometry", self.saveGeometry())
         settings.setValue("window/inspector_visible", self.inspector_btn.isChecked())
-        settings.setValue("window/inspector_width", self.inspector_scroll.width())
+        if self.inspector_scroll.isVisible() and self.inspector_scroll.width() >= 280:
+            settings.setValue(
+                "window/inspector_width", self.inspector_scroll.width()
+            )
         settings.setValue(settings_store.SCHEMA_KEY, settings_store.SETTINGS_VERSION)
         settings.sync()
 
@@ -2545,6 +2584,24 @@ class MainWindow(QMainWindow):
                 report.raise_()
         finally:
             self._positioning_ai = False
+
+    def _position_empty_hint(self):
+        hint = getattr(self, "empty_hint", None)
+        if hint is None or not hint.isVisible() or not hasattr(self, "plotter"):
+            return
+        geo = self.plotter.geometry()
+        if geo.width() <= 0 or geo.height() <= 0:
+            return
+        size = hint.sizeHint()
+        hint.resize(size)
+        hint.move(
+            geo.x() + max(0, (geo.width() - size.width()) // 2),
+            geo.y() + max(0, (geo.height() - size.height()) // 2),
+        )
+        hint.raise_()
+        report = getattr(self, "report_panel", None)
+        if report is not None and report.isVisible():
+            report.raise_()
 
     def _position_report_overlay(self):
         if getattr(self, "_positioning_report", False):
@@ -3718,12 +3775,16 @@ class MainWindow(QMainWindow):
         if self.windowTitle() != title:
             self.setWindowTitle(title)
         if name:
-            suffix = " <span style='color:#ffb74d'>• modified</span>" if dirty else ""
-            self.file_label.setText(f"<b>{escape(name)}</b>{suffix}")
+            self.file_label.setFullText(name + (" •" if dirty else ""))
+            source = getattr(self.doc, "source_path", "") or ""
+            self.file_label.setToolTip(source or name)
         else:
-            self.file_label.setText(
-                "No model loaded — drop an STL / OBJ / PLY file here"
-            )
+            self.file_label.setFullText("")
+            self.file_label.setToolTip("")
+        hint = getattr(self, "empty_hint", None)
+        if hint is not None:
+            hint.setVisible(not name)
+            self._position_empty_hint()
         self._update_history_list()
         self._update_status_bar()
 
@@ -5649,11 +5710,13 @@ class MainWindow(QMainWindow):
         if obj is getattr(self, "view_area", None) and et == QEvent.Resize:
             self._position_ai_overlay()
             self._position_report_overlay()
+            self._position_empty_hint()
             return False
         if obj is self.plotter:
             if et in (QEvent.Resize, QEvent.Move):
                 self._position_ai_overlay()
                 self._position_report_overlay()
+                self._position_empty_hint()
             if et == QEvent.MouseButtonPress:
                 if panel is not None:
                     panel.raise_()
