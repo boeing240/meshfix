@@ -74,7 +74,14 @@ from vtkmodules.vtkRenderingCore import (
     vtkPolyDataMapper2D,
 )
 
-from . import actions, ai, core, problems as problems_mod, settings as settings_store
+from . import (
+    actions,
+    ai,
+    core,
+    problems as problems_mod,
+    settings as settings_store,
+    ui_theme,
+)
 from .ui_state import DocumentState
 
 MODEL_FILTER = "3D models (*.stl *.obj *.ply *.3mf);;All files (*)"
@@ -479,22 +486,7 @@ class MainWindow(QMainWindow):
     def _build_ui(self):
         settings_store.migrate(_settings())
         check_icon = self._write_check_icon()
-        self.setStyleSheet(
-            "QPushButton:pressed { background-color: #1565c0; color: white; }"
-            "QPushButton:checked { background-color: #1976d2; color: white;"
-            " border: 1px solid #0d47a1; }"
-            "QPushButton:checked:hover { background-color: #1e88e5; }"
-            "QPushButton:checked:disabled, QPushButton:pressed:disabled {"
-            " background-color: #9e9e9e; color: #eeeeee; }"
-            "QCheckBox::indicator { width: 14px; height: 14px;"
-            " border: 1px solid #6b7785; border-radius: 3px; background: #2b2b2b; }"
-            "QCheckBox::indicator:checked { background: #1976d2;"
-            f" border-color: #0d47a1; image: url(\"{check_icon}\"); }}"
-            "QCheckBox::indicator:checked:disabled { background: #607d8b;"
-            f" border-color: #455a64; image: url(\"{check_icon}\"); }}"
-            "QCheckBox::indicator:disabled { border-color: #555555;"
-            " background: #333333; }"
-        )
+        self.setStyleSheet(ui_theme.stylesheet(check_icon))
         central = QWidget()
         outer = QVBoxLayout(central)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -513,10 +505,10 @@ class MainWindow(QMainWindow):
         header_row = QHBoxLayout()
         header_row.setSpacing(8)
         title = QLabel("meshfix")
-        title.setStyleSheet("font-size: 20px; font-weight: 700;")
+        title.setObjectName("panel_title")
         header_row.addWidget(title)
         self.file_label = ElidedLabel("")
-        self.file_label.setStyleSheet("color: #b8c2cc;")
+        self.file_label.setObjectName("file_label")
         header_row.addWidget(self.file_label, 1)
         layout.addLayout(header_row)
 
@@ -527,38 +519,19 @@ class MainWindow(QMainWindow):
         self._tab_keys = []
         self.inspector_tabs = QTabWidget()
         self.inspector_tabs.setDocumentMode(True)
-        self.inspector_tabs.setStyleSheet(
-            "QTabWidget::pane { border: none; }"
-            "QTabBar::tab { padding: 6px 10px; background: transparent;"
-            " color: #999; border-bottom: 2px solid transparent; }"
-            "QTabBar::tab:selected { color: #fff; border-bottom: 2px solid #1976d2; }"
-            "QTabBar::tab:hover { color: #ddd; }"
-        )
         layout.addWidget(self.inspector_tabs, 1)
 
         file_page_layout = self._add_inspector_tab("file", "File")
         file_page_layout.addWidget(self.open_btn)
         self.save_btn = QPushButton("Save STL…")
+        self.save_btn.setObjectName("save_btn")
         self.save_btn.setToolTip("Export the current model as STL (Ctrl+S)")
-        self.save_btn.setStyleSheet(
-            "QPushButton { background: #1565c0; color: white; font-weight: 700;"
-            " padding: 4px 10px; border-radius: 4px; }"
-            "QPushButton:hover { background: #1976d2; }"
-            "QPushButton:pressed { background: #0d47a1; }"
-            "QPushButton:disabled { background: #616161; color: #aaaaaa; }"
-        )
         self.save_btn.clicked.connect(self.do_save)
         file_page_layout.addWidget(self.save_btn)
         recent_label = QLabel("Recent files")
-        recent_label.setStyleSheet("color: #9aa4ad; font-size: 11px;")
+        recent_label.setProperty("hint", True)
         file_page_layout.addWidget(recent_label)
         self.recent_list = QListWidget()
-        self.recent_list.setStyleSheet(
-            "QListWidget { background: #232323; border: 1px solid #3c3c3c;"
-            " border-radius: 4px; padding: 4px; }"
-            "QListWidget::item { padding: 4px 6px; }"
-            "QListWidget::item:selected { background: #2c4a6b; }"
-        )
         self.recent_list.setMaximumHeight(132)
         self.recent_list.itemClicked.connect(self._on_recent_clicked)
         file_page_layout.addWidget(self.recent_list)
@@ -585,7 +558,7 @@ class MainWindow(QMainWindow):
         )
         self.problems_summary = QLabel("No analysis yet")
         self.problems_summary.setWordWrap(True)
-        self.problems_summary.setStyleSheet("color: #9aa4ad; font-size: 11px;")
+        self.problems_summary.setProperty("hint", True)
         problems_layout.addWidget(self.problems_summary)
         self.problems_tree = QTreeWidget()
         self.problems_tree.setHeaderHidden(True)
@@ -627,13 +600,13 @@ class MainWindow(QMainWindow):
         problems_layout.addLayout(problem_btns2)
         self.problems_hint = QLabel("")
         self.problems_hint.setWordWrap(True)
-        self.problems_hint.setStyleSheet("color: #888; font-size: 11px;")
+        self.problems_hint.setProperty("hint", True)
         problems_layout.addWidget(self.problems_hint)
         protection_row = QHBoxLayout()
         protection_row.setSpacing(4)
         self.protection_label = QLabel("Protected contours: none")
         self.protection_label.setWordWrap(True)
-        self.protection_label.setStyleSheet("color: #9aa4ad; font-size: 11px;")
+        self.protection_label.setProperty("hint", True)
         protection_row.addWidget(self.protection_label, 1)
         self.recheck_protect_btn = QPushButton("Re-check protection")
         self.recheck_protect_btn.setToolTip(
@@ -650,23 +623,17 @@ class MainWindow(QMainWindow):
             "Auto Repair"
         )
         self.repair_btn = QPushButton("AUTO REPAIR")
+        self.repair_btn.setObjectName("repair_btn")
         self.repair_btn.setMinimumHeight(48)
-        self.repair_btn.setStyleSheet(
-            "QPushButton { background: #2e7d32; color: white; font-size: 16px;"
-            " font-weight: 700; border-radius: 6px; }"
-            "QPushButton:hover { background: #388e3c; }"
-            "QPushButton:pressed { background: #1b5e20; }"
-            "QPushButton:disabled { background: #9e9e9e; }"
-        )
         self.repair_btn.clicked.connect(self.do_repair)
         repair_layout.addWidget(self.repair_btn)
         self.repair_summary = QLabel("")
         self.repair_summary.setWordWrap(True)
-        self.repair_summary.setStyleSheet("color: #9aa4ad; font-size: 11px;")
+        self.repair_summary.setProperty("hint", True)
         repair_layout.addWidget(self.repair_summary)
         self.repair_expect = QLabel("")
         self.repair_expect.setWordWrap(True)
-        self.repair_expect.setStyleSheet("color: #9aa4ad; font-size: 11px;")
+        self.repair_expect.setProperty("hint", True)
         repair_layout.addWidget(self.repair_expect)
 
         (
@@ -785,7 +752,7 @@ class MainWindow(QMainWindow):
             "Turn steps on or off under Settings."
         )
         repair_hint.setWordWrap(True)
-        repair_hint.setStyleSheet("color: #888; font-size: 11px;")
+        repair_hint.setProperty("hint", True)
         repair_layout.addWidget(repair_hint)
 
         for check in (
@@ -818,7 +785,7 @@ class MainWindow(QMainWindow):
         self.tool_hint = QLabel(TOOL_HINTS["orbit"])
         self.tool_hint.setWordWrap(True)
         self.tool_hint.setMinimumHeight(32)
-        self.tool_hint.setStyleSheet("color: #888; font-size: 11px;")
+        self.tool_hint.setProperty("hint", True)
         sel_layout.addWidget(self.tool_hint)
         smart_row = QHBoxLayout()
         self.smart_sel_combo = QComboBox()
@@ -885,7 +852,7 @@ class MainWindow(QMainWindow):
             "selection, not the model."
         )
         sel_hint.setWordWrap(True)
-        sel_hint.setStyleSheet("color: #888; font-size: 11px;")
+        sel_hint.setProperty("hint", True)
         sel_layout.addWidget(sel_hint)
         select_page_layout.addWidget(sel_group)
 
@@ -897,7 +864,7 @@ class MainWindow(QMainWindow):
             "Fill Holes / Close Ends / Make Wall in Whole model."
         )
         self.sel_actions_hint.setWordWrap(True)
-        self.sel_actions_hint.setStyleSheet("color: #888; font-size: 11px;")
+        self.sel_actions_hint.setProperty("hint", True)
         sel_actions_layout.addWidget(self.sel_actions_hint)
 
         self.sel_actions_body = QWidget()
@@ -1077,7 +1044,7 @@ class MainWindow(QMainWindow):
         self.measure_clear_btn.clicked.connect(self.clear_measurements)
         measure_clear_row.addWidget(self.measure_clear_btn)
         self.measure_label = QLabel("")
-        self.measure_label.setStyleSheet("color: #ffb300;")
+        self.measure_label.setProperty("warn", True)
         measure_clear_row.addWidget(self.measure_label, 1)
         measure_layout.addLayout(measure_clear_row)
         select_page_layout.addWidget(measure_group)
@@ -1277,7 +1244,7 @@ class MainWindow(QMainWindow):
         dec_row.addWidget(self.decimate_spin, 1)
         simplify_layout.addLayout(dec_row)
         self.decimate_preview = QLabel("")
-        self.decimate_preview.setStyleSheet("color: #aaaaaa; font-size: 11px;")
+        self.decimate_preview.setProperty("hint", True)
         simplify_layout.addWidget(self.decimate_preview)
         self._model_pages["simplify"] = simplify_page
 
@@ -1518,12 +1485,6 @@ class MainWindow(QMainWindow):
 
         history_page_layout = self._add_inspector_tab("history", "History")
         self.history_list = QListWidget()
-        self.history_list.setStyleSheet(
-            "QListWidget { background: #232323; border: 1px solid #3c3c3c;"
-            " border-radius: 4px; padding: 4px; }"
-            "QListWidget::item { padding: 5px 6px; }"
-            "QListWidget::item:selected { background: #2c4a6b; }"
-        )
         self.history_list.itemClicked.connect(self._on_history_item_clicked)
         history_page_layout.addWidget(self.history_list, 1)
         history_note = QLabel(
@@ -1531,7 +1492,7 @@ class MainWindow(QMainWindow):
             "states are marked."
         )
         history_note.setWordWrap(True)
-        history_note.setStyleSheet("color: #888; font-size: 11px;")
+        history_note.setProperty("hint", True)
         history_page_layout.addWidget(history_note)
 
         log_page_layout = self._add_inspector_tab("log", "Log")
@@ -1547,9 +1508,6 @@ class MainWindow(QMainWindow):
 
         ai_panel = QFrame()
         ai_panel.setObjectName("aipanel")
-        ai_panel.setStyleSheet(
-            "#aipanel { background: #232323; border-top: 1px solid #3c3c3c; }"
-        )
         ai_panel_layout = QVBoxLayout(ai_panel)
         ai_panel_layout.setContentsMargins(12, 6, 12, 8)
         ai_panel_layout.setSpacing(6)
@@ -1565,7 +1523,7 @@ class MainWindow(QMainWindow):
         ai_layout.addWidget(self.ai_enabled_check)
         self.ai_status_label = QLabel("")
         self.ai_status_label.setWordWrap(True)
-        self.ai_status_label.setStyleSheet("color: #999; font-size: 11px;")
+        self.ai_status_label.setProperty("hint", True)
         ai_layout.addWidget(self.ai_status_label)
 
         self.ai_body = QWidget()
@@ -1574,16 +1532,8 @@ class MainWindow(QMainWindow):
         ai_body_layout.setSpacing(6)
 
         self.ai_conn_toggle = QPushButton("▸ Connection settings")
+        self.ai_conn_toggle.setObjectName("flat_toggle")
         self.ai_conn_toggle.setCheckable(True)
-        self.ai_conn_toggle.setStyleSheet(
-            "QPushButton { text-align: left; font-weight: 600; color: #999;"
-            " background: transparent; border: none; padding: 2px 0; }"
-            "QPushButton:hover { color: #ccc; }"
-            "QPushButton:pressed { background: transparent; color: #fff; }"
-            "QPushButton:checked { background: transparent; color: #ccc;"
-            " border: none; }"
-            "QPushButton:checked:hover { background: transparent; color: #fff; }"
-        )
         self.ai_conn_toggle.toggled.connect(lambda _: self._update_ai_ui())
         ai_body_layout.addWidget(self.ai_conn_toggle)
 
@@ -1628,7 +1578,7 @@ class MainWindow(QMainWindow):
         test_row.addWidget(self.ai_test_btn)
         self.ai_conn_label = QLabel("")
         self.ai_conn_label.setWordWrap(True)
-        self.ai_conn_label.setStyleSheet("color: #999; font-size: 11px;")
+        self.ai_conn_label.setProperty("hint", True)
         test_row.addWidget(self.ai_conn_label, 1)
         ai_conn_layout.addLayout(test_row)
         self.ai_hint = self._hint_label(
@@ -1694,7 +1644,7 @@ class MainWindow(QMainWindow):
         ask_row.addWidget(self.ai_clear_btn)
         ai_body_layout.addLayout(ask_row)
         self.ai_busy_label = QLabel("AI is thinking…")
-        self.ai_busy_label.setStyleSheet("color: #ffb74d; font-size: 11px;")
+        self.ai_busy_label.setProperty("warn", True)
         self.ai_busy_label.setVisible(False)
         busy_row = QHBoxLayout()
         busy_row.addWidget(self.ai_busy_label)
@@ -1724,9 +1674,6 @@ class MainWindow(QMainWindow):
         tool_strip = QFrame()
         tool_strip.setObjectName("toolstrip")
         tool_strip.setFixedWidth(52)
-        tool_strip.setStyleSheet(
-            "#toolstrip { background: #262626; border-right: 1px solid #3c3c3c; }"
-        )
         strip_layout = QVBoxLayout(tool_strip)
         strip_layout.setContentsMargins(6, 8, 6, 8)
         strip_layout.setSpacing(6)
@@ -1755,28 +1702,29 @@ class MainWindow(QMainWindow):
 
         topbar = QFrame()
         topbar.setObjectName("topbar")
-        topbar.setStyleSheet(
-            "#topbar { background: #262626; border-bottom: 1px solid #3c3c3c; }"
-        )
         bar = QHBoxLayout(topbar)
         bar.setContentsMargins(8, 6, 10, 6)
         bar.setSpacing(6)
-        arrow_qss = (
-            "QPushButton { font-size: 18px; font-weight: 700; padding: 0;"
-            " min-width: 34px; max-width: 34px; min-height: 28px; max-height: 28px; }"
-        )
-        self.undo_btn = QPushButton("←")
-        self.undo_btn.setStyleSheet(arrow_qss)
+        self.undo_btn = QPushButton()
+        self.undo_btn.setObjectName("history_arrow")
+        self.undo_btn.setIcon(ui_theme.chevron_icon("back"))
+        self.undo_btn.setIconSize(QSize(18, 18))
+        self.undo_btn.setFixedSize(ui_theme.ARROW_SIZE, ui_theme.ARROW_SIZE)
+        self.undo_btn.setAccessibleName("Back")
         self.undo_btn.setToolTip("Back (Ctrl+Z)")
         self.undo_btn.clicked.connect(self.undo)
         bar.addWidget(self.undo_btn)
-        self.redo_btn = QPushButton("→")
-        self.redo_btn.setStyleSheet(arrow_qss)
+        self.redo_btn = QPushButton()
+        self.redo_btn.setObjectName("history_arrow")
+        self.redo_btn.setIcon(ui_theme.chevron_icon("forward"))
+        self.redo_btn.setIconSize(QSize(18, 18))
+        self.redo_btn.setFixedSize(ui_theme.ARROW_SIZE, ui_theme.ARROW_SIZE)
+        self.redo_btn.setAccessibleName("Forward")
         self.redo_btn.setToolTip("Forward (Ctrl+Y)")
         self.redo_btn.clicked.connect(self.redo)
         bar.addWidget(self.redo_btn)
         self.history_label = QLabel("Original model")
-        self.history_label.setStyleSheet("color: #9aa4ad;")
+        self.history_label.setObjectName("history_label")
         bar.addWidget(self.history_label)
         self.reset_btn = QPushButton("Reset")
         self.reset_btn.setToolTip("Revert to the original model")
@@ -1826,15 +1774,12 @@ class MainWindow(QMainWindow):
 
         self.compare_bar = QFrame()
         self.compare_bar.setObjectName("comparebar")
-        self.compare_bar.setStyleSheet(
-            "#comparebar { background: #1f2a36; border-bottom: 1px solid #3c3c3c; }"
-        )
         compare_layout = QHBoxLayout(self.compare_bar)
         compare_layout.setContentsMargins(10, 6, 10, 6)
         compare_layout.setSpacing(6)
         self.preview_label = QLabel("")
         self.preview_label.setTextFormat(Qt.RichText)
-        self.preview_label.setStyleSheet("color: #d7e0e8;")
+        self.preview_label.setObjectName("preview_label")
         compare_layout.addWidget(self.preview_label, 1)
         self.preview_before_btn = QPushButton("Before")
         self.preview_before_btn.setCheckable(True)
@@ -1868,18 +1813,11 @@ class MainWindow(QMainWindow):
 
         self.report_panel = QFrame()
         self.report_panel.setObjectName("reportpanel")
-        self.report_panel.setStyleSheet(
-            "#reportpanel { background: #f7f9fb; border: 1px solid #c9d3dd;"
-            " border-radius: 6px; }"
-        )
         report_layout = QVBoxLayout(self.report_panel)
         report_layout.setContentsMargins(8, 8, 8, 8)
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
         self.status_label.setTextFormat(Qt.RichText)
-        self.status_label.setStyleSheet(
-            "padding: 4px; background: transparent; color: #1f2933;"
-        )
         report_layout.addWidget(self.status_label)
         self.retry_diag_btn = QPushButton("Retry analysis")
         self.retry_diag_btn.setVisible(False)
@@ -1895,9 +1833,7 @@ class MainWindow(QMainWindow):
             view_area,
         )
         self.empty_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_hint.setStyleSheet(
-            "color: #6b7785; font-size: 15px; background: #eef2f5;"
-        )
+        self.empty_hint.setObjectName("empty_hint")
         self.empty_hint.setAttribute(
             Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
         )
@@ -1914,14 +1850,11 @@ class MainWindow(QMainWindow):
 
         self.busy_frame = QFrame()
         self.busy_frame.setObjectName("busybar")
-        self.busy_frame.setStyleSheet(
-            "#busybar { background: #2b2b2b; border-bottom: 1px solid #3c3c3c; }"
-        )
         busy_layout = QHBoxLayout(self.busy_frame)
         busy_layout.setContentsMargins(10, 6, 10, 6)
         busy_layout.setSpacing(8)
         self.busy_spin = QLabel(SPINNER[0])
-        self.busy_spin.setStyleSheet("font-size: 18px;")
+        self.busy_spin.setObjectName("busy_spin")
         self.busy_label = QLabel("Working…")
         self.busy_label.setMinimumWidth(140)
         self.busy_bar = QProgressBar()
@@ -1930,7 +1863,7 @@ class MainWindow(QMainWindow):
         self.busy_bar.setFixedHeight(8)
         self.busy_bar.setMinimumWidth(160)
         self.busy_elapsed = QLabel("0.0 s")
-        self.busy_elapsed.setStyleSheet("color: #9aa4ad;")
+        self.busy_elapsed.setProperty("hint", True)
         self.cancel_task_btn = QPushButton("Cancel")
         self.cancel_task_btn.setToolTip("Stop the running operation when it finishes")
         self.cancel_task_btn.setVisible(False)
@@ -2003,15 +1936,11 @@ class MainWindow(QMainWindow):
         self.sb_through.setToolTip(
             "Visibility mode: hidden faces are selected too (To camera is off)"
         )
-        self.sb_through.setStyleSheet(
-            "color: #b45309; font-weight: 600; padding: 0 6px;"
-        )
+        self.sb_through.setProperty("statuswarn", True)
         self.sb_through.setVisible(False)
         self.sb_view = QLabel("")
         self.sb_view.setToolTip("View-only display modes; geometry and export are unchanged")
-        self.sb_view.setStyleSheet(
-            "color: #b45309; font-weight: 600; padding: 0 6px;"
-        )
+        self.sb_view.setProperty("statuswarn", True)
         self.sb_view.setVisible(False)
         self.status_bar.addWidget(self.sb_mode, 1)
         self.status_bar.addPermanentWidget(self.sb_view)
@@ -2155,17 +2084,9 @@ class MainWindow(QMainWindow):
 
     def _collapsible(self, title: str, expanded: bool = True):
         header = QPushButton()
+        header.setObjectName("section_header")
         header.setCheckable(True)
         header.setChecked(expanded)
-        header.setStyleSheet(
-            "QPushButton { text-align: left; font-weight: 600; color: #999;"
-            " background: transparent; border: none; padding: 2px 0; }"
-            "QPushButton:hover { color: #ccc; }"
-            "QPushButton:pressed { background: transparent; color: #fff; }"
-            "QPushButton:checked { background: transparent; color: #ccc;"
-            " border: none; }"
-            "QPushButton:checked:hover { background: transparent; color: #fff; }"
-        )
         content = QWidget()
         body = QVBoxLayout(content)
         body.setContentsMargins(0, 0, 0, 0)
@@ -2188,7 +2109,7 @@ class MainWindow(QMainWindow):
     def _hint_label(self, text: str) -> QLabel:
         label = QLabel(text)
         label.setWordWrap(True)
-        label.setStyleSheet("color: #888; font-size: 11px;")
+        label.setProperty("hint", True)
         return label
 
     @staticmethod
@@ -3432,7 +3353,7 @@ class MainWindow(QMainWindow):
             return
         config = self._ai_config()
         self.ai_conn_label.setText("Testing…")
-        self.ai_conn_label.setStyleSheet("color: #999; font-size: 11px;")
+        self.ai_conn_label.setProperty("hint", True)
         worker = Worker(lambda: ai.list_models(config), self)
         worker.done.connect(lambda models: self._finish_ai_test(worker, models, None))
         worker.failed.connect(lambda msg: self._finish_ai_test(worker, None, msg))
@@ -6342,7 +6263,7 @@ class MainWindow(QMainWindow):
 
 def main():
     app = QApplication.instance() or QApplication(sys.argv)
-    app.setStyle("Fusion")
+    ui_theme.apply(app)
     window = MainWindow()
     window.show()
     try:

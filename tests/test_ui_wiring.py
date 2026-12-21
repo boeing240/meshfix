@@ -11,12 +11,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import numpy as np
 import trimesh
-from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, QThread, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, QSize, QThread, Qt
 from PySide6.QtGui import QCloseEvent, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from meshfix import ai, core, settings as settings_store
+from meshfix import ai, core, settings as settings_store, ui_theme
 from meshfix.ui import MainWindow, _settings
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -702,6 +702,64 @@ class MainWindowWiringTests(unittest.TestCase):
         self.assertEqual(win.busy_label.text(), "Error: kaboom")
         self.assertFalse(win.busy_frame.isHidden())
         self.assertIn("Error: kaboom", win.report.toPlainText())
+
+    def test_history_arrows_are_round_icon_buttons(self):
+        win = self.win
+        self.assertEqual(ui_theme.ARROW_SIZE, 36)
+        self.assertEqual(ui_theme.ARROW_RADIUS, 18)
+        for btn, name in ((win.undo_btn, "Back"), (win.redo_btn, "Forward")):
+            self.assertEqual(btn.size(), QSize(36, 36))
+            self.assertEqual(btn.minimumSize(), QSize(36, 36))
+            self.assertEqual(btn.maximumSize(), QSize(36, 36))
+            self.assertEqual(btn.text(), "")
+            self.assertFalse(btn.icon().isNull())
+            self.assertEqual(btn.styleSheet(), "")
+            self.assertEqual(btn.objectName(), "history_arrow")
+            self.assertEqual(btn.accessibleName(), name)
+        qss = win.styleSheet()
+        self.assertIn("QPushButton#history_arrow", qss)
+        self.assertIn("border-radius: 18px", qss)
+        self.assertFalse(ui_theme.chevron_icon("back").isNull())
+        self.assertFalse(ui_theme.chevron_icon("forward").isNull())
+
+    def test_theme_styles_surfaces_once(self):
+        win = self.win
+        qss = win.styleSheet()
+        for selector in (
+            "QPushButton#repair_btn",
+            "QPushButton#save_btn",
+            "QFrame#topbar",
+            "QFrame#busybar",
+            "QFrame#aipanel",
+            "QFrame#toolstrip",
+            "QFrame#reportpanel",
+            "QTabBar::tab",
+            "QLineEdit",
+            "QListWidget",
+            "QProgressBar::chunk",
+        ):
+            self.assertIn(selector, qss)
+        self.assertEqual(win.repair_btn.styleSheet(), "")
+        self.assertEqual(win.repair_btn.objectName(), "repair_btn")
+        self.assertEqual(win.save_btn.objectName(), "save_btn")
+        for widget in (
+            win.busy_frame,
+            win.ai_panel,
+            win.report_panel,
+            win.empty_hint,
+            win.inspector_tabs,
+            win.recent_list,
+            win.history_list,
+            win.ai_conn_toggle,
+            win.ai_header,
+        ):
+            self.assertEqual(widget.styleSheet(), "")
+        self.assertTrue(win.problems_hint.property("hint"))
+        self.assertTrue(win.busy_elapsed.property("hint"))
+        self.assertTrue(win.measure_label.property("warn"))
+        self.assertTrue(win.sb_through.property("statuswarn"))
+        self.assertTrue(win.sb_view.property("statuswarn"))
+        self.assertIn("#f7f9fb", qss)
 
     def test_old_tabs_expose_all_actions(self):
         model_labels = [
