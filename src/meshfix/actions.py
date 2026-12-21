@@ -297,6 +297,7 @@ def _run_action_core(action: ai.AISuggestion, mesh: core.Mesh, opts: dict):
             weld=settings["weld"],
             remove_fragments=settings["fragments"],
             repair_non_manifold=settings["topology"],
+            repair_intersections=bool(settings.get("intersections", True)),
             fill_holes=settings["fill"],
             smooth=settings["smooth"],
             simplify=settings["simplify"],

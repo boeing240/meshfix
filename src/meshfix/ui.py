@@ -99,6 +99,7 @@ REPAIR_DEFAULTS = {
     "fragments": True,
     "fragment_fraction": 1.0,
     "topology": True,
+    "intersections": True,
     "fill": True,
     "hole_size": 3.0,
     "smooth": True,
@@ -107,6 +108,41 @@ REPAIR_DEFAULTS = {
     "decimate_threshold": 300_000,
     "decimate_target": 300_000,
 }
+def repair_stage_summary(report) -> str:
+    ops = [
+        op
+        for op in (getattr(report, "operations", None) or [])
+        if isinstance(op, dict)
+    ]
+    applied = [op for op in ops if op.get("status") == "applied"]
+    skipped = [op for op in ops if op.get("status") == "skipped"]
+    rolled = [op for op in ops if op.get("status") == "rolled_back"]
+    failed = [op for op in ops if op.get("status") == "failed"]
+    parts = [f"{len(applied)} applied"]
+    if skipped:
+        parts.append(f"{len(skipped)} skipped")
+    if rolled:
+        parts.append(f"{len(rolled)} rolled back")
+    if failed:
+        parts.append(f"{len(failed)} failed")
+    summary = "Stages: " + ", ".join(parts)
+    before = getattr(report, "before", None)
+    after = getattr(report, "after", None)
+    if before is not None and after is not None:
+        summary += (
+            f"; triangles {before.faces} → {after.faces}"
+            f"; holes {len(before.holes)} → {len(after.holes)}"
+            f"; self-intersections {before.self_intersections} → "
+            f"{after.self_intersections}"
+        )
+    not_applied = [
+        str(op.get("name")) for op in rolled + failed if op.get("name")
+    ]
+    if not_applied:
+        summary += "; not applied: " + ", ".join(not_applied)
+    return summary
+
+
 TOOL_HINTS = {
     "orbit": "No selection mode: drag to rotate, wheel to zoom. Pick a mode above; Esc clears it.",
     "brush": "Brush: drag over the model · Ctrl adds · Alt removes · right-drag rotates",
@@ -441,6 +477,13 @@ class MainWindow(QMainWindow):
         )
         repair_settings_layout.addWidget(self.topology_check)
 
+        self.intersections_check = QCheckBox("Fix self-intersections")
+        self.intersections_check.setToolTip(
+            "Resolve self-intersections; intersecting separate bodies that "
+            "cannot be resolved are kept separate"
+        )
+        repair_settings_layout.addWidget(self.intersections_check)
+
         self.fill_check = QCheckBox("Fill holes up to")
         self.fill_check.setToolTip(
             "Fill holes smaller than the limit; larger holes stay open"
@@ -519,6 +562,7 @@ class MainWindow(QMainWindow):
             self.weld_check,
             self.fragments_check,
             self.topology_check,
+            self.intersections_check,
             self.fill_check,
             self.smooth_check,
             self.simplify_check,
@@ -1861,6 +1905,7 @@ class MainWindow(QMainWindow):
             "fragments": self.fragments_check,
             "fragment_fraction": self.fragment_spin,
             "topology": self.topology_check,
+            "intersections": self.intersections_check,
             "fill": self.fill_check,
             "hole_size": self.hole_size_spin,
             "smooth": self.smooth_check,
@@ -1876,6 +1921,7 @@ class MainWindow(QMainWindow):
             "fragments": self.fragments_check.isChecked(),
             "fragment_fraction": float(self.fragment_spin.value()),
             "topology": self.topology_check.isChecked(),
+            "intersections": self.intersections_check.isChecked(),
             "fill": self.fill_check.isChecked(),
             "hole_size": float(self.hole_size_spin.value()),
             "smooth": self.smooth_check.isChecked(),
@@ -1941,6 +1987,8 @@ class MainWindow(QMainWindow):
             parts.append(f"fragments <{self.fragment_spin.value():g}%")
         if self.topology_check.isChecked():
             parts.append("topology")
+        if self.intersections_check.isChecked():
+            parts.append("self-intersections")
         if self.fill_check.isChecked():
             parts.append(f"holes ≤{self.hole_size_spin.value():g} mm")
         if self.smooth_check.isChecked():
@@ -3318,6 +3366,23 @@ class MainWindow(QMainWindow):
             color = "#2e7d32" if ok else "#c62828"
             return f"<span style='color:{color}'>{'✓' if ok else '✗'}</span>"
 
+        statuses = getattr(d, "check_status", {}) or {}
+        errors = getattr(d, "check_errors", {}) or {}
+
+        def check_mark(key: str, ok: bool) -> str:
+            status = statuses.get(key)
+            if status and status != "ok":
+                detail = errors.get(key, "")
+                text = f"? {escape(str(status))}"
+                if detail:
+                    text += f": {escape(str(detail))}"
+                return f"<span style='color:#b26a00'>{text}</span>"
+            return mark(ok)
+
+        def check_value(key: str, value: str) -> str:
+            status = statuses.get(key)
+            return "not checked" if status and status != "ok" else value
+
         holes = str(len(d.holes))
         if d.holes:
             shown = ", ".join(f"{h:.1f}" for h in d.hole_diameters[:4])
@@ -3352,8 +3417,8 @@ class MainWindow(QMainWindow):
 <tr><td>{mark(d.components == 1)} Shells</td><td>{d.components}</td></tr>
 <tr><td>{mark(not d.holes)} Holes</td><td>{holes}</td></tr>
 <tr><td>{mark(d.non_manifold_edges == 0)} Non-manifold edges</td><td>{d.non_manifold_edges}</td></tr>
-<tr><td>{mark(d.non_manifold_vertices == 0)} Non-manifold vertices</td><td>{d.non_manifold_vertices}</td></tr>
-<tr><td>{mark(d.self_intersections == 0)} Self-intersections</td><td>{d.self_intersections}</td></tr>
+<tr><td>{check_mark('non_manifold_vertices', d.non_manifold_vertices == 0)} Non-manifold vertices</td><td>{check_value('non_manifold_vertices', str(d.non_manifold_vertices))}</td></tr>
+<tr><td>{check_mark('self_intersections', d.self_intersections == 0)} Self-intersections</td><td>{check_value('self_intersections', str(d.self_intersections))}</td></tr>
 <tr><td>{mark(d.spikes == 0)} Spikes</td><td>{d.spikes}</td></tr>
 <tr><td>Rough faces (noise)</td><td>{d.rough_faces:,}</td></tr>
 <tr><td>Triangles</td><td>{d.faces:,}</td></tr>
@@ -3438,7 +3503,6 @@ class MainWindow(QMainWindow):
         mesh = self.mesh
         s = self._repair_settings()
         limit = s["hole_size"]
-        fill_enabled = s["fill"]
         params = core.RepairParams(
             min_component_fraction=s["fragment_fraction"] / 100.0,
             max_hole_diameter=limit,
@@ -3448,6 +3512,7 @@ class MainWindow(QMainWindow):
             weld=s["weld"],
             remove_fragments=s["fragments"],
             repair_non_manifold=s["topology"],
+            repair_intersections=s["intersections"],
             fill_holes=s["fill"],
             smooth=s["smooth"],
             simplify=s["simplify"],
@@ -3462,24 +3527,8 @@ class MainWindow(QMainWindow):
             for step in report.steps:
                 self.log("  • " + step)
             if report.skipped:
-                self.log("  • Skipped (off): " + ", ".join(report.skipped))
-            self._last_repair_summary = (
-                f"closed {report.holes_closed} hole(s), "
-                f"{report.holes_left} hole(s) left"
-            )
-            if report.intersection_conflicts:
-                self._last_repair_summary += (
-                    "; self-intersections unresolved: separate bodies kept"
-                )
-            elif report.self_intersections_before > 0:
-                self._last_repair_summary += (
-                    f"; self-intersections {report.self_intersections_before}"
-                    f" → {report.self_intersections_after}"
-                )
-            if report.skipped:
-                self._last_repair_summary += (
-                    "; skipped: " + ", ".join(report.skipped)
-                )
+                self.log("  • Skipped or rolled back: " + ", ".join(report.skipped))
+            self._last_repair_summary = repair_stage_summary(report)
             if len(report.large_components) > 1:
                 sizes = ", ".join(str(n) for n in report.large_components[:6])
                 answer = QMessageBox.question(
@@ -3494,30 +3543,6 @@ class MainWindow(QMainWindow):
                     fixed = core.keep_largest_component(fixed)
                     self.log("  • Kept only the largest shell")
             self._stage_result(fixed, self._last_repair_summary)
-            if fill_enabled and report.holes_left > 0:
-                skips = report.hole_skips or {}
-                if skips:
-                    detail = ", ".join(
-                        f"{k.replace('_', ' ')}: {n}" for k, n in skips.items()
-                    )
-                    question = (
-                        f"Open boundaries left: {report.holes_left} ({detail}).\n"
-                        "Close them with surface reconstruction (Poisson)?"
-                    )
-                else:
-                    question = (
-                        f"Holes larger than {limit:g} mm left open: {report.holes_left}.\n"
-                        "Close them with surface reconstruction (Poisson)?"
-                    )
-                answer = QMessageBox.question(
-                    self,
-                    "meshfix",
-                    question,
-                    QMessageBox.Yes | QMessageBox.No,
-                    QMessageBox.Yes,
-                )
-                if answer == QMessageBox.Yes:
-                    self.do_poisson()
 
         self._run_bg(work, done, "Repairing model")
 
@@ -3628,11 +3653,23 @@ class MainWindow(QMainWindow):
     def do_poisson(self):
         if self.mesh is None or self._busy:
             return
-        continuation = self.doc.preview is not None
-        if not continuation:
-            self.push_undo("Poisson")
-        else:
-            self._pending_label = "Poisson"
+        if self.doc.preview is not None:
+            self.log(
+                "Accept or cancel the preview before reconstructing the surface"
+            )
+            return
+        answer = QMessageBox.question(
+            self,
+            "Reconstruct surface (Poisson)",
+            "Full surface reconstruction replaces the whole surface with a new "
+            "one. Functional openings and fine details may be lost.\n"
+            "Continue?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        self.push_undo("Poisson")
         mesh = self.mesh
 
         def work():
@@ -3653,7 +3690,6 @@ class MainWindow(QMainWindow):
             work,
             done,
             "Reconstructing surface (Poisson)",
-            allow_preview=continuation,
         )
 
     def do_place(self):

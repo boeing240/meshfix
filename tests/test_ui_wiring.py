@@ -4,6 +4,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -306,6 +307,76 @@ class MainWindowWiringTests(unittest.TestCase):
         finally:
             QMessageBox.question = saved_q
             QMessageBox.exec = saved_e
+    def test_repair_settings_include_intersections_toggle(self):
+        self.win.intersections_check.setChecked(True)
+        self.assertTrue(self.win._repair_settings()["intersections"])
+        self.assertIn("self-intersections", self.win.repair_summary.text())
+        self.win.intersections_check.setChecked(False)
+        self.assertFalse(self.win._repair_settings()["intersections"])
+        self.assertNotIn("self-intersections", self.win.repair_summary.text())
+
+    def test_do_repair_passes_intersections_and_reports_stages(self):
+        captured = {}
+        real = core.repair
+
+        def wrapped(mesh, params=None):
+            captured["params"] = params
+            return real(mesh, params)
+
+        saved_q = QMessageBox.question
+        asked = []
+
+        def question(*args, **kwargs):
+            asked.append(args[2] if len(args) > 2 else "")
+            return QMessageBox.No
+
+        try:
+            QMessageBox.question = staticmethod(question)
+            with mock.patch.object(core, "repair", wrapped):
+                self.win.intersections_check.setChecked(False)
+                self.win.do_repair()
+                self.assertTrue(self.wait_idle())
+        finally:
+            QMessageBox.question = saved_q
+        self.assertFalse(captured["params"].repair_intersections)
+        self.assertTrue(self.win._last_repair_summary.startswith("Stages:"))
+        self.assertTrue(all("Poisson" not in text for text in asked))
+        self.assertIsNotNone(self.win.doc.preview)
+
+    def test_poisson_requires_confirmation_and_blocks_during_preview(self):
+        self.stage("Repair")
+        self.win._update_buttons()
+        saved_q = QMessageBox.question
+        calls = []
+        try:
+            QMessageBox.question = staticmethod(
+                lambda *a, **k: (calls.append(1), QMessageBox.No)[1]
+            )
+            self.win.do_poisson()
+            self.pump(0.05)
+            self.assertEqual(calls, [])
+            self.assertIsNone(self.win._worker)
+            self.assertEqual(self.win.doc.preview.label, "Repair")
+            self.win._cancel_preview()
+            self.assertTrue(self.wait_idle())
+            self.win.do_poisson()
+            self.pump(0.05)
+            self.assertEqual(len(calls), 1)
+            self.assertIsNone(self.win._worker)
+            self.assertIsNone(self.win.doc.preview)
+        finally:
+            QMessageBox.question = saved_q
+
+    def test_diagnostics_report_marks_failed_checks_as_not_checked(self):
+        d = core.diagnose(sphere(2))
+        d.check_status["self_intersections"] = "error"
+        d.check_errors["self_intersections"] = "boom"
+        d.self_intersections = 0
+        self.win._diag = d
+        self.win.update_status()
+        html = self.win.status_label.text()
+        self.assertIn("not checked", html)
+        self.assertIn("boom", html)
 
 
 if __name__ == "__main__":
