@@ -972,6 +972,21 @@ class NewToolsTests(unittest.TestCase):
                 ref, core.Mesh(np.zeros((0, 3)), np.zeros((0, 3), np.int32))
             )
 
+    def test_ray_exit_distance_hits_far_wall(self):
+        base = trimesh.creation.icosphere(subdivisions=3, radius=1.0)
+        sphere = core.Mesh(
+            np.asarray(base.vertices, float), np.asarray(base.faces, np.int32)
+        )
+        hit = core.ray_exit_distance(sphere, np.zeros(3), np.array([1.0, 0.0, 0.0]))
+        self.assertIsNotNone(hit)
+        self.assertAlmostEqual(hit, 1.0, delta=0.05)
+        miss = core.ray_exit_distance(
+            sphere, np.array([5.0, 0.0, 0.0]), np.array([1.0, 0.0, 0.0])
+        )
+        self.assertIsNone(miss)
+        empty = core.Mesh(np.zeros((0, 3)), np.zeros((0, 3), np.int32))
+        self.assertIsNone(core.ray_exit_distance(empty, np.zeros(3), np.ones(3)))
+
 
 if __name__ == "__main__":
     unittest.main()

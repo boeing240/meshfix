@@ -31,6 +31,11 @@ def sphere(subdivisions=2):
     return core.Mesh(np.asarray(m.vertices, float), np.asarray(m.faces, np.int32))
 
 
+def clip_count(mapper):
+    planes = mapper.GetClippingPlanes()
+    return 0 if planes is None else planes.GetNumberOfItems()
+
+
 class DummyWorker:
     def __init__(self, running=False):
         self.running = running
@@ -832,6 +837,142 @@ class MainWindowWiringTests(unittest.TestCase):
         self.assertEqual(len(self.win._protected), 0)
         self.assertTrue(self.win.recheck_protect_btn.isHidden())
         self.assertEqual(self.win.protection_label.text(), "Protected contours: none")
+
+    def test_orthographic_projection_is_view_only(self):
+        win = self.win
+        cam = win.plotter.renderer.GetActiveCamera()
+        self.assertFalse(cam.GetParallelProjection())
+        faces = win.mesh.faces.copy()
+        win.ortho_btn.setChecked(True)
+        self.pump(0.05)
+        self.assertTrue(cam.GetParallelProjection())
+        self.assertGreater(cam.GetParallelScale(), 0.0)
+        self.assertIn("Ortho", win.sb_view.text())
+        win.ortho_btn.setChecked(False)
+        self.pump(0.05)
+        self.assertFalse(cam.GetParallelProjection())
+        self.assertEqual(win.sb_view.text(), "")
+        np.testing.assert_array_equal(win.mesh.faces, faces)
+
+    def test_section_view_clips_display_only_and_shows_full(self):
+        win = self.win
+        win.section_btn.setChecked(True)
+        self.pump(0.05)
+        self.assertTrue(win.section_btn.isChecked())
+        self.assertIn("Section view", win.sb_view.text())
+        self.assertIn("X =", win.sb_view.text())
+        self.assertTrue(win.section_pos_spin.isEnabled())
+        mapper = win.plotter.actors["mesh"].GetMapper()
+        self.assertEqual(clip_count(mapper), 1)
+        win.section_axis_combo.setCurrentIndex(2)
+        self.pump(0.05)
+        self.assertIn("Z =", win.sb_view.text())
+        pos = win.section_pos_spin.value()
+        win._flip_section()
+        normal = win._section_plane.GetNormal()
+        self.assertAlmostEqual(normal[2], -1.0)
+        self.assertAlmostEqual(win._section_plane.GetOrigin()[2], pos, places=4)
+        faces = win.mesh.faces.copy()
+        verts = win.mesh.vertices.copy()
+        win.show_full_model()
+        self.pump(0.05)
+        self.assertFalse(win.section_btn.isChecked())
+        self.assertEqual(win.sb_view.text(), "")
+        mapper = win.plotter.actors["mesh"].GetMapper()
+        self.assertEqual(clip_count(mapper), 0)
+        self.assertFalse(win.section_pos_spin.isEnabled())
+        np.testing.assert_array_equal(win.mesh.faces, faces)
+        np.testing.assert_array_equal(win.mesh.vertices, verts)
+        win.section_btn.setChecked(True)
+        self.pump(0.05)
+        win._refresh_after_change()
+        self.pump(0.05)
+        mapper = win.plotter.actors["mesh"].GetMapper()
+        self.assertEqual(clip_count(mapper), 1)
+
+    def test_ghost_translucency_is_view_only(self):
+        win = self.win
+        self.assertEqual(win.plotter.actors["mesh"].prop.opacity, 1.0)
+        win.ghost_btn.setChecked(True)
+        self.pump(0.05)
+        self.assertAlmostEqual(win.plotter.actors["mesh"].prop.opacity, 0.45, places=2)
+        win.edges_check.setChecked(True)
+        self.pump(0.05)
+        self.assertAlmostEqual(win.plotter.actors["mesh"].prop.opacity, 0.45, places=2)
+        win.ghost_btn.setChecked(False)
+        self.pump(0.05)
+        self.assertEqual(win.plotter.actors["mesh"].prop.opacity, 1.0)
+
+    def test_measure_distance_angle_and_diameter(self):
+        win = self.win
+        pts = [
+            np.array([0.0, 0.0, 0.0]),
+            np.array([3.0, 0.0, 0.0]),
+            np.array([3.0, 4.0, 0.0]),
+        ]
+        picks = iter([(0, pts[0]), (0, pts[1]), (0, pts[2])])
+        with mock.patch.object(win, "_pick", side_effect=lambda x, y: next(picks)):
+            win.measure_buttons["measure_distance"].click()
+            self.assertEqual(win.tool, "measure_distance")
+            win._selection_press(10, 10)
+            self.assertEqual(win.measure_label.text(), "1/2 points")
+            win._selection_press(20, 10)
+        self.assertEqual(win.measure_label.text(), "Distance: 3.000 mm")
+        self.assertIn("measure_pts", win.plotter.actors)
+        self.assertIn("measure_line", win.plotter.actors)
+        self.assertIsNotNone(win._measure_text_actor)
+        picks = iter([(0, pts[0]), (0, pts[1]), (0, pts[2])])
+        with mock.patch.object(win, "_pick", side_effect=lambda x, y: next(picks)):
+            win.set_tool("measure_angle")
+            for _ in range(3):
+                win._selection_press(10, 10)
+        self.assertEqual(win.measure_label.text(), "Angle: 90.0°")
+        picks = iter([(0, pts[0]), (0, pts[1]), (0, pts[2])])
+        with mock.patch.object(win, "_pick", side_effect=lambda x, y: next(picks)):
+            win.set_tool("measure_diameter")
+            for _ in range(3):
+                win._selection_press(10, 10)
+        self.assertEqual(win.measure_label.text(), "Diameter: 5.000 mm")
+        win.clear_measurements()
+        self.assertNotIn("measure_pts", win.plotter.actors)
+        self.assertIsNone(win._measure_text_actor)
+        self.assertEqual(win.measure_label.text(), "")
+        with mock.patch.object(win, "_pick", return_value=(None, None)):
+            win.set_tool("measure_distance")
+            win._selection_press(10, 10)
+        self.assertEqual(win.measure_label.text(), "No surface under the cursor")
+        picks = iter([(0, pts[0]), (0, pts[1])])
+        with mock.patch.object(win, "_pick", side_effect=lambda x, y: next(picks)):
+            win.set_tool("measure_distance")
+            win._selection_press(10, 10)
+            win._selection_press(20, 10)
+        self.assertIn("measure_pts", win.plotter.actors)
+        self.load(sphere(2))
+        self.assertNotIn("measure_pts", win.plotter.actors)
+        self.assertIsNone(win._measure_text_actor)
+        self.assertEqual(win.measure_label.text(), "")
+
+    def test_measure_thickness_uses_inward_ray(self):
+        win = self.win
+        mesh = win.mesh
+        v = mesh.vertices
+        f = mesh.faces
+        centers = v[f].mean(axis=1)
+        cell = int(np.argmax(centers[:, 2]))
+        tri = v[f[cell]]
+        normal = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+        normal = normal / float(np.linalg.norm(normal))
+        if float(np.dot(normal, centers[cell])) < 0:
+            normal = -normal
+        pos = centers[cell]
+        expected = core.ray_exit_distance(mesh, pos, -normal)
+        self.assertIsNotNone(expected)
+        with mock.patch.object(win, "_pick", return_value=(cell, pos)):
+            win.set_tool("measure_thickness")
+            win._selection_press(10, 10)
+        self.assertIn("Thickness ≈", win.measure_label.text())
+        self.assertIn("approximate", win.measure_label.text())
+        self.assertIn(f"{expected:.3f}", win.measure_label.text())
 
     def test_escape_rolls_back_gesture_before_exiting_tool(self):
         self.win.set_tool("rect")

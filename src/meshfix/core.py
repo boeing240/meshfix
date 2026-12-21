@@ -2751,6 +2751,29 @@ def surface_deviation(mesh: Mesh, reference: Mesh) -> np.ndarray:
     return np.asarray(dist, dtype=np.float64)
 
 
+def ray_exit_distance(mesh: Mesh, origin, direction) -> float | None:
+    """Distance from origin to the first surface hit ahead along direction."""
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    if len(v) == 0 or len(f) == 0:
+        return None
+    d = np.asarray(direction, dtype=np.float64)
+    n = float(np.linalg.norm(d))
+    if n <= 0:
+        return None
+    d = d / n
+    o = np.asarray(origin, dtype=np.float64)
+    tm = trimesh.Trimesh(vertices=v, faces=f, process=False)
+    locations, _, _ = tm.ray.intersects_location([o], [d], multiple_hits=True)
+    if len(locations) == 0:
+        return None
+    t = (np.asarray(locations, dtype=np.float64) - o) @ d
+    t = t[t > 1e-5]
+    if len(t) == 0:
+        return None
+    return float(t.min())
+
+
 def assess_reconstruction(
     mesh: Mesh, reconstructed: Mesh
 ) -> ReconstructionAssessment:

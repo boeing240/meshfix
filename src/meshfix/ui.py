@@ -65,7 +65,7 @@ from PySide6.QtWidgets import (
 from pyvistaqt import QtInteractor
 from scipy.spatial import cKDTree
 from vtkmodules.vtkCommonCore import vtkPoints
-from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
+from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPlane, vtkPolyData
 from vtkmodules.vtkRenderingCore import (
     vtkActor2D,
     vtkCellPicker,
@@ -97,6 +97,10 @@ TOOL_STATUS = {
     "rect": "Box · drag to select",
     "hole": "Hole · click a hole",
     "part": "Part · click a face",
+    "measure_distance": "Measure · click two points",
+    "measure_angle": "Measure · click three points",
+    "measure_diameter": "Measure · click three points",
+    "measure_thickness": "Measure · click the outer surface",
 }
 REPAIR_DEFAULTS = {
     "weld": True,
@@ -153,12 +157,25 @@ TOOL_HINTS = {
     "rect": "Box: drag a rectangle · Ctrl adds · Alt removes · right-drag rotates · Shift+right-drag pans",
     "hole": "Hole: click a hole · Ctrl adds · Alt removes · right-drag rotates · Shift+right-drag pans",
     "part": "Part: click a face to select its smooth piece · Ctrl adds · Alt removes · right-drag rotates",
+    "measure_distance": "Distance: click two points on the surface. View only; not a manufacturing control.",
+    "measure_angle": "Angle: click three points; the second one is the vertex. View only; not a manufacturing control.",
+    "measure_diameter": "Diameter: click three points on a circular edge. View only; not a manufacturing control.",
+    "measure_thickness": "Thickness: click the outer surface; the distance to the first exit along the inward normal is approximate. Not a manufacturing control.",
 }
 TOOL_TIPS = {
     "brush": "Brush (B): paint faces under the cursor",
     "rect": "Box (R): drag a rectangle to select faces",
     "hole": "Hole (H): click a hole to select its rim",
     "part": "Part (P): click a face to select its smooth piece",
+}
+MEASURE_TOOLS = {
+    "measure_distance": ("Distance", "Distance: click two points on the surface"),
+    "measure_angle": ("Angle", "Angle: click three points, the second is the vertex"),
+    "measure_diameter": ("Diameter", "Diameter: click three points on a circular edge"),
+    "measure_thickness": (
+        "Thickness",
+        "Thickness: click the outer surface to measure to the first exit along the inward normal (approximate)",
+    ),
 }
 RIBBON_CATEGORIES = (
     ("edit", "Editing"),
@@ -304,6 +321,11 @@ class MainWindow(QMainWindow):
         self._problem_camera: tuple | None = None
         self._problem_sel: str | None = None
         self._history_sig: tuple | None = None
+        self._measure_pts: list[np.ndarray] = []
+        self._measure_result = ""
+        self._measure_actors: list = []
+        self._measure_text_actor = None
+        self._section_flip = False
         self.tool = "orbit"
         self.brush_px = 28
         self._centers: np.ndarray | None = None
@@ -1875,9 +1897,24 @@ class MainWindow(QMainWindow):
         row.addStretch(1)
 
         row = self._ribbon_page("measure")
-        measure_hint = QLabel("Measurements are planned for a later update")
-        measure_hint.setObjectName("ribbongroup")
-        row.addWidget(measure_hint)
+        self.measure_buttons: dict[str, QPushButton] = {}
+        for key, (label, tip) in MEASURE_TOOLS.items():
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.setToolTip(tip)
+            btn.clicked.connect(
+                lambda checked=False, k=key: self._on_tool_btn_clicked(k, checked)
+            )
+            row.addWidget(btn)
+            self.measure_buttons[key] = btn
+        self.measure_clear_btn = QPushButton("Clear")
+        self.measure_clear_btn.setToolTip("Remove all measurements from the view")
+        self.measure_clear_btn.clicked.connect(self.clear_measurements)
+        row.addWidget(self.measure_clear_btn)
+        self.measure_label = QLabel("")
+        self.measure_label.setObjectName("ribbongroup")
+        self.measure_label.setStyleSheet("color: #ffb300;")
+        row.addWidget(self.measure_label)
         row.addStretch(1)
 
         row = self._ribbon_page("view")
@@ -1900,6 +1937,54 @@ class MainWindow(QMainWindow):
         self.report_btn.toggled.connect(report_btn.setChecked)
         row.addWidget(report_btn)
         self.ribbon_view_buttons.append(report_btn)
+        self.ortho_btn = QPushButton("Ortho")
+        self.ortho_btn.setCheckable(True)
+        self.ortho_btn.setToolTip("Orthographic projection (view only)")
+        self.ortho_btn.toggled.connect(self._set_ortho)
+        row.addWidget(self.ortho_btn)
+        self.ribbon_view_buttons.append(self.ortho_btn)
+        self.ghost_btn = QPushButton("Ghost")
+        self.ghost_btn.setCheckable(True)
+        self.ghost_btn.setToolTip("Make the surface translucent (view only)")
+        self.ghost_btn.toggled.connect(self._set_ghost)
+        row.addWidget(self.ghost_btn)
+        self.ribbon_view_buttons.append(self.ghost_btn)
+        self.section_btn = QPushButton("Section")
+        self.section_btn.setCheckable(True)
+        self.section_btn.setToolTip(
+            "Diagnostic section (view only): hides one side of a plane without changing geometry"
+        )
+        self.section_btn.toggled.connect(self._on_section_toggled)
+        row.addWidget(self.section_btn)
+        self.ribbon_view_buttons.append(self.section_btn)
+        axis_label = QLabel("Axis")
+        axis_label.setObjectName("ribbongroup")
+        row.addWidget(axis_label)
+        self.section_axis_combo = QComboBox()
+        for key, label in (("x", "X"), ("y", "Y"), ("z", "Z")):
+            self.section_axis_combo.addItem(label, key)
+        self.section_axis_combo.currentIndexChanged.connect(self._on_section_changed)
+        row.addWidget(self.section_axis_combo)
+        self.section_pos_spin = QDoubleSpinBox()
+        self.section_pos_spin.setDecimals(2)
+        self.section_pos_spin.setRange(-1e6, 1e6)
+        self.section_pos_spin.setSuffix(" mm")
+        self.section_pos_spin.setKeyboardTracking(False)
+        self.section_pos_spin.valueChanged.connect(self._on_section_changed)
+        row.addWidget(self.section_pos_spin)
+        self.section_flip_btn = QPushButton("Flip side")
+        self.section_flip_btn.setToolTip("Show the other side of the section")
+        self.section_flip_btn.clicked.connect(self._flip_section)
+        row.addWidget(self.section_flip_btn)
+        self.section_full_btn = QPushButton("Show full")
+        self.section_full_btn.setToolTip("Turn the section off and show the whole model")
+        self.section_full_btn.clicked.connect(self.show_full_model)
+        row.addWidget(self.section_full_btn)
+        reset_view_btn = QPushButton("Reset view")
+        reset_view_btn.setToolTip("Reset camera, zoom and projection")
+        reset_view_btn.clicked.connect(self.reset_view)
+        row.addWidget(reset_view_btn)
+        self.ribbon_view_buttons.append(reset_view_btn)
         row.addStretch(1)
 
         outer.insertWidget(1, self.category_bar)
@@ -1953,7 +2038,14 @@ class MainWindow(QMainWindow):
             "color: #b45309; font-weight: 600; padding: 0 6px;"
         )
         self.sb_through.setVisible(False)
+        self.sb_view = QLabel("")
+        self.sb_view.setToolTip("View-only display modes; geometry and export are unchanged")
+        self.sb_view.setStyleSheet(
+            "color: #b45309; font-weight: 600; padding: 0 6px;"
+        )
+        self.sb_view.setVisible(False)
         self.status_bar.addWidget(self.sb_mode, 1)
+        self.status_bar.addPermanentWidget(self.sb_view)
         self.status_bar.addPermanentWidget(self.sb_through)
         self.status_bar.addPermanentWidget(self.sb_cancel_btn)
         self.status_bar.addPermanentWidget(self.sb_info)
@@ -1995,6 +2087,22 @@ class MainWindow(QMainWindow):
         else:
             state = "Needs attention"
         self.sb_state.setText(state)
+        view_parts = []
+        plotter = getattr(self, "plotter", None)
+        if plotter is not None and hasattr(plotter, "renderer"):
+            try:
+                if plotter.renderer.GetActiveCamera().GetParallelProjection():
+                    view_parts.append("Ortho")
+            except Exception:
+                pass
+        if self._section_enabled():
+            axis = str(self.section_axis_combo.currentData()).upper()
+            view_parts.append(
+                f"Section view: {axis} = {self.section_pos_spin.value():.2f} mm"
+            )
+        if getattr(self, "sb_view", None) is not None:
+            self.sb_view.setText(" · ".join(view_parts))
+            self.sb_view.setVisible(bool(view_parts))
         self.sb_cancel_btn.setVisible(busy)
         self.sb_cancel_btn.setEnabled(busy and not self.doc.op_cancelled)
         self.sb_cancel_btn.setText("Stopping…" if self.doc.op_cancelled else "Stop")
@@ -2189,6 +2297,8 @@ class MainWindow(QMainWindow):
         for key, btn in self.tool_buttons.items():
             btn.setChecked(key == self.tool)
         for key, btn in self.ribbon_tool_buttons.items():
+            btn.setChecked(key == self.tool)
+        for key, btn in getattr(self, "measure_buttons", {}).items():
             btn.setChecked(key == self.tool)
 
     def _on_report_toggled(self, checked: bool):
@@ -3429,6 +3539,140 @@ class MainWindow(QMainWindow):
         self._rect_points = pts
         self._rect_poly = poly
         self._rect_actor = actor
+        self._section_plane = vtkPlane()
+        self._section_plane.SetNormal(1.0, 0.0, 0.0)
+        self._section_plane.SetOrigin(0.0, 0.0, 0.0)
+
+    def _set_ortho(self, on: bool):
+        ren = self.plotter.renderer
+        cam = ren.GetActiveCamera()
+        if bool(cam.GetParallelProjection()) == bool(on):
+            self._update_status_bar()
+            return
+        if on:
+            focal = np.asarray(cam.GetFocalPoint(), dtype=float)
+            pos = np.asarray(cam.GetPosition(), dtype=float)
+            dist = float(np.linalg.norm(focal - pos))
+            half = dist * np.tan(np.radians(float(cam.GetViewAngle())) / 2.0)
+            cam.SetParallelProjection(True)
+            cam.SetParallelScale(max(half, 1e-6))
+        else:
+            cam.SetParallelProjection(False)
+        ren.ResetCameraClippingRange()
+        self.plotter.render()
+        self._update_status_bar()
+
+    def reset_view(self):
+        if self.mesh is None:
+            return
+        self.plotter.reset_camera()
+        self.plotter.render()
+        self._update_status_bar()
+
+    def _set_ghost(self, on: bool):
+        self._apply_ghost()
+        self.plotter.render()
+        self._update_status_bar()
+
+    def _apply_ghost(self):
+        actor = self._mesh_actor
+        if actor is None:
+            return
+        ghost = bool(
+            getattr(self, "ghost_btn", None) is not None
+            and self.ghost_btn.isChecked()
+        )
+        actor.prop.opacity = 0.45 if ghost else 1.0
+
+    def _section_enabled(self) -> bool:
+        btn = getattr(self, "section_btn", None)
+        return bool(btn is not None and btn.isChecked())
+
+    def _update_section_range(self):
+        spin = getattr(self, "section_pos_spin", None)
+        if spin is None or self.mesh is None:
+            return
+        axis = self.section_axis_combo.currentData()
+        idx = "xyz".index(axis)
+        lo = float(self.mesh.vertices[:, idx].min())
+        hi = float(self.mesh.vertices[:, idx].max())
+        span = max(hi - lo, 1e-6)
+        spin.blockSignals(True)
+        spin.setRange(lo, hi)
+        spin.setSingleStep(max(span / 100.0, 1e-4))
+        if not (lo <= spin.value() <= hi):
+            spin.setValue((lo + hi) / 2.0)
+        spin.blockSignals(False)
+
+    def _update_section_plane(self):
+        plane = getattr(self, "_section_plane", None)
+        if plane is None or not hasattr(self, "section_axis_combo"):
+            return
+        axis = self.section_axis_combo.currentData()
+        idx = "xyz".index(axis)
+        normal = np.zeros(3)
+        normal[idx] = -1.0 if self._section_flip else 1.0
+        origin = np.zeros(3)
+        origin[idx] = float(self.section_pos_spin.value())
+        plane.SetNormal(float(normal[0]), float(normal[1]), float(normal[2]))
+        plane.SetOrigin(float(origin[0]), float(origin[1]), float(origin[2]))
+
+    def _apply_section(self):
+        plane = getattr(self, "_section_plane", None)
+        plotter = getattr(self, "plotter", None)
+        if plane is None or plotter is None or not hasattr(plotter, "actors"):
+            return
+        on = self._section_enabled()
+        for name in ("mesh", "selection", "problem"):
+            actor = plotter.actors.get(name)
+            if actor is None:
+                continue
+            mapper = actor.GetMapper()
+            if mapper is None:
+                continue
+            mapper.RemoveAllClippingPlanes()
+            if on:
+                mapper.AddClippingPlane(plane)
+        plotter.render()
+
+    def _on_section_toggled(self, checked: bool):
+        if checked and self.mesh is not None:
+            self._update_section_range()
+            axis = self.section_axis_combo.currentData()
+            idx = "xyz".index(axis)
+            v = self.mesh.vertices[:, idx]
+            self.section_pos_spin.blockSignals(True)
+            self.section_pos_spin.setValue(float((v.min() + v.max()) / 2.0))
+            self.section_pos_spin.blockSignals(False)
+        self._update_section_plane()
+        self._apply_section()
+        self._update_buttons()
+        self._update_status_bar()
+        if checked:
+            self.log("Section view on — view only, geometry is unchanged")
+        else:
+            self.log("Section view off — full model shown")
+
+    def _on_section_changed(self, *_):
+        if not hasattr(self, "section_axis_combo"):
+            return
+        self._update_section_range()
+        self._update_section_plane()
+        self._apply_section()
+        self._update_status_bar()
+
+    def _flip_section(self):
+        self._section_flip = not self._section_flip
+        self._update_section_plane()
+        self._apply_section()
+        self._update_status_bar()
+
+    def show_full_model(self):
+        if self._section_enabled():
+            self.section_btn.setChecked(False)
+            return
+        self._apply_section()
+        self._update_status_bar()
 
     def log(self, text: str):
         self.report.appendPlainText(text)
@@ -3487,6 +3731,19 @@ class MainWindow(QMainWindow):
             btn.setEnabled(has_mesh)
         for btn in self.ribbon_tool_buttons.values():
             btn.setEnabled(editable)
+        for btn in getattr(self, "measure_buttons", {}).values():
+            btn.setEnabled(has_mesh and not self._busy)
+        if getattr(self, "measure_clear_btn", None) is not None:
+            self.measure_clear_btn.setEnabled(has_mesh)
+        section_on = self._section_enabled()
+        for widget in (
+            getattr(self, "section_axis_combo", None),
+            getattr(self, "section_pos_spin", None),
+            getattr(self, "section_flip_btn", None),
+            getattr(self, "section_full_btn", None),
+        ):
+            if widget is not None:
+                widget.setEnabled(has_mesh and section_on)
         self.model_action_combo.setEnabled(editable)
         has_sel = editable and self.selected is not None and bool(self.selected.any())
         for btn in (
@@ -4083,6 +4340,9 @@ class MainWindow(QMainWindow):
     ):
         if self._ai_suggestion is not None:
             self._set_ai_suggestion(None)
+        self._reset_measurements()
+        self._update_section_range()
+        self._update_section_plane()
         self.render_mesh(reset_camera, clear_selection=clear_selection)
         self.update_status()
         self._update_decimate_preview()
@@ -4095,6 +4355,7 @@ class MainWindow(QMainWindow):
         self.doc.apply_change(mesh, label)
         self._preview_show_before = False
         self._reset_deviation()
+        self._reset_measurements()
         self._refresh_after_change(reset_camera)
 
     def _stage_result(self, mesh: core.Mesh, summary: str = ""):
@@ -4108,6 +4369,7 @@ class MainWindow(QMainWindow):
             return
         self._preview_show_before = False
         self._reset_deviation()
+        self._reset_measurements()
         before_btn = getattr(self, "preview_before_btn", None)
         after_btn = getattr(self, "preview_after_btn", None)
         if before_btn is not None and after_btn is not None:
@@ -4127,6 +4389,7 @@ class MainWindow(QMainWindow):
             return
         self._preview_show_before = False
         self._reset_deviation()
+        self._reset_measurements()
         self.log(f"Applied: {preview.label}")
         self._refresh_after_change()
         self._update_buttons()
@@ -4139,6 +4402,7 @@ class MainWindow(QMainWindow):
             return
         self._preview_show_before = False
         self._reset_deviation()
+        self._reset_measurements()
         self.log(f"Preview cancelled: {preview.label}")
         self._refresh_after_change(clear_selection=False)
         self._update_buttons()
@@ -4254,6 +4518,8 @@ class MainWindow(QMainWindow):
                     "fmt": "%.3g",
                 },
             )
+        self._apply_ghost()
+        self._apply_section()
         if reset_camera:
             self.plotter.reset_camera()
         self._tree = None
@@ -4401,6 +4667,7 @@ class MainWindow(QMainWindow):
             self._problem_camera = None
             self._problem_sel = None
             self._reset_deviation()
+            self._reset_measurements()
             self._reset_ai_chat()
             self.decimate_spin.setValue(min(300_000, max(1000, len(mesh.faces))))
             self._refresh_after_change(reset_camera=True)
@@ -5089,6 +5356,7 @@ class MainWindow(QMainWindow):
             self._sync_tool_buttons()
             return
         self.tool = tool
+        self._measure_pts = []
         self._sync_tool_buttons()
         self.tool_hint.setText(TOOL_HINTS.get(tool, ""))
         self._update_status_bar()
@@ -5197,6 +5465,152 @@ class MainWindow(QMainWindow):
         if cell < 0:
             return None, None
         return cell, np.array(picker.GetPickPosition(), dtype=float)
+
+    def _displayed_mesh(self) -> core.Mesh | None:
+        if self._preview_show_before and self.doc.preview is not None:
+            return self.doc.preview.base
+        if self.doc.preview is not None:
+            return self.doc.preview.mesh
+        return self.mesh
+
+    def _clear_measure_overlay(self):
+        plotter = getattr(self, "plotter", None)
+        if plotter is not None and hasattr(plotter, "actors"):
+            for name in ("measure_pts", "measure_line"):
+                if name in plotter.actors:
+                    plotter.remove_actor(name, render=False)
+            for actor in getattr(self, "_measure_actors", []):
+                try:
+                    plotter.remove_actor(actor, render=False)
+                except Exception:
+                    pass
+        self._measure_actors = []
+        self._measure_text_actor = None
+        if hasattr(self, "measure_label"):
+            self.measure_label.setText("")
+
+    def clear_measurements(self):
+        self._measure_pts = []
+        self._measure_result = ""
+        self._clear_measure_overlay()
+        plotter = getattr(self, "plotter", None)
+        if plotter is not None:
+            plotter.render()
+
+    def _reset_measurements(self):
+        self._measure_pts = []
+        self._measure_result = ""
+        self._clear_measure_overlay()
+
+    def _draw_measure(self, points, line_points, text: str):
+        self._clear_measure_overlay()
+        if not points:
+            return
+        arr = np.asarray(points, dtype=float)
+        self._measure_actors.append(
+            self.plotter.add_points(
+                arr,
+                color="#ffb300",
+                point_size=10,
+                render_points_as_spheres=True,
+                name="measure_pts",
+            )
+        )
+        if line_points is not None and len(line_points) >= 2:
+            self._measure_actors.append(
+                self.plotter.add_lines(
+                    np.asarray(line_points, dtype=float),
+                    color="#ffb300",
+                    connected=True,
+                    name="measure_line",
+                )
+            )
+        if text:
+            self._measure_text_actor = self.plotter.add_point_labels(
+                arr[-1:],
+                [text],
+                point_size=0,
+                text_color="#ffb300",
+                font_size=12,
+                always_visible=True,
+            )
+            self._measure_actors.append(self._measure_text_actor)
+        self.plotter.render()
+
+    def _measure_click(self, x: float, y: float):
+        mesh = self._displayed_mesh()
+        if mesh is None:
+            return
+        cell, pos = self._pick(x, y)
+        if pos is None:
+            self.measure_label.setText("No surface under the cursor")
+            return
+        tool = self.tool
+        if tool == "measure_thickness":
+            face = mesh.faces[cell]
+            tri = mesh.vertices[face]
+            normal = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+            length = float(np.linalg.norm(normal))
+            if length <= 0:
+                self.measure_label.setText("No exit surface found")
+                return
+            normal = normal / length
+            dist = core.ray_exit_distance(mesh, pos, -normal)
+            if dist is None:
+                self.measure_label.setText(
+                    "No exit surface found — the wall may be open"
+                )
+                self.log("Thickness: no exit surface along the inward normal")
+                return
+            text = f"Thickness ≈ {dist:.3f} mm (approximate)"
+            self._measure_result = text
+            self._draw_measure([pos, pos - normal * dist], [pos, pos - normal * dist], text)
+            self.measure_label.setText(text)
+            self.log(text)
+            return
+        self._measure_pts.append(pos)
+        need = 2 if tool == "measure_distance" else 3
+        pts = list(self._measure_pts)
+        self._draw_measure(pts, pts, "")
+        if len(pts) < need:
+            self.measure_label.setText(f"{len(pts)}/{need} points")
+            return
+        if tool == "measure_distance":
+            d = float(np.linalg.norm(pts[1] - pts[0]))
+            text = f"Distance: {d:.3f} mm"
+        elif tool == "measure_angle":
+            a, b, c = pts
+            v1 = a - b
+            v2 = c - b
+            l1 = float(np.linalg.norm(v1))
+            l2 = float(np.linalg.norm(v2))
+            if l1 <= 0 or l2 <= 0:
+                text = "Angle: points coincide"
+            else:
+                cosang = float(np.dot(v1, v2) / (l1 * l2))
+                ang = float(np.degrees(np.arccos(np.clip(cosang, -1.0, 1.0))))
+                text = f"Angle: {ang:.1f}°"
+        else:
+            a, b, c = pts
+            ab = b - a
+            ac = c - a
+            n = np.cross(ab, ac)
+            area2 = float(np.linalg.norm(n))
+            if area2 <= 1e-12:
+                text = "Diameter: points are collinear"
+            else:
+                radius = (
+                    float(np.linalg.norm(ab))
+                    * float(np.linalg.norm(ac))
+                    * float(np.linalg.norm(c - b))
+                    / (2.0 * area2)
+                )
+                text = f"Diameter: {2.0 * radius:.3f} mm"
+        self._measure_result = text
+        self._draw_measure(pts, pts, text)
+        self.measure_label.setText(text)
+        self.log(text)
+        self._measure_pts = []
 
     def _brush_world_radius(self) -> float:
         cam = self.plotter.renderer.GetActiveCamera()
@@ -5368,6 +5782,11 @@ class MainWindow(QMainWindow):
         return menu
 
     def _selection_press(self, x: int, y: int, modifiers=Qt.NoModifier) -> bool:
+        if self.tool in MEASURE_TOOLS:
+            if self.mesh is None or self._busy:
+                return False
+            self._measure_click(x, y)
+            return True
         if self.mesh is None or self._busy or self.tool == "orbit":
             return False
         self._gesture_mode = self._mode_from_modifiers(modifiers)
@@ -5389,6 +5808,8 @@ class MainWindow(QMainWindow):
         return True
 
     def _selection_release(self, x: int, y: int) -> bool:
+        if self.tool in MEASURE_TOOLS:
+            return True
         if self.mesh is None or self.tool == "orbit":
             return False
         if self.tool == "rect" and self._rect_start is not None:
