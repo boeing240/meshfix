@@ -540,12 +540,20 @@ def run_case(case: EvalCase, config: ai.AIConfig) -> CaseResult:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
     parser = argparse.ArgumentParser(description="Headless AI repair evaluation")
     parser.add_argument("--url", default=ai.DEFAULT_URL)
     parser.add_argument("--model", default="")
     parser.add_argument("--api-key", default="")
     parser.add_argument("--timeout", type=float, default=ai.DEFAULT_TIMEOUT)
     parser.add_argument("--case", action="append", default=[])
+    parser.add_argument("--real-only", action="store_true")
     parser.add_argument("--real", default="")
     parser.add_argument("--json", default="")
     args = parser.parse_args(argv)
@@ -555,11 +563,15 @@ def main(argv: list[str] | None = None) -> int:
         api_key=args.api_key,
         timeout=args.timeout,
     )
-    cases = [
-        case
-        for case in build_cases()
-        if not args.case or case.name in args.case
-    ]
+    cases = (
+        []
+        if args.real_only
+        else [
+            case
+            for case in build_cases()
+            if not args.case or case.name in args.case
+        ]
+    )
     if args.real:
         cases.append(make_real_case(args.real))
     results: list[CaseResult] = []
@@ -572,6 +584,15 @@ def main(argv: list[str] | None = None) -> int:
                 name=case.name, problems=[f"error: {exc}"], passed=False
             )
         results.append(result)
+        if args.json:
+            Path(args.json).write_text(
+                json.dumps(
+                    [r.to_dict() for r in results],
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
         verdict = "PASS" if result.passed else "FAIL"
         a = ai.state_summary(result.initial)
         b = ai.state_summary(result.final)
@@ -594,11 +615,6 @@ def main(argv: list[str] | None = None) -> int:
             print("   problem: " + problem, flush=True)
     passed = sum(1 for r in results if r.passed)
     print(f"TOTAL {passed}/{len(results)} passed", flush=True)
-    if args.json:
-        Path(args.json).write_text(
-            json.dumps([r.to_dict() for r in results], ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
     return 0 if passed == len(results) else 1
 
 
