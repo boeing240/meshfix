@@ -450,89 +450,108 @@ class MainWindowWiringTests(unittest.TestCase):
         html = self.win.status_label.text()
         self.assertIn("not checked", html)
         self.assertIn("boom", html)
-    def test_repair_gear_opens_auto_repair_settings(self):
-        self.win.inspector_btn.setChecked(False)
-        self.win.repair_settings_header.setChecked(False)
-        self.win.inspector_tabs.setCurrentIndex(2)
-        self.win.repair_gear_btn.click()
-        self.assertTrue(self.win.inspector_btn.isChecked())
-        self.assertEqual(self.win.inspector_tabs.currentIndex(), 0)
-        self.assertTrue(self.win.repair_settings_header.isChecked())
+    def test_repair_tab_holds_auto_repair_and_old_tabs(self):
         titles = [
             self.win.inspector_tabs.tabText(i)
             for i in range(self.win.inspector_tabs.count())
         ]
-        self.assertEqual(titles, ["Diagnostics", "Parameters", "History"])
+        self.assertEqual(titles, ["Repair", "Select", "Model", "History", "Log"])
+        self.assertEqual(self.win.repair_btn.text(), "AUTO REPAIR")
+        self.assertEqual(self.win.repair_btn.minimumHeight(), 48)
+        self.assertTrue(self.win.repair_settings_header is not None)
+        self.assertFalse(hasattr(self.win, "ribbon_stack"))
+        self.assertFalse(hasattr(self.win, "category_bar"))
+        self.assertFalse(hasattr(self.win, "ai_btn"))
+        self.assertFalse(hasattr(self.win, "scope_sel_btn"))
+        self.assertEqual(self.win.inspector_tabs.currentIndex(), 0)
 
-    def test_ribbon_categories_switch_pages(self):
-        self.assertEqual(self.win._category, "edit")
-        self.assertIs(
-            self.win.ribbon_stack.currentWidget(), self.win.ribbon_pages["edit"]
-        )
-        self.win.category_buttons["view"].click()
-        self.assertEqual(self.win._category, "view")
-        self.assertIs(
-            self.win.ribbon_stack.currentWidget(), self.win.ribbon_pages["view"]
-        )
-        labels = [b.text() for b in self.win.ribbon_action_buttons]
+    def test_old_tabs_expose_all_actions(self):
+        model_labels = [
+            self.win.model_action_combo.itemText(i)
+            for i in range(self.win.model_action_combo.count())
+        ]
         for expected in (
-            "Fill holes",
-            "Close ends",
-            "MeshFix",
-            "Poisson",
-            "Smooth",
+            "Fill Holes",
+            "Close Ends",
+            "Make Wall",
+            "Reconstruct Surface (Poisson)",
+            "Remove Loose Parts",
+            "Smooth Model",
             "Simplify",
-            "Remesh",
-            "Make wall",
-            "Cut",
-            "Delete faces",
-            "Loose parts",
-            "Spikes",
-            "Fix normals",
-            "Place on base",
+            "Move",
+            "Rotate",
+            "Scale",
+            "Place on Ground",
+            "Cut by Plane + Cap",
+            "Remesh (isotropic)",
+            "Fix Normals",
+            "Fix with MeshFix",
+            "Remove Spikes",
         ):
-            self.assertIn(expected, labels)
+            self.assertIn(expected, model_labels)
+        sel_labels = [
+            self.win.sel_action_combo.itemText(i)
+            for i in range(self.win.sel_action_combo.count())
+        ]
+        for expected in (
+            "Fill Hole",
+            "Close End",
+            "Make Wall",
+            "Smooth Selected",
+            "Simplify Selected",
+            "Remesh Selected",
+            "Delete Selected Faces",
+        ):
+            self.assertIn(expected, sel_labels)
+        self.assertEqual(
+            [b.text() for b in self.win.view_buttons],
+            ["Fit view", "Ortho", "Ghost", "Section", "Reset view"],
+        )
+        self.assertEqual(
+            [b.text() for b in self.win.measure_buttons.values()],
+            ["Distance", "Angle", "Diameter", "Thickness"],
+        )
+        self.assertEqual(self.win.brush_spin.value(), self.win.brush_px)
 
-    def test_ribbon_actions_follow_preview_lock(self):
-        self.assertTrue(all(b.isEnabled() for b in self.win.ribbon_action_buttons))
+    def test_action_buttons_follow_preview_lock(self):
+        for btn in (self.win.repair_btn, self.win.model_apply_btn):
+            self.assertTrue(btn.isEnabled())
         self.stage("Repair")
         self.win._update_buttons()
-        self.assertTrue(all(not b.isEnabled() for b in self.win.ribbon_action_buttons))
+        for btn in (self.win.repair_btn, self.win.model_apply_btn):
+            self.assertFalse(btn.isEnabled())
         self.win._cancel_preview()
         self.assertTrue(self.wait_idle())
-        self.assertTrue(all(b.isEnabled() for b in self.win.ribbon_action_buttons))
+        for btn in (self.win.repair_btn, self.win.model_apply_btn):
+            self.assertTrue(btn.isEnabled())
 
-    def test_ai_header_button_toggles_panel(self):
-        self.assertTrue(self.win.ai_btn.isChecked())
-        self.win.ai_btn.click()
-        self.assertFalse(self.win.ai_panel.isVisible())
-        self.win.ai_btn.click()
-        self.assertTrue(self.win.ai_panel.isVisible())
+    def test_ai_panel_is_overlay_with_collapsible_header(self):
+        self.assertTrue(self.win.ai_panel.isVisibleTo(self.win.view_area))
+        self.win.ai_header.setChecked(False)
+        self.assertFalse(self.win.ai_content.isVisibleTo(self.win.ai_panel))
+        self.win.ai_header.setChecked(True)
+        self.assertTrue(self.win.ai_content.isVisibleTo(self.win.ai_panel))
 
-    def test_ribbon_selection_tools_mirror_tool_strip(self):
+    def test_tool_buttons_mirror_active_tool(self):
         self.win.set_tool("brush")
         self.assertTrue(self.win.tool_buttons["brush"].isChecked())
-        self.assertTrue(self.win.ribbon_tool_buttons["brush"].isChecked())
+        self.win.set_tool("measure_distance")
+        self.assertTrue(self.win.measure_buttons["measure_distance"].isChecked())
+        self.assertFalse(self.win.tool_buttons["brush"].isChecked())
         self.win.set_tool("orbit")
-        self.assertFalse(self.win.ribbon_tool_buttons["brush"].isChecked())
-    def test_scope_switch_follows_selection_and_explicit_choice(self):
-        self.assertEqual(self.win._scope, "whole")
+        self.assertFalse(self.win.measure_buttons["measure_distance"].isChecked())
+
+    def test_select_and_model_tabs_keep_both_scopes(self):
+        self.assertFalse(self.win.sel_actions_group.isHidden())
         self.assertFalse(self.win.model_group.isHidden())
-        self.assertTrue(self.win.sel_actions_group.isHidden())
+        self.assertTrue(self.win.sel_actions_body.isHidden())
+        self.assertIn("(whole model)", self.win.model_apply_btn.text())
         mask = np.zeros(len(self.win.mesh.faces), dtype=bool)
         mask[:10] = True
         self.win._apply_selection_mask(mask)
         self.pump(0.05)
-        self.assertEqual(self.win._scope, "selection")
-        self.assertFalse(self.win.sel_actions_group.isHidden())
-        self.assertTrue(self.win.model_group.isHidden())
-        self.assertIn("Selection: 10 of", self.win.scope_info.text())
+        self.assertFalse(self.win.sel_actions_body.isHidden())
         self.assertIn("(selection)", self.win.sel_apply_btn.text())
-        self.win.scope_whole_btn.click()
-        self.assertEqual(self.win._scope, "whole")
-        self.assertFalse(self.win.model_group.isHidden())
-        self.assertIn("does not limit", self.win.scope_info.text())
-        self.assertIn("(whole model)", self.win.model_apply_btn.text())
     def test_context_menu_lists_scope_actions(self):
         menu = self.win._context_menu()
         texts = [a.text() for a in menu.actions() if a.text()]
@@ -1202,8 +1221,11 @@ class MainWindowWiringTests(unittest.TestCase):
         self.assertAlmostEqual(
             float(win.doc.preview.mesh.vertices[:, 0].max()), 2.0, places=5
         )
-        labels = [b.text() for b in win.ribbon_action_buttons]
-        for name in ("Move", "Rotate", "Scale", "Place on base"):
+        labels = [
+            win.model_action_combo.itemText(i)
+            for i in range(win.model_action_combo.count())
+        ]
+        for name in ("Move", "Rotate", "Scale", "Place on Ground"):
             self.assertIn(name, labels)
 
     def test_escape_rolls_back_gesture_before_exiting_tool(self):

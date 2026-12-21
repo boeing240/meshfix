@@ -4,16 +4,16 @@
 
 Общие правила для всех команд:
 
-- **Область** — переключатель Selection / Whole model в Parameters. При наличии маски выбирается Selection, без неё — Whole model; явный выбор Whole model при маске сохраняет маску и предупреждает «the selection does not limit the command». Очистка маски в области Selection блокирует локальный запуск до нового выбора.
+- **Область** — вкладки инспектора: Select (локальные команды над выделенными гранями) и Model (команды над всей моделью). Отдельного переключателя области нет. Локальный запуск требует выделения: без маски кнопка «<Команда> (selection)» заблокирована и блок Selected faces показывает подсказку; очистка маски блокирует локальный запуск до нового выбора. Раскладка — старая (до Studio 09): топбар внутри области вида, вкладки Repair / Select / Model / History / Log, большая кнопка AUTO REPAIR во вкладке Repair; новые инструменты разложены по этим вкладкам.
 - **Предпросмотр** — любая изменяющая команда ставит результат в `doc.preview` (`_apply_result` / `_stage_result`), показывается сравнение Before / After, Apply / Cancel; вторая изменяющая команда при открытом предпросмотре заблокирована.
 - **История** — `push_undo(метка)` до расчёта; Apply добавляет шаг истории, Cancel в историю не пишет.
 - **Защита** — защищённые контуры (`RepairPolicy.protected_loops`) исключаются из Fill Holes All и блокируют Auto Repair при несовпадении (UX-08).
 
 ## Редактирование · вся модель
 
-Кнопки — категория ленты Editing (четыре группы Restore / Surface / Geometry / Cleanup) или ПКМ-меню (Whole model), параметры — Parameters → Whole model → Action, запуск — кнопка «<Команда> (whole model)».
+Кнопки — вкладка Model → Whole model → Action, кнопка «<Команда> (whole model)»; те же команды есть в ПКМ-меню (блок Whole model). Параметры — страницы Model → Whole model.
 
-| Команда | Обработчик | Параметры (Parameters) | Предпросмотр / итог | Тесты |
+| Команда | Обработчик | Параметры (Model → Whole model) | Предпросмотр / итог | Тесты |
 |---|---|---|---|---|
 | Fill holes | `do_fill_holes_all` | `fill_all_max_spin` (диаметр, мм), `fill_all_trim_spin` (мм), `fill_all_fair_check`; защищённые контуры исключаются | Предпросмотр всех зашивок; итог с числом отверстий | `test_ui_wiring`, UI-сценарии |
 | Close ends | `do_close_ends_all` | `close_all_end_spin` (длина продолжения 0–1000 мм), сглаживание кромки | Предпросмотр торцов; отдельные параметры от локального Close End | `test_ui_wiring`, UI-сценарии |
@@ -30,7 +30,7 @@
 
 ## Редактирование · выделение
 
-Пять локальных команд из `SEL_ACTION_LABELS` доступны в Parameters → Selected faces, в ПКМ-меню (блок «Selection: N faces») и, для Surface, в группе ленты Surface. Параметры общие с командами всей модели.
+Локальные команды из `SEL_ACTION_LABELS` доступны в Inspector → Select → Selected faces и в ПКМ-меню (блок «Selection: N faces»). Параметры общие с командами всей модели.
 
 | Команда | Обработчик | Параметры | Предпросмотр / итог | Тесты |
 |---|---|---|---|---|
@@ -44,7 +44,7 @@
 
 ## Преобразования · вся модель
 
-Категория ленты Transform: кнопки Move, Rotate, Scale, Place on base. Параметры — Parameters → Whole model → Action (Move / Rotate / Scale / Place on Ground). Все команды показывают предпросмотр и отменяемы; лицо и топология не меняются.
+Вкладка Model → Whole model → Action: Move, Rotate, Scale, Place on Ground. Все команды показывают предпросмотр и отменяемы; лицо и топология не меняются.
 
 | Команда | Обработчик | Параметры | Поведение | Тесты |
 |---|---|---|---|---|
@@ -59,20 +59,20 @@
 
 | Команда | Где | Поведение |
 |---|---|---|
-| Brush (B), Box (R), Hole (H), Part (P) | Левая панель инструментов, независимо от категории ленты | Заменить / Добавить / Вычесть; Ctrl добавляет, Alt вычитает; кисть с курсором-кругом и диаметром 4–120 px (`[` `]`); рамка рисуется на экране; Esc откатывает жест |
-| Select by feature (15 режимов `SMART_SELECTS`) | Parameters → Selection | defects, holes, boundary, sharp, planar, planar_largest, front, outer, inner, rough, spikes, selfint, nonmanifold, shell_largest, shell_others |
-| Clear / Invert / Undo Sel | Лента Selection, Parameters, ПКМ-меню | Меняют только маску; история маски отдельно от истории модели |
-| Диагностика → Select / Show / Back to view | Inspector → Diagnostics | Выделение проблемного участка без запуска обработки |
-| Защита контуров | Inspector → Diagnostics → Problems | Protect / Allow fixing (с подтверждением), Fill this contour, Re-check protection |
+| Brush (B), Box (R), Hole (H), Part (P) | Левая панель инструментов, независимо от вкладки инспектора | Заменить / Добавить / Вычесть; Ctrl добавляет, Alt вычитает; кисть с курсором-кругом и диаметром 4–120 px (`[` `]`, поле Brush в Select → Selection); рамка рисуется на экране; Esc откатывает жест |
+| Select by feature (15 режимов `SMART_SELECTS`) | Inspector → Select → Selection | defects, holes, boundary, sharp, planar, planar_largest, front, outer, inner, rough, spikes, selfint, nonmanifold, shell_largest, shell_others |
+| Clear / Invert / Undo Sel | Inspector → Select → Selection, ПКМ-меню | Меняют только маску; история маски отдельно от истории модели |
+| Диагностика → Select / Show / Back to view | Inspector → Repair → Problems | Выделение проблемного участка без запуска обработки |
+| Защита контуров | Inspector → Repair → Problems | Protect / Allow fixing (с подтверждением), Fill this contour, Re-check protection |
 
 ## Измерения и вид
 
 | Команда | Где | Поведение |
 |---|---|---|
-| Distance / Angle / Diameter / Thickness / Clear | Лента Measure | Точки по клику на поверхности; Thickness — луч внутрь по нормали грани (`core.ray_exit_distance`), подпись «approximate»; подписи и маркеры в сцене, сброс при смене модели |
-| Fit view (F), Fit selection (Shift+F), Reset view | Лента Selection / View | Вписать модель / выделение / исходный ракурс |
-| Ortho, Ghost, Section (ось X/Y/Z, положение, Flip side, Show full) | Лента View | Только отображение (clipping plane, прозрачность, проекция); метка «Section view» в статус-баре; геометрия и экспорт не меняются |
-| Edges, Report, Show changes (отклонение) | Шапка / бар сравнения | Рёбра, отчёт диагностики, карта отклонений MF-06 с легендой |
+| Distance / Angle / Diameter / Thickness / Clear | Inspector → Select → Measure | Точки по клику на поверхности; Thickness — луч внутрь по нормали грани (`core.ray_exit_distance`), подпись «approximate»; подписи и маркеры в сцене, сброс при смене модели |
+| Fit view (F), Fit selection (Shift+F), Reset view | Inspector → Model → View; F / Shift+F | Вписать модель / выделение / исходный ракурс |
+| Ortho, Ghost, Section (ось X/Y/Z, положение, Flip side, Show full) | Inspector → Model → View | Только отображение (clipping plane, прозрачность, проекция); метка «Section view» в статус-баре; геометрия и экспорт не меняются |
+| Edges, Report, Show changes (отклонение) | Топбар (Show edges, Model report) / бар сравнения | Рёбра, отчёт диагностики, карта отклонений MF-06 с легендой |
 
 ## Осталось вне каталога
 
