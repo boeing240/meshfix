@@ -377,6 +377,89 @@ class MainWindowWiringTests(unittest.TestCase):
         html = self.win.status_label.text()
         self.assertIn("not checked", html)
         self.assertIn("boom", html)
+    def test_repair_gear_opens_auto_repair_settings(self):
+        self.win.inspector_btn.setChecked(False)
+        self.win.repair_settings_header.setChecked(False)
+        self.win.inspector_tabs.setCurrentIndex(2)
+        self.win.repair_gear_btn.click()
+        self.assertTrue(self.win.inspector_btn.isChecked())
+        self.assertEqual(self.win.inspector_tabs.currentIndex(), 0)
+        self.assertTrue(self.win.repair_settings_header.isChecked())
+        titles = [
+            self.win.inspector_tabs.tabText(i)
+            for i in range(self.win.inspector_tabs.count())
+        ]
+        self.assertEqual(titles, ["Diagnostics", "Parameters", "History"])
+
+    def test_ribbon_categories_switch_pages(self):
+        self.assertEqual(self.win._category, "edit")
+        self.assertIs(
+            self.win.ribbon_stack.currentWidget(), self.win.ribbon_pages["edit"]
+        )
+        self.win.category_buttons["view"].click()
+        self.assertEqual(self.win._category, "view")
+        self.assertIs(
+            self.win.ribbon_stack.currentWidget(), self.win.ribbon_pages["view"]
+        )
+        labels = [b.text() for b in self.win.ribbon_action_buttons]
+        for expected in (
+            "Fill holes",
+            "Close ends",
+            "MeshFix",
+            "Poisson",
+            "Smooth",
+            "Simplify",
+            "Remesh",
+            "Make wall",
+            "Cut",
+            "Delete faces",
+            "Loose parts",
+            "Spikes",
+            "Fix normals",
+            "Place on base",
+        ):
+            self.assertIn(expected, labels)
+
+    def test_ribbon_actions_follow_preview_lock(self):
+        self.assertTrue(all(b.isEnabled() for b in self.win.ribbon_action_buttons))
+        self.stage("Repair")
+        self.win._update_buttons()
+        self.assertTrue(all(not b.isEnabled() for b in self.win.ribbon_action_buttons))
+        self.win._cancel_preview()
+        self.assertTrue(self.wait_idle())
+        self.assertTrue(all(b.isEnabled() for b in self.win.ribbon_action_buttons))
+
+    def test_ai_header_button_toggles_panel(self):
+        self.assertTrue(self.win.ai_btn.isChecked())
+        self.win.ai_btn.click()
+        self.assertFalse(self.win.ai_panel.isVisible())
+        self.win.ai_btn.click()
+        self.assertTrue(self.win.ai_panel.isVisible())
+
+    def test_ribbon_selection_tools_mirror_tool_strip(self):
+        self.win.set_tool("brush")
+        self.assertTrue(self.win.tool_buttons["brush"].isChecked())
+        self.assertTrue(self.win.ribbon_tool_buttons["brush"].isChecked())
+        self.win.set_tool("orbit")
+        self.assertFalse(self.win.ribbon_tool_buttons["brush"].isChecked())
+    def test_scope_switch_follows_selection_and_explicit_choice(self):
+        self.assertEqual(self.win._scope, "whole")
+        self.assertFalse(self.win.model_group.isHidden())
+        self.assertTrue(self.win.sel_actions_group.isHidden())
+        mask = np.zeros(len(self.win.mesh.faces), dtype=bool)
+        mask[:10] = True
+        self.win._apply_selection_mask(mask)
+        self.pump(0.05)
+        self.assertEqual(self.win._scope, "selection")
+        self.assertFalse(self.win.sel_actions_group.isHidden())
+        self.assertTrue(self.win.model_group.isHidden())
+        self.assertIn("Selection: 10 of", self.win.scope_info.text())
+        self.assertIn("(selection)", self.win.sel_apply_btn.text())
+        self.win.scope_whole_btn.click()
+        self.assertEqual(self.win._scope, "whole")
+        self.assertFalse(self.win.model_group.isHidden())
+        self.assertIn("does not limit", self.win.scope_info.text())
+        self.assertIn("(whole model)", self.win.model_apply_btn.text())
 
 
 if __name__ == "__main__":

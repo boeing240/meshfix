@@ -53,6 +53,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QSplitter,
+    QStackedWidget,
     QStatusBar,
     QTabWidget,
     QVBoxLayout,
@@ -156,6 +157,48 @@ TOOL_TIPS = {
     "hole": "Hole (H): click a hole to select its rim",
     "part": "Part (P): click a face to select its smooth piece",
 }
+RIBBON_CATEGORIES = (
+    ("edit", "Editing"),
+    ("select", "Selection"),
+    ("transform", "Transform"),
+    ("measure", "Measure"),
+    ("view", "View"),
+)
+RIBBON_EDIT_GROUPS = (
+    (
+        "Restore",
+        (
+            ("Fill holes", "Fill all holes up to the size limit", "do_fill_holes_all"),
+            ("Close ends", "Close open ends and pipes", "do_close_ends_all"),
+            ("MeshFix", "Fix intersections and damaged topology", "do_meshfix"),
+            ("Poisson", "Reconstruct the whole surface (closes openings)", "do_poisson"),
+        ),
+    ),
+    (
+        "Surface",
+        (
+            ("Smooth", "Shape-preserving smoothing", "do_smooth"),
+            ("Simplify", "Reduce the triangle count", "do_decimate"),
+            ("Remesh", "Rebuild the mesh with a new edge length", "do_remesh"),
+        ),
+    ),
+    (
+        "Geometry",
+        (
+            ("Make wall", "Give the surface a thickness", "do_make_wall_all"),
+            ("Cut", "Cut with a plane and cap the section", "do_plane_cut"),
+            ("Delete faces", "Delete the selected faces", "sel_delete"),
+        ),
+    ),
+    (
+        "Cleanup",
+        (
+            ("Loose parts", "Keep only the largest shell", "do_remove_loose_parts"),
+            ("Spikes", "Pull single spikes back to the surface", "do_remove_spikes"),
+            ("Fix normals", "Make normals consistent and outward", "do_fix_normals"),
+        ),
+    ),
+)
 SEL_ACTION_LABELS = {
     "fill": "Fill Hole",
     "close_end": "Close End",
@@ -376,9 +419,13 @@ class MainWindow(QMainWindow):
             " background: #333333; }"
         )
         central = QWidget()
-        root = QHBoxLayout(central)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        root = QHBoxLayout()
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+        outer.addLayout(root, 1)
 
         panel = QWidget()
         panel.setMinimumWidth(280)
@@ -417,23 +464,11 @@ class MainWindow(QMainWindow):
         )
         layout.addWidget(self.inspector_tabs, 1)
 
-        repair_page_layout = self._add_inspector_tab("repair", "Repair")
+        repair_page_layout = self._add_inspector_tab("diagnostics", "Diagnostics")
 
         self.repair_header, self.repair_content, repair_layout = self._collapsible(
             "Auto Repair"
         )
-        self.repair_btn = QPushButton("AUTO REPAIR")
-        self.repair_btn.setMinimumHeight(48)
-        self.repair_btn.setStyleSheet(
-            "QPushButton { background: #2e7d32; color: white; font-size: 16px;"
-            " font-weight: 700; border-radius: 6px; }"
-            "QPushButton:hover { background: #388e3c; }"
-            "QPushButton:pressed { background: #1b5e20; }"
-            "QPushButton:disabled { background: #9e9e9e; }"
-        )
-        self.repair_btn.clicked.connect(self.do_repair)
-        repair_layout.addWidget(self.repair_btn)
-
         self.repair_summary = QLabel("")
         self.repair_summary.setWordWrap(True)
         self.repair_summary.setStyleSheet("color: #9aa4ad; font-size: 11px;")
@@ -581,7 +616,32 @@ class MainWindow(QMainWindow):
         repair_page_layout.addWidget(self.repair_content)
         repair_page_layout.addStretch(1)
 
-        select_page_layout = self._add_inspector_tab("select", "Select")
+        select_page_layout = self._add_inspector_tab("params", "Parameters")
+        scope_group = QGroupBox("Scope")
+        scope_layout = QHBoxLayout(scope_group)
+        scope_layout.setSpacing(6)
+        self.scope_sel_btn = QPushButton("Selection")
+        self.scope_sel_btn.setCheckable(True)
+        self.scope_sel_btn.setToolTip("Run the command on the selected faces")
+        self.scope_whole_btn = QPushButton("Whole model")
+        self.scope_whole_btn.setCheckable(True)
+        self.scope_whole_btn.setToolTip("Run the command on the whole model")
+        self._scope_btns = QButtonGroup(self)
+        self._scope_btns.setExclusive(True)
+        self._scope_btns.addButton(self.scope_sel_btn)
+        self._scope_btns.addButton(self.scope_whole_btn)
+        scope_layout.addWidget(self.scope_sel_btn)
+        scope_layout.addWidget(self.scope_whole_btn)
+        self.scope_info = QLabel("Whole model")
+        self.scope_info.setWordWrap(True)
+        self.scope_info.setStyleSheet("color: #9aa4ad; font-size: 11px;")
+        scope_layout.addWidget(self.scope_info, 1)
+        select_page_layout.addWidget(scope_group)
+        self._scope = "whole"
+        self._scope_touched = False
+        self.scope_whole_btn.setChecked(True)
+        self.scope_sel_btn.clicked.connect(lambda: self._set_scope("selection"))
+        self.scope_whole_btn.clicked.connect(lambda: self._set_scope("whole"))
         sel_group = QGroupBox("Selection")
         sel_layout = QVBoxLayout(sel_group)
         sel_layout.setSpacing(6)
@@ -809,9 +869,8 @@ class MainWindow(QMainWindow):
             self._on_sel_action_changed
         )
         select_page_layout.addWidget(self.sel_actions_group)
-        select_page_layout.addStretch(1)
 
-        model_page_layout = self._add_inspector_tab("model", "Model")
+        model_page_layout = select_page_layout
         model_group = QGroupBox("Whole model")
         model_layout = QVBoxLayout(model_group)
         model_layout.setSpacing(6)
@@ -1122,6 +1181,8 @@ class MainWindow(QMainWindow):
             self._on_model_action_changed
         )
         model_page_layout.addWidget(model_group)
+        self.model_group = model_group
+        self._set_scope("whole", explicit=False)
         model_page_layout.addStretch(1)
 
         self.save_btn = QPushButton("Save STL…")
@@ -1153,7 +1214,6 @@ class MainWindow(QMainWindow):
         history_note.setStyleSheet("color: #888; font-size: 11px;")
         history_page_layout.addWidget(history_note)
 
-        log_page_layout = self._add_inspector_tab("log", "Log")
         self.log_header, self.log_content, log_layout = self._collapsible(
             "Log", expanded=False
         )
@@ -1161,8 +1221,8 @@ class MainWindow(QMainWindow):
         self.report.setReadOnly(True)
         self.report.setMinimumHeight(140)
         log_layout.addWidget(self.report)
-        log_page_layout.addWidget(self.log_header)
-        log_page_layout.addWidget(self.log_content, 1)
+        history_page_layout.addWidget(self.log_header)
+        history_page_layout.addWidget(self.log_content, 1)
 
         ai_panel = QFrame()
         ai_panel.setObjectName("aipanel")
@@ -1390,6 +1450,28 @@ class MainWindow(QMainWindow):
         self.reset_btn.setToolTip("Revert to the original model")
         self.reset_btn.clicked.connect(self.reset)
         bar.addWidget(self.reset_btn)
+        repair_group = QHBoxLayout()
+        repair_group.setSpacing(2)
+        self.repair_btn = QPushButton("Auto Repair")
+        self.repair_btn.setToolTip("Run Auto Repair with the current settings")
+        self.repair_btn.setStyleSheet(
+            "QPushButton { background: #078c7d; color: white; font-weight: 600;"
+            " padding: 4px 12px; border-radius: 4px; }"
+            "QPushButton:hover { background: #007369; }"
+            "QPushButton:disabled { background: #6b6b6b; }"
+        )
+        self.repair_btn.clicked.connect(self.do_repair)
+        repair_group.addWidget(self.repair_btn)
+        self.repair_gear_btn = QPushButton("⚙")
+        self.repair_gear_btn.setToolTip("Auto Repair settings")
+        self.repair_gear_btn.setStyleSheet(
+            "QPushButton { background: #078c7d; color: white; font-weight: 600;"
+            " padding: 4px 8px; border-radius: 4px; }"
+            "QPushButton:hover { background: #007369; }"
+        )
+        self.repair_gear_btn.clicked.connect(self._open_repair_settings)
+        repair_group.addWidget(self.repair_gear_btn)
+        bar.addLayout(repair_group)
         bar.addStretch(1)
         bar.addWidget(self.open_btn)
         bar.addWidget(self.save_btn)
@@ -1427,12 +1509,19 @@ class MainWindow(QMainWindow):
         self.view_toggle_btn.clicked.connect(self._toggle_narrow_pane)
         self.view_toggle_btn.setVisible(False)
         bar.addWidget(self.view_toggle_btn)
+        self.ai_btn = QPushButton("AI")
+        self.ai_btn.setCheckable(True)
+        self.ai_btn.setChecked(True)
+        self.ai_btn.setToolTip("Show or hide the AI assistant")
+        self.ai_btn.toggled.connect(self._on_ai_btn_toggled)
+        bar.addWidget(self.ai_btn)
         self.inspector_btn = QPushButton("▾ Inspector")
         self.inspector_btn.setCheckable(True)
         self.inspector_btn.setChecked(True)
         self.inspector_btn.setToolTip("Show or hide the inspector")
         bar.addWidget(self.inspector_btn)
-        view_layout.addWidget(topbar)
+        outer.insertWidget(0, topbar)
+        self._build_ribbon(outer)
 
         self.compare_bar = QFrame()
         self.compare_bar.setObjectName("comparebar")
@@ -1573,6 +1662,170 @@ class MainWindow(QMainWindow):
         if primary is not None:
             area = primary.availableGeometry()
             self.move(area.center() - frame.center())
+
+    def _build_ribbon(self, outer):
+        self.category_bar = QFrame()
+        self.category_bar.setObjectName("categorybar")
+        self.category_bar.setStyleSheet(
+            "#categorybar { background: #262626; border-bottom: 1px solid #3c3c3c; }"
+            "QPushButton { background: transparent; color: #9aa4ad; border: none;"
+            " border-bottom: 3px solid transparent; padding: 6px 16px; font-size: 13px; }"
+            "QPushButton:hover { color: #e6edf3; }"
+            "QPushButton:checked { color: #ffffff; font-weight: 600;"
+            " border-bottom: 3px solid #078c7d; }"
+        )
+        cat_layout = QHBoxLayout(self.category_bar)
+        cat_layout.setContentsMargins(8, 0, 8, 0)
+        cat_layout.setSpacing(2)
+        self.category_buttons: dict[str, QPushButton] = {}
+        for key, label in RIBBON_CATEGORIES:
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda checked=False, k=key: self._set_category(k))
+            cat_layout.addWidget(btn)
+            self.category_buttons[key] = btn
+        cat_layout.addStretch(1)
+
+        self.tool_ribbon = QFrame()
+        self.tool_ribbon.setObjectName("toolribbon")
+        self.tool_ribbon.setStyleSheet(
+            "#toolribbon { background: #2c2c2c; border-bottom: 1px solid #3c3c3c; }"
+            "#toolribbon QPushButton { background: transparent; color: #d7e0e8;"
+            " border: 1px solid transparent; border-radius: 5px; padding: 5px 10px;"
+            " min-width: 68px; }"
+            "#toolribbon QPushButton:hover { background: #3a3a3a; }"
+            "#toolribbon QPushButton:pressed { background: #1f1f1f; }"
+            "#toolribbon QPushButton:checked { background: #1f4f4a; color: #ffffff; }"
+            "#toolribbon QPushButton:disabled { color: #666; }"
+            "QLabel#ribbongroup { color: #7f8c99; font-size: 10px; }"
+        )
+        ribbon_layout = QHBoxLayout(self.tool_ribbon)
+        ribbon_layout.setContentsMargins(8, 4, 8, 4)
+        self.ribbon_stack = QStackedWidget()
+        ribbon_layout.addWidget(self.ribbon_stack)
+        self.ribbon_pages: dict[str, QWidget] = {}
+        self.ribbon_action_buttons: list[QPushButton] = []
+        self.ribbon_view_buttons: list[QPushButton] = []
+        self.ribbon_sel_buttons: dict[str, QPushButton] = {}
+        self.ribbon_tool_buttons: dict[str, QPushButton] = {}
+
+        row = self._ribbon_page("edit")
+        for gi, (group_name, tools) in enumerate(RIBBON_EDIT_GROUPS):
+            if gi:
+                sep = QFrame()
+                sep.setFrameShape(QFrame.Shape.VLine)
+                sep.setStyleSheet("color: #4a4a4a;")
+                row.addWidget(sep)
+            column = QVBoxLayout()
+            column.setSpacing(2)
+            group_row = QHBoxLayout()
+            group_row.setSpacing(2)
+            for label, tip, handler in tools:
+                btn = QPushButton(label)
+                btn.setToolTip(tip)
+                btn.clicked.connect(getattr(self, handler))
+                group_row.addWidget(btn)
+                self.ribbon_action_buttons.append(btn)
+            column.addLayout(group_row)
+            caption = QLabel(group_name)
+            caption.setObjectName("ribbongroup")
+            caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+            column.addWidget(caption)
+            row.addLayout(column)
+        row.addStretch(1)
+
+        row = self._ribbon_page("select")
+        for key in ("brush", "rect", "hole", "part"):
+            btn = QPushButton(TOOL_TIPS[key].split(":")[0].split(" (")[0])
+            btn.setCheckable(True)
+            btn.setToolTip(TOOL_TIPS[key])
+            btn.clicked.connect(
+                lambda checked=False, k=key: self._on_tool_btn_clicked(k, checked)
+            )
+            row.addWidget(btn)
+            self.ribbon_tool_buttons[key] = btn
+        clear_btn = QPushButton("Clear selection")
+        clear_btn.setToolTip("Clear the selection")
+        clear_btn.clicked.connect(self.sel_clear)
+        row.addWidget(clear_btn)
+        invert_btn = QPushButton("Invert selection")
+        invert_btn.setToolTip("Select the opposite faces")
+        invert_btn.clicked.connect(self.sel_invert)
+        row.addWidget(invert_btn)
+        self.ribbon_sel_buttons = {"clear": clear_btn, "invert": invert_btn}
+        row.addStretch(1)
+
+        row = self._ribbon_page("transform")
+        place_btn = QPushButton("Place on base")
+        place_btn.setToolTip("Move and rotate the model to sit flat on the base plane")
+        place_btn.clicked.connect(self.do_place)
+        row.addWidget(place_btn)
+        self.ribbon_action_buttons.append(place_btn)
+        transform_hint = QLabel("Whole model: position, orientation and size")
+        transform_hint.setObjectName("ribbongroup")
+        row.addWidget(transform_hint)
+        row.addStretch(1)
+
+        row = self._ribbon_page("measure")
+        measure_hint = QLabel("Measurements are planned for a later update")
+        measure_hint.setObjectName("ribbongroup")
+        row.addWidget(measure_hint)
+        row.addStretch(1)
+
+        row = self._ribbon_page("view")
+        fit_btn = QPushButton("Fit view")
+        fit_btn.setToolTip("Fit the model in the view")
+        fit_btn.clicked.connect(lambda: self.plotter.reset_camera())
+        row.addWidget(fit_btn)
+        self.ribbon_view_buttons.append(fit_btn)
+        edges_btn = QPushButton("Edges")
+        edges_btn.setCheckable(True)
+        edges_btn.setToolTip("Show mesh edges")
+        edges_btn.toggled.connect(self.edges_check.setChecked)
+        self.edges_check.toggled.connect(edges_btn.setChecked)
+        row.addWidget(edges_btn)
+        self.ribbon_view_buttons.append(edges_btn)
+        report_btn = QPushButton("Model report")
+        report_btn.setCheckable(True)
+        report_btn.setToolTip("Show or hide the model report")
+        report_btn.toggled.connect(self.report_btn.setChecked)
+        self.report_btn.toggled.connect(report_btn.setChecked)
+        row.addWidget(report_btn)
+        self.ribbon_view_buttons.append(report_btn)
+        row.addStretch(1)
+
+        outer.insertWidget(1, self.category_bar)
+        outer.insertWidget(2, self.tool_ribbon)
+        self._set_category("edit")
+
+    def _ribbon_page(self, key: str):
+        page = QWidget()
+        row = QHBoxLayout(page)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        self.ribbon_stack.addWidget(page)
+        self.ribbon_pages[key] = page
+        return row
+
+    def _set_category(self, key: str):
+        if key not in self.ribbon_pages:
+            return
+        self._category = key
+        self.ribbon_stack.setCurrentWidget(self.ribbon_pages[key])
+        for k, btn in self.category_buttons.items():
+            btn.setChecked(k == key)
+
+    def _open_repair_settings(self):
+        self.inspector_btn.setChecked(True)
+        self.inspector_tabs.setCurrentIndex(0)
+        self.repair_settings_header.setChecked(True)
+
+    def _on_ai_btn_toggled(self, checked: bool):
+        self.ai_panel.setVisible(checked)
+        if checked:
+            self._update_ai_ui()
+            self._position_ai_overlay()
+            self.ai_panel.raise_()
 
     def _build_status_bar(self):
         self.status_bar = QStatusBar()
@@ -1813,6 +2066,8 @@ class MainWindow(QMainWindow):
     def _sync_tool_buttons(self):
         for key, btn in self.tool_buttons.items():
             btn.setChecked(key == self.tool)
+        for key, btn in self.ribbon_tool_buttons.items():
+            btn.setChecked(key == self.tool)
 
     def _on_report_toggled(self, checked: bool):
         self.report_panel.setVisible(checked)
@@ -1828,7 +2083,7 @@ class MainWindow(QMainWindow):
         for key, page in self._sel_pages.items():
             page.setVisible(key == action)
         self.smooth_edge_check.setVisible(action in ("fill", "close_end"))
-        self.sel_apply_btn.setText(SEL_ACTION_LABELS[action])
+        self.sel_apply_btn.setText(SEL_ACTION_LABELS[action] + " (selection)")
         self.sel_apply_btn.setToolTip(SEL_ACTION_HINTS[action])
 
     def _apply_selected_action(self):
@@ -1847,8 +2102,45 @@ class MainWindow(QMainWindow):
             return
         for key, page in self._model_pages.items():
             page.setVisible(key == action)
-        self.model_apply_btn.setText(MODEL_ACTION_LABELS[action])
+        self.model_apply_btn.setText(MODEL_ACTION_LABELS[action] + " (whole model)")
         self.model_apply_btn.setToolTip(MODEL_ACTION_HINTS[action])
+
+    def _set_scope(self, scope: str, explicit: bool = True):
+        if explicit:
+            self._scope_touched = True
+        selected = getattr(self, "selected", None)
+        count = int(selected.sum()) if selected is not None else 0
+        if scope == "selection" and not count:
+            scope = "whole"
+        self._scope = scope
+        self.scope_sel_btn.setChecked(scope == "selection")
+        self.scope_whole_btn.setChecked(scope == "whole")
+        self.sel_actions_group.setVisible(scope == "selection")
+        self.model_group.setVisible(scope == "whole")
+        self._update_scope_info(count)
+
+    def _sync_scope(self, count: int):
+        if not self._scope_touched:
+            self._set_scope("selection" if count else "whole", explicit=False)
+        else:
+            self._update_scope_info(count)
+
+    def _update_scope_info(self, count: int | None = None):
+        if count is None:
+            selected = getattr(self, "selected", None)
+            count = int(selected.sum()) if selected is not None else 0
+        mesh = getattr(self, "mesh", None)
+        if mesh is None:
+            text = "No model loaded"
+        elif self._scope == "selection" and count:
+            text = f"Selection: {count:,} of {len(mesh.faces):,} faces".replace(
+                ",", " "
+            )
+        else:
+            text = f"Whole model: {len(mesh.faces):,} faces".replace(",", " ")
+            if count:
+                text += " — the selection does not limit the command"
+        self.scope_info.setText(text)
 
     def _apply_model_action(self):
         action = self.model_action_combo.currentData()
@@ -2981,12 +3273,20 @@ class MainWindow(QMainWindow):
         self.report_btn.setEnabled(has_mesh)
         for btn in self.tool_buttons.values():
             btn.setEnabled(editable)
+        for btn in self.ribbon_action_buttons:
+            btn.setEnabled(editable)
+        for btn in self.ribbon_view_buttons:
+            btn.setEnabled(has_mesh)
+        for btn in self.ribbon_tool_buttons.values():
+            btn.setEnabled(editable)
         self.model_action_combo.setEnabled(editable)
         has_sel = editable and self.selected is not None and bool(self.selected.any())
         for btn in (
             self.sel_apply_btn,
             self.clear_sel_btn,
             self.invert_sel_btn,
+            self.ribbon_sel_buttons["clear"],
+            self.ribbon_sel_buttons["invert"],
         ):
             btn.setEnabled(has_sel)
         self.undo_btn.setEnabled(idle and self.doc.can_undo)
@@ -4397,6 +4697,7 @@ class MainWindow(QMainWindow):
         else:
             self.sel_info.setText("Nothing selected")
             self.sel_info.setStyleSheet("color: #aaaaaa;")
+        self._sync_scope(count)
         if "selection" in self.plotter.actors:
             self.plotter.remove_actor("selection", render=False)
         if count:
